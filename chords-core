@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# chords-core: the Chords core's command line (JSON on stdout), see chords/cli.py.
+DIR="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")"
+exec /usr/bin/python3 -I "$DIR/chords/cli.py" "$@"

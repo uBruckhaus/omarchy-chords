@@ -1,0 +1,233 @@
+"""Ask AI runner (port of ``ai/ask_ai.dart`` on top of the vendored ``plugin_ai.py``, API 2).
+
+What Maprisma Chords does itself and this port leaves to ``plugin_ai``:
+
+- Helper discovery (``helper_states``): ``plugin_ai.helpers()`` finds every installed agent of the
+  Maprisma helper catalog (Claude Code, Codex, Antigravity, Cursor, Copilot, Grok, Hermes, Oh My Pi,
+  OpenClaw, pi) and the local LLMs: pi's local providers (``pi:<provider>/<model>``), llama-server
+  ``:8080`` (``llama:<model>``), Ollama ``:11434`` (``ollama:<model>``) and LM Studio ``:1234``
+  (``lmstudio:<model>``), loopback only and only when the listening socket belongs to this user or a
+  system service. Sign-in is recognised per helper as in the Dart ``helperStates``. The one to use is
+  chosen in Settings › AI (``ai_helper``; '' = the first ready agent, else the first ready local LLM).
+- Running (``AskRunner``): ``plugin_ai.ask`` builds the argv (no shell, no tools: Claude Code
+  ``--tools ""``, Codex read-only without shell/web, pi ``--no-tools`` …), gives the helper a minimal
+  environment with only its own key, bounds output and time, talks to local servers over loopback
+  HTTP, and records the run and its tokens in the shared plugin AI log. ``web=True`` gives Claude Code
+  and Codex web search/fetch only. A local server that is down is started through its systemd user
+  unit; models an Ask loaded itself are unloaded by ``AskRunner.release`` (and when Chords quits).
+- Dropped from the Dart runner: the bubblewrap jail around Codex (``plugin_ai`` runs it with
+  ``--ignore-user-config --ignore-rules`` and its tools switched off instead) and the shared
+  ``~/.config/maprisma-ai/settings.json`` helper choice.
+- An Ask can be cancelled (``AskRunner.cancel``): the helper's process group is killed, or the HTTP
+  request to the local server closed.
+
+Nothing an agent answers is applied without the user's click. Standard library only; every call
+blocks, so the UI runs it on a worker thread (``run_in_background``) and hands the result to its main
+loop itself.
+"""
+
+from __future__ import annotations
+
+import atexit
+import contextlib
+import os
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+import plugin_ai  # noqa: E402  (vendored at the plugin root; never edited here)
+
+__all__ = [
+    "ASK_TIMEOUT", "MAX_ANSWER_BYTES", "PLUGIN", "AskError", "AskRunner", "helper_states", "choose_helper",
+    "can_search_web", "helper_for", "run_in_background",
+]
+
+ASK_TIMEOUT = 240.0
+MAX_ANSWER_BYTES = plugin_ai.MAX_ANSWER
+PLUGIN = "chords"
+
+
+class AskError(Exception):
+    """A short reason why an Ask did not produce an answer."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+    def __str__(self) -> str:
+        return self.message
+
+
+@dataclass(frozen=True)
+class Helper:
+    id: str
+    name: str
+    login: str
+    note: str
+    web: bool
+
+
+def helper_for(helper_id: str) -> Helper | None:
+    """The catalog facts of an agent id (``pi:<provider>/<model>`` → pi), None for local models."""
+    base = "pi" if helper_id.startswith("pi:") else helper_id
+    facts = plugin_ai.HELPERS.get(base)
+    if facts is None:
+        return None
+    return Helper(helper_id, facts.name, facts.login, facts.note, bool(facts.web) and base == helper_id)
+
+
+def can_search_web(helper_id: str) -> bool:
+    """Whether the helper can be given web search/fetch (Claude Code, Codex)."""
+    facts = plugin_ai.HELPERS.get(helper_id)
+    return bool(facts and facts.web)
+
+
+def helper_states(home: str | None = None, env: dict | None = None, probe_local: bool = True) -> list[dict]:
+    """Every helper ``plugin_ai`` finds on this PC, as dicts: id, name, kind ("agent"/"local"),
+    tokens ("plan"/"free"), ready, note, web, login, verified, plus the Dart ``helperStates`` keys
+    installed, signed_in (= ready) and local (no tokens). Agents first, then local LLMs."""
+    out = []
+    for h in plugin_ai.helpers(home=home, env=env, probe_local=probe_local):
+        state = h.as_dict()
+        state.update(installed=True, signed_in=h.ready, local=h.tokens == "free")
+        out.append(state)
+    return out
+
+
+def choose_helper(preferred: str = "", states: list[dict] | None = None) -> str | None:
+    """The preferred helper when it is ready, else the first ready agent, else the first ready local
+    LLM (``plugin_ai.choose_helper`` over ``states``, default ``helper_states()``)."""
+    states = helper_states() if states is None else states
+    found = [plugin_ai.Helper(str(s.get("id")), str(s.get("name") or s.get("id")), str(s.get("kind") or "agent"),
+                              str(s.get("tokens") or "plan"), s.get("ready", s.get("signed_in")) is True)
+             for s in states if isinstance(s, dict) and isinstance(s.get("id"), str)]
+    return plugin_ai.choose_helper((preferred or "").strip(), found=found)
+
+
+# A cancel() that arrives while no Ask runs yet (the UI scheduled one on a worker thread that has not
+# reached the runner) still stops that Ask when it starts within this many seconds.
+CANCEL_GRACE = 2.0
+
+
+class AskRunner:
+    """Runs one Ask at a time through ``plugin_ai.ask``, bounded by time and output.
+
+    Each Ask gets its own cancel event (``session``), so a ``cancel()`` is never lost: one that comes
+    while an Ask runs stops it; one that comes just before it starts (within ``CANCEL_GRACE``) stops
+    it as soon as it starts; a cancel never reaches a later Ask beyond that.
+
+    ``ask`` (tests): a callable with ``plugin_ai.ask``'s signature used instead of it.
+    """
+
+    def __init__(self, ask: Callable | None = None, timeout: float = ASK_TIMEOUT,
+                 clock: Callable[[], float] = time.monotonic):
+        self._ask = ask or plugin_ai.ask
+        self.timeout = timeout
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._busy = False
+        self._owner: int | None = None
+        self._cancel: threading.Event | None = None
+        self._cancelled_idle_at: float | None = None
+
+    @property
+    def busy(self) -> bool:
+        return self._busy
+
+    def cancel(self) -> None:
+        """Stops the running Ask: its process group is killed or its HTTP request closed. With none
+        running yet, the next one that starts within ``CANCEL_GRACE`` is stopped at once."""
+        with self._lock:
+            if self._cancel is not None:
+                self._cancel.set()
+            else:
+                self._cancelled_idle_at = self._clock()
+
+    def release(self, keep: str | None = None) -> list[str]:
+        """Unloads the local models an Ask loaded itself (not those that were loaded before)."""
+        return [] if self._busy else plugin_ai.release_local(keep)
+
+    @contextlib.contextmanager
+    def session(self):
+        """One Ask (with its helper look-up): busy, and its own cancel event (yielded). Nested on the
+        same thread (``ChordsAi`` wraps ``run`` in one), the outer session is used."""
+        me = threading.get_ident()
+        with self._lock:
+            if self._busy and self._owner == me and self._cancel is not None:
+                event, outer = self._cancel, False
+            elif self._busy:
+                raise AskError("another Ask is running")
+            else:
+                event, outer = threading.Event(), True
+                pending, self._cancelled_idle_at = self._cancelled_idle_at, None
+                if pending is not None and 0 <= self._clock() - pending <= CANCEL_GRACE:
+                    event.set()
+                self._busy, self._owner, self._cancel = True, me, event
+        try:
+            yield event
+        finally:
+            if outer:
+                with self._lock:
+                    self._busy, self._owner, self._cancel = False, None, None
+
+    def run(self, helper_id: str, prompt: str, schema: dict | None, *, task: str, web: bool = False,
+            result_of: Callable[[str], object] | None = None) -> str:
+        """The helper's answer text (raises AskError; an error of ``result_of`` is raised as it is)."""
+        with self.session() as cancel:
+            if cancel.is_set():
+                raise AskError("cancelled")
+            answer_errors: list[BaseException] = []
+
+            def checked(answer):  # an answer that does not hold up keeps its own error (FormatError)
+                try:
+                    return result_of(answer) if result_of is not None else ""
+                except Exception as error:
+                    answer_errors.append(error)
+                    raise
+
+            try:
+                return self._ask(helper_id, prompt, schema=schema, plugin=PLUGIN, task=task, timeout=self.timeout,
+                                 web=web and can_search_web(helper_id), cancel=cancel, result_of=checked)
+            except AskError:
+                raise
+            except Exception as error:
+                if answer_errors and error is answer_errors[-1]:
+                    raise
+                if cancel.is_set():
+                    raise AskError("cancelled") from error
+                message = str(error).strip() or type(error).__name__
+                raise AskError(message[-400:]) from error
+
+
+def _release_on_exit() -> None:
+    try:
+        plugin_ai.release_local()
+    except Exception:  # noqa: BLE001 - quitting anyway
+        pass
+
+
+atexit.register(_release_on_exit)
+
+
+def run_in_background(func: Callable, done: Callable[[object, BaseException | None], None], *args,
+                      **kwargs) -> threading.Thread:
+    """Runs ``func(*args, **kwargs)`` on a daemon thread and calls ``done(result, error)`` there
+    (the UI wraps ``done`` in ``GLib.idle_add`` itself)."""
+
+    def work():
+        try:
+            result = func(*args, **kwargs)
+        except BaseException as error:  # noqa: BLE001 - handed to the caller
+            done(None, error)
+        else:
+            done(result, None)
+
+    thread = threading.Thread(target=work, name="chords-ask-ai", daemon=True)
+    thread.start()
+    return thread

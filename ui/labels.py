@@ -1,0 +1,183 @@
+"""Words for things: chord and key names in the chosen note names, sources, sizes, durations,
+errors. Port of labels.dart. Icons are names for `ui.app_look.icon()`: an Adwaita symbolic icon,
+or `nf:<glyph>` for a Nerd Font glyph (the house's sparkle and gear)."""
+from __future__ import annotations
+
+from ui import core_bridge as core
+from ui.core_bridge import EngineError, tr, trf
+
+SPARKLE = "nf:\U000F0674"   # md-creation, Ask AI's sparkle in the family
+GEAR = "nf:\U000F0493"      # md-cog
+
+
+def chord_name(c, naming) -> str:
+    """`c` in Settings › Note names (letters, Do Re Mi, German H)."""
+    return c.spell(naming=naming)
+
+
+def key_name(key, naming) -> str:
+    """A key like "G" or "Em" in the chosen note names; '' when unknown."""
+    return key.spell(naming=naming) if key is not None else ""
+
+
+def _kind(k) -> str:
+    return getattr(k, "name", None) or str(k)
+
+
+def source_icon(k) -> str:
+    return {
+        "youtube": "video-x-generic-symbolic",
+        "file": "audio-x-generic-symbolic",
+        "paste": "edit-paste-symbolic",
+        "ai": SPARKLE,
+        "capture": "audio-speakers-symbolic",
+    }.get(_kind(k), "audio-x-generic-symbolic")
+
+
+def source_label(k) -> str:
+    kind = _kind(k)
+    if kind == "youtube":
+        return tr("YouTube")
+    if kind == "file":
+        return tr("Audio file")
+    if kind == "paste":
+        return tr("Pasted")
+    if kind == "ai":
+        return tr("Ask AI")
+    return tr("Recorded")
+
+
+def _fixed(v: float, digits: int) -> str:
+    return f"{v:.{digits}f}"
+
+
+def size_label(n: int) -> str:
+    if n < 1024:
+        return trf("{0} B", [n])
+    if n < 1024 * 1024:
+        return trf("{0} KB", [_fixed(n / 1024, 0)])
+    if n < 1024 * 1024 * 1024:
+        return trf("{0} MB", [_fixed(n / 1024 / 1024, 1)])
+    return trf("{0} GB", [_fixed(n / 1024 / 1024 / 1024, 2)])
+
+
+def duration_label(seconds: float) -> str:
+    s = int(round(seconds))
+    return f"{s // 60}:{s % 60:02d}"
+
+
+def stage_label(stage: str) -> str:
+    return {
+        "download": tr("Downloading…"),
+        "decode": tr("Decoding…"),
+        "analyse": tr("Finding the chords…"),
+        "melody": tr("Finding the solo…"),
+        "band": tr("Finding the instruments…"),
+        "ai": tr("Asking the AI…"),
+        "capture": tr("Listening…"),
+    }.get(stage, tr("Working…"))
+
+
+def error_text(e) -> str:
+    """An engine, library or AI error in words."""
+    code = getattr(e, "code", None)
+    message = getattr(e, "message", "") or ""
+    if isinstance(e, EngineError) or (code and type(e).__name__ == "EngineError"):
+        if code == "unsupported_format":
+            return tr("This audio format can’t be read. Try WAV, FLAC, MP3, OGG or M4A.")
+        if code == "youtube_unavailable":
+            return tr("YouTube doesn’t give out this video’s audio.")
+        if code == "network":
+            return tr("The network is not reachable.") if not message else trf("The network is not reachable: {0}", [message])
+        if code == "bad_request":
+            return tr("This link or file could not be imported.") if not message else trf("Could not import: {0}", [message])
+        if code == "too_long":
+            return tr("The song is longer than your maximum import length. You can increase it in Settings.")
+        if code == "no_audio_device":
+            return tr("No sound device was found.")
+        if code == "nothing_captured":
+            return tr("Hardly anything was recorded. Start the song, then press Listen.")
+        if code == "spawn_failed":
+            return tr("The audio engine could not be started.")
+        if code in ("process_exited", "disposed"):
+            return tr("The audio engine stopped.")
+        if code == "timeout":
+            return tr("The audio engine did not answer in time.")
+        return trf("The audio engine failed: {0}", [message or code])
+    ask_error = getattr(core, "AskError", None)
+    if ask_error is not None and isinstance(e, ask_error):
+        if "no signed-in" in message or "no agent" in message or "off" == code:
+            return tr("No AI helper is ready. Turn on Ask AI and choose an agent in Settings › AI.")
+        return trf("The AI failed: {0}", [message])
+    library_error = getattr(core, "LibraryError", None)
+    if library_error is not None and isinstance(e, library_error):
+        return message or str(e)
+    if type(e).__name__ in ("FormatError", "FormatException", "JSONDecodeError"):
+        return tr("The AI’s answer could not be used.")
+    return str(e)
+
+
+def mic_button_texts() -> list[str]:
+    """The mic button's own texts, listed so the translations check sees them."""
+    return [tr("Dictate"), tr("Stop and insert"), tr("Listening…"), trf("Dictation is not available: {0}", [""])]
+
+
+# --- AI helper notes (plugin_ai, English) -----------------------------------------------------------------
+# plugin_ai builds a helper's note from these sentences (agents' own notes, then what is missing);
+# helper_note() translates it sentence by sentence. A sentence that matches none stays as it is.
+HELPER_NOTES = (
+    "No tools: it only reads the question.",
+    "Read-only sandbox without shell, web, MCP or your Codex settings.",
+    "Plan mode in its sandbox.",
+    "Ask mode in its sandbox.",
+    "Shell, file writes, web and memory denied.",
+    "Read-only sandbox.",
+    "In-memory task list only: no files, terminal, web or MCP.",
+    "No tools or extensions.",
+    "Every tool denied.",
+    "No tools, MCP servers, extensions or project files.",
+    "Its model runs on this PC.",
+    "Not tried with Ask AI yet.",
+    "Not signed in.",
+)
+HELPER_NOTE_TEMPLATES = (
+    "Not signed in: run `{0}` in a terminal.",
+    "Port {0} belongs to another user's program: not used.",
+    "Starts {0} when asked.",
+    "{0} is installed but not running.",
+    "{0} is running without a chat model.",
+    "{0} is not running.",
+    "Local model ({0}) through pi.",
+    "Local model ({0}, {1}): no tokens, nothing leaves this PC.",
+)
+
+
+def _template_re(t: str):
+    import re
+    parts = re.split(r"(\{\d\})", t)
+    return re.compile("^" + "".join("(.+?)" if re.fullmatch(r"\{\d\}", p) else re.escape(p) for p in parts) + "$")
+
+
+_NOTE_PATTERNS: list = []
+
+
+def helper_note(note: str) -> str:
+    """A plugin_ai helper note in the interface language (plain text, at most 300 characters)."""
+    import re
+    if not isinstance(note, str) or not note.strip():
+        return ""
+    if not _NOTE_PATTERNS:
+        _NOTE_PATTERNS.extend((t, _template_re(t)) for t in HELPER_NOTE_TEMPLATES)
+    out = []
+    for sentence in re.split(r"(?<=[.!?])\s+", note.strip()[:600]):
+        if sentence in HELPER_NOTES:
+            out.append(tr(sentence))
+            continue
+        for template, pattern in _NOTE_PATTERNS:
+            m = pattern.match(sentence)
+            if m:
+                out.append(trf(template, list(m.groups())))
+                break
+        else:
+            out.append(sentence)
+    return " ".join(out)[:300]

@@ -1,0 +1,16 @@
+{
+  "contents": [
+    {"videoRenderer": {"videoId": "MMFj8uDubsE", "title": {"runs": [{"text": "Bob Dylan - Blowin' in the Wind"}]},
+      "ownerText": {"runs": [{"text": "Bob Dylan"}]}, "lengthText": {"simpleText": "2:51"}}},
+    {"videoRenderer": {"videoId": "MMFj8uDubsE", "title": {"runs": [{"text": "Duplicate"}]},
+      "ownerText": {"runs": [{"text": "Bob Dylan"}]}, "lengthText": {"simpleText": "2:51"}}},
+    {"videoRenderer": {"videoId": "ShortVideo1", "title": {"runs": [{"text": "Short clip"}]},
+      "ownerText": {"runs": [{"text": "Shorts"}]}, "lengthText": {"simpleText": "0:30"}}},
+    {"videoRenderer": {"videoId": "LiveStream1", "title": {"runs": [{"text": "Live stream"}]},
+      "ownerText": {"runs": [{"text": "Radio"}]}}},
+    {"videoRenderer": {"videoId": "TooLongVid1", "title": {"runs": [{"text": "2 hour concert"}]},
+      "ownerText": {"runs": [{"text": "Concert"}]}, "lengthText": {"simpleText": "2:00:00"}}},
+    {"videoRenderer": {"videoId": "vmDDOFXSgAs", "title": {"runs": [{"text": "Dave Brubeck - Take Five"}]},
+      "longBylineText": {"runs": [{"text": "Dave Brubeck"}]}, "lengthText": {"simpleText": "5:30"}}}
+  ]
+}

@@ -1,0 +1,228 @@
+#!/usr/bin/env bash
+# Chords - Toggle script
+#
+# Singleton toggle for the Chords window. The window is a long-lived normal GTK4
+# window that is hidden and re-shown (or brought to the front), so it stays one
+# process. If it exits, its PID file is stale and the next toggle starts a fresh one.
+#
+#   chords-toggle                       show/raise, or hide when it is in front
+#   chords-toggle --page practice --last   open Practice of the song practised last
+#   chords-toggle [--page P] [--song ID] [FILE | file://URI | YOUTUBE-LINK]
+#
+# The launcher entry (ui/launcher_entry.py) runs it as `chords-toggle %U`: the files a
+# launcher or file manager passes (paths or file:// URIs) are imported like a dropped file.
+#
+# With words, a running window gets them through a private request file
+# ($XDG_RUNTIME_DIR/chords-request, NUL-separated, 0600, replaced atomically)
+# and SIGUSR1; it then shows them and never hides.
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null 2>&1 && pwd)"
+USER_ID="${UID:-$(id -u)}"
+
+# Resolve canonical interpreter and script path. These are the only paths a
+# process is ever compared against; nothing read from the PID file is trusted.
+PYTHON_BIN="/usr/bin/python3"
+[[ -x "$PYTHON_BIN" ]] || PYTHON_BIN="$(command -v python3)"
+CANONICAL_PYTHON="$(readlink -f "$PYTHON_BIN" 2>/dev/null || true)"
+CANONICAL_SCRIPT="$(readlink -f "${DIR}/chords_app.py" 2>/dev/null || true)"
+
+# A directory counts as private when it is a real directory (not a symlink),
+# owned by this user, and closed to group and others.
+is_private_dir() {
+    local dir="$1"
+    [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || return 1
+    local mode
+    mode="$(stat -c %a "$dir" 2>/dev/null || true)"
+    [[ -n "$mode" ]] && (( (8#$mode & 8#077) == 0 ))
+}
+
+# Never use a shared world-writable location for the PID file: prefer
+# XDG_RUNTIME_DIR, else a per-user 0700 directory under /tmp. If neither is
+# private, run without a PID file and rely on the process scan below.
+resolve_pid_file() {
+    local dir=""
+    if [[ -n "${XDG_RUNTIME_DIR:-}" ]] && is_private_dir "$XDG_RUNTIME_DIR"; then
+        dir="$XDG_RUNTIME_DIR"
+    else
+        dir="/tmp/chords-${USER_ID}"
+        mkdir -m 700 "$dir" 2>/dev/null || true
+        is_private_dir "$dir" || dir=""
+    fi
+    [[ -n "$dir" ]] && echo "${dir}/chords.pid"
+    return 0
+}
+
+# Extract process start time (kernel clock ticks since boot, field 22 in /proc/$pid/stat)
+# Uniquely distinguishes recycled PIDs across process lifetimes.
+get_proc_starttime() {
+    local pid="$1"
+    local stat_content after_comm
+    stat_content="$(cat "/proc/$pid/stat" 2>/dev/null || true)"
+    after_comm="${stat_content##*)}"
+    if [[ -n "$after_comm" ]]; then
+        local -a fields
+        read -r -a fields <<< "$after_comm"
+        # In /proc/$pid/stat, field 1 is pid, field 2 is comm.
+        # After ')', field 3 (state) is index 0. Field 22 (starttime) is index 19.
+        echo "${fields[19]:-}"
+    fi
+}
+
+# Verify process identity strictly before signaling:
+# 1. PID is numeric and responds to kill -0
+# 2. Process UID matches current user
+# 3. Kernel start time matches the recorded start time, if one is given (prevents PID reuse race)
+# 4. Canonical /proc/$pid/exe matches this script's Python interpreter
+# 5. Canonical script argument from /proc/$pid/cmdline matches this plugin's chords_app.py
+is_chords_process() {
+    local pid="$1"
+    local expected_starttime="${2:-}"
+
+    [[ -n "$pid" && "$pid" =~ ^[0-9]+$ ]] || return 1
+    kill -0 "$pid" 2>/dev/null || return 1
+
+    local proc_uid
+    proc_uid="$(stat -c %u "/proc/$pid" 2>/dev/null || true)"
+    [[ "$proc_uid" == "$USER_ID" ]] || return 1
+
+    local current_starttime
+    current_starttime="$(get_proc_starttime "$pid")"
+    [[ -n "$current_starttime" ]] || return 1
+    if [[ -n "$expected_starttime" && "$current_starttime" != "$expected_starttime" ]]; then
+        return 1
+    fi
+
+    local target_exe
+    target_exe="$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)"
+    [[ -n "$target_exe" && -n "$CANONICAL_PYTHON" && "$target_exe" == "$CANONICAL_PYTHON" ]] || return 1
+
+    [[ -r "/proc/$pid/cmdline" ]] || return 1
+    local -a args
+    mapfile -d "" args < "/proc/$pid/cmdline" 2>/dev/null || return 1
+
+    local script_arg=""
+    local i
+    for ((i = 1; i < ${#args[@]}; i++)); do
+        local arg="${args[$i]}"
+        if [[ "$arg" == "--" ]]; then
+            script_arg="${args[$((i + 1))]:-}"
+            break
+        elif [[ "$arg" != -* ]]; then
+            script_arg="$arg"
+            break
+        fi
+    done
+
+    [[ -n "$script_arg" ]] || return 1
+    local target_script
+    target_script="$(readlink -f "$script_arg" 2>/dev/null || true)"
+    [[ -n "$target_script" && -n "$CANONICAL_SCRIPT" && "$target_script" == "$CANONICAL_SCRIPT" ]] || return 1
+
+    return 0
+}
+
+# Leave the words for the running window: a temp file in the same private
+# directory (0600, created exclusively), then renamed over the request file.
+write_request() {
+    local pid_file="$1"; shift
+    (( $# > 0 )) || return 0
+    [[ -n "$pid_file" ]] || return 1
+    local dir tmp
+    dir="$(dirname "$pid_file")"
+    tmp="$(umask 077; mktemp "${dir}/.chords-request.XXXXXX")" || return 1
+    printf '%s\0' "$@" > "$tmp" && mv -f "$tmp" "${dir}/chords-request" || { rm -f "$tmp"; return 1; }
+}
+
+# Publish "pid:starttime" atomically (temp file in the private directory, then mv), never with a
+# truncating redirect: a toggle running at the same time never reads a half-written record.
+write_pid_file() {
+    local pid_file="$1" pid="$2" st="$3"
+    [[ -n "$pid_file" ]] || return 0
+    local tmp
+    tmp="$(umask 077; mktemp "${pid_file%/*}/.chords-pid.XXXXXX")" || return 1
+    printf '%s:%s\n' "$pid" "$st" > "$tmp" && mv -f "$tmp" "$pid_file" || { rm -f "$tmp"; return 1; }
+}
+
+# The script path as an extended regex matching only itself (pgrep -f takes a pattern).
+regex_escape() {
+    printf '%s' "$1" | sed 's/[][\\.*^$(){}?+|]/\\&/g'
+}
+
+main() {
+    local pid_file
+    pid_file="$(resolve_pid_file)"
+    # One toggle at a time (a double click on the bar icon): the second waits until the first has
+    # started the window or signalled it. The lock lives in the private directory; fd 9 is closed
+    # for the window itself, so the lock ends with this script.
+    if [[ -n "$pid_file" ]] && command -v flock >/dev/null 2>&1; then
+        if ( umask 077; exec 9>>"${pid_file%/*}/chords.lock" ) 2>/dev/null; then
+            exec 9>>"${pid_file%/*}/chords.lock"
+            flock -w 5 9 || true
+        fi
+    fi
+    # files and links as absolute paths (the window runs in another directory)
+    local -a words=()
+    local w
+    for w in "$@"; do
+        if [[ "$w" != -* && -e "$w" ]]; then
+            words+=("$(readlink -f "$w")")
+        else
+            words+=("$w")
+        fi
+    done
+    set -- "${words[@]}"
+
+    # Check recorded PID (only from a regular file this user owns)
+    if [[ -n "$pid_file" && -f "$pid_file" && ! -L "$pid_file" && -O "$pid_file" ]] \
+            && (( $(stat -c %s "$pid_file" 2>/dev/null || echo 999) <= 128 )); then
+        local rec_pid rec_st
+        local line
+        line="$(head -c 128 "$pid_file" 2>/dev/null || true)"
+        IFS=":" read -r rec_pid rec_st _ <<< "${line%%$'\n'*}" || true
+        if is_chords_process "$rec_pid" "$rec_st"; then
+            write_request "$pid_file" "$@" || true
+            kill -USR1 "$rec_pid" 2>/dev/null || true
+            exit 0
+        fi
+        # Stale PID file or PID was reused by another program; remove safely
+        rm -f "$pid_file" 2>/dev/null || true
+    fi
+
+    # Fallback: scan for any running instance matching exact script and current user
+    local p st
+    while IFS= read -r p; do
+        [[ -n "$p" && "$p" != "$$" ]] || continue
+        if is_chords_process "$p"; then
+            write_request "$pid_file" "$@" || true
+            kill -USR1 "$p" 2>/dev/null || true
+            st="$(get_proc_starttime "$p")"
+            write_pid_file "$pid_file" "$p" "$st" || true
+            exit 0
+        fi
+    done < <(pgrep -u "$USER_ID" -f -- "$(regex_escape "${CANONICAL_SCRIPT}")" 2>/dev/null || true)
+
+    # Not running: start the window in the background (its words on the command line). SIGUSR1 is
+    # ignored from exec on (an ignored signal stays ignored across exec), so a toggle that comes
+    # before the window has its handler cannot kill it; the window installs the handler itself.
+    [[ -n "$pid_file" ]] && rm -f "${pid_file%/*}/chords-request" 2>/dev/null || true
+    ( trap '' USR1; exec "$PYTHON_BIN" "${CANONICAL_SCRIPT}" "$@" ) >/dev/null 2>&1 9>&- &
+    local child_pid=$!
+    # Hold the lock until the child is the window's interpreter (not yet the forked bash), so the
+    # next toggle recognises it instead of starting a second window.
+    local i target
+    for ((i = 0; i < 100; i++)); do
+        target="$(readlink -f "/proc/$child_pid/exe" 2>/dev/null || true)"
+        [[ -n "$target" && "$target" == "$CANONICAL_PYTHON" ]] && break
+        kill -0 "$child_pid" 2>/dev/null || break
+        sleep 0.01
+    done
+    st="$(get_proc_starttime "$child_pid")"
+    write_pid_file "$pid_file" "$child_pid" "$st" || true
+    exit 0
+}
+
+# Sourcing the script (as the tests do) only defines the functions.
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

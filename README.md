@@ -1,0 +1,253 @@
+# Chords
+
+Find the chords of any song and practise along with it. Drop an audio file, paste a YouTube link or let
+Chords listen to what your desktop plays: it finds the key, the tempo and the chords, and shows them as a
+synced sheet with guitar, piano and bass diagrams. Practice plays the song under scrolling lanes for the
+chords, the solos and the notation, slower if you like, with an A–B loop. Every song stays in your library.
+
+Chords is an Omarchy plugin: a guitar icon in the bar opens a normal app window. It is a Python port of
+[Maprisma Chords](https://github.com/maprisma/chords) 1.2.9 with the same features, and it runs on the Python,
+GTK 4 and GStreamer that come with Omarchy, so `omarchy plugin add` is all it needs.
+
+![Chords: Sheet, Practice, Library and Notes PDF](preview.png)
+
+## Install
+
+```sh
+omarchy plugin add https://github.com/uBruckhaus/omarchy-chords.git --enable
+```
+
+A guitar icon appears in the bar. Click it to open or hide the Chords window. The Library asks once whether
+Chords should also show up in the app launcher; only **Add** writes its two files (see *Privacy and data*).
+
+## Remove
+
+```sh
+omarchy plugin remove ubruckhaus.chords
+```
+
+If you added the launcher entry, switch off **Settings › Window › Show in the app launcher** before removing
+it, so Chords deletes its launcher entry and icon itself; otherwise delete
+`~/.local/share/applications/org.omarchy.chords.desktop` and
+`~/.local/share/icons/hicolor/scalable/apps/org.omarchy.chords.svg` by hand (launchers hide the entry anyway
+once the plugin folder is gone). Your songs, settings and exports stay where they are (folders in
+*Privacy and data*); delete them too if you no longer want them.
+
+## What it does
+
+- **Bring a song in:** drop an audio file (WAV, FLAC, MP3, OGG, Opus, AAC, M4A) or a YouTube link onto the
+  window, choose one with **Open audio file…** (**Ctrl+O**), paste one with **Ctrl+V**, or use "Open with
+  Chords" on an audio file in the file manager. **Listen** records what your desktop plays and stops by
+  itself after 10 seconds of silence. You can also paste a chord sheet (**Paste chords…**: ChordPro, or
+  chords above the words) or **Ask AI** for a song by title and artist.
+- **Sheet:** key and tempo, guitar, piano and bass diagrams, and the chords bar by bar or above the words.
+  - **Easy** picks a capo so that only open chords are left.
+  - **Capo** and **Transpose** change the shapes or the key; **Reduce chords** and **Main chords only**
+    simplify the sheet.
+  - **½× / 2×** fixes a tempo that was heard at half or double speed.
+  - **Edit** the sheet as ChordPro with a live preview.
+  - **Export PDF** (A4 or Letter) saves the sheet together with a ChordPro file; **Export notes PDF…**
+    writes the notation and tab of one instrument (the lead line, a guitar part).
+- **Practice:**
+  - The recording plays under scrolling lanes for chords, solos per instrument, notation, bass and drums,
+    or as one **Big chord** view.
+  - The current chord shows as a big diagram, and the next one shows the beats left until the change.
+  - Beat dots and the strumming pattern show under the chord.
+  - Speed from 50 to 100 % in 5 % steps (presets 50, 75 and 100 %); slower keeps the pitch.
+  - **A–B loop** (button, **L**, or Shift+drag across the lanes), previous / next phrase, an optional
+    count-in, and per-instrument mutes.
+  - Keys: Space plays and pauses, ← / → go a chord back or on, [ / ] (or − / +) slower and faster, L sets
+    the loop, R or Home restarts, P / N jump to the previous / next phrase.
+- **Library:** every import is kept with its audio and analysis. It has search, favourites, tags, sort,
+  rename, find the chords again, remove the audio but keep the sheet, and delete with Undo.
+- **Settings:** language (8), appearance, corners, app skin, F12 screenshots, the app-launcher entry,
+  left-handed diagrams, note names (C D E, Do Re Mi, German H), default speed, count-in, timeline tooltips
+  and interval, note capture, paper size, maximum import length, keep a copy of dropped audio, and AI.
+- **Keys:** Ctrl+1 … Ctrl+6 open the pages, Ctrl+O opens a file, Ctrl+? shows every shortcut, Ctrl+W hides
+  the window, Esc goes back. The sidebar can be reached with Tab and turns into an icon rail in a narrow
+  window.
+
+The bar icon opens and hides the window; right-click opens Practice of the last song, middle-click opens
+Settings. The icon turns green while a song plays or Listen records, and takes the accent colour while an
+import finds the chords. An import that ends while the window is hidden sends a desktop notification.
+
+## Screenshots
+
+Real pages of Chords 1.0.0 (Omarchy's Kanagawa theme), with a synthetic demo song made for these pictures.
+
+| Sheet | Practice |
+|---|---|
+| ![Sheet: key, tempo, chord diagrams and the chords bar by bar](docs/screenshots/sheet.png) | ![Practice: big chord, next chord ring, chord, solo and notation lanes](docs/screenshots/practice.png) |
+| **Library** | **Notes PDF** |
+| ![Library: imported, pasted and favourite songs with tags](docs/screenshots/library.png) | ![Notes PDF: notation and tab of the guitar part](docs/screenshots/notes-pdf.png) |
+
+## Requirements
+
+Everything comes with Omarchy; nothing is installed by the plugin.
+
+- `python` 3, `python-gobject`, `python-cairo`, `gtk4`
+- GStreamer with `gst-plugins-base`, `gst-plugins-good` (playback filters, WAV/FLAC/M4A, Listen through
+  PulseAudio), `gst-libav` (AAC for YouTube and M4A) and `gst-plugin-pipewire` (Listen through PipeWire)
+- `libnotify` (`notify-send`) and `xdg-utils` (`xdg-open`)
+- Optional: `python-onnxruntime-cpu` (with `python-numpy`) for the neural instrument detection; without it
+  a built-in classifier is used. Optional: any AI agent or local LLM for Ask AI (see below).
+
+## How it works
+
+| Part | Where | Notes |
+|---|---|---|
+| Window | `chords_app.py`, `ui/` | GTK 4, a normal tiling window (`org.omarchy.chords`), follows the Omarchy theme live |
+| Core | `chords/` | standard library only: music theory, shapes, ChordPro, simplifier, tab, library, settings, i18n, Ask AI |
+| Engine | `engine/` | a separate process (`python3 -I engine/main.py`) that speaks Maprisma Chords' JSON-lines engine protocol |
+| Analysis | `engine/analysis/` | pure Python: tuning, chroma, beats, key, chords (Viterbi), melody and solo sections, bass and drums |
+
+- **Audio:** decoding, playback with pitch-kept slow-down (`scaletempo`) and Listen (`pipewiresrc` on
+  the default output's monitor, else `pulsesrc`) use GStreamer.
+- **YouTube:** the client is our own Innertube port, using Python's `http.client`. No ffmpeg, yt-dlp or
+  other program is used.
+
+### Where it differs from Maprisma Chords
+
+- **Instrument detection:** Maprisma Chords recognises instruments with a neural network (EfficientAT,
+  ONNX). When `python-onnxruntime-cpu` is installed, the engine runs the same model; without it a hand-made
+  timbre classifier takes its place, with the same labels, and tells instruments apart less reliably on
+  dense band recordings. Settings › About says which one runs.
+- **Muting an instrument:** this filters it live (EQ and panning) instead of rendering a separate muted copy.
+- **Ask AI:** it uses an AI agent that is already signed in on this PC (Claude Code, Codex, pi and the
+  others listed under *Maintainer notes*) or a local LLM (llama.cpp, Ollama, LM Studio). It is
+  **automatic**: on as soon as one of them is ready, until you switch it off in Settings › AI (your choice is
+  kept). Settings › AI lists what was found, with what each helper may do, and lets you pick one.
+  - Nothing is sent to an AI without a click: Enter in the Library's quick-add field only searches your
+    library; the **Ask AI** button asks.
+  - The Ask AI page says what a question costs (an online agent's tokens or plan, or free on this PC); the
+    hint can be closed or switched off.
+  - It gives chords and the song's structure only, never lyrics.
+  - Nothing changes until you press Apply.
+- **Speed:** analysis is pure Python. A 4-minute song takes about 35 s on a desktop Ryzen; 60 s of audio
+  takes about 10 s.
+
+## Privacy and data
+
+Everything stays on this computer, private to your user (folders 0700, files 0600), except the launcher
+entry and its icon, which launchers must be able to read (0644).
+
+| What | Where |
+|---|---|
+| Settings | `~/.config/omarchy/chords/settings.json` |
+| Song library (same per-song files as Maprisma Chords) | `~/.local/share/omarchy-chords/library/` |
+| PDF and ChordPro exports (only when you export) | `~/Documents/Chords/` |
+| F12 screenshots and notes (Settings › Window › F12 saves a screenshot) | `~/Pictures/Chords/` |
+| App-launcher entry and its icon (only after **Add** on the Library's one-time question, or Settings › Window › Show in the app launcher) | `~/.local/share/applications/org.omarchy.chords.desktop`, `~/.local/share/icons/hicolor/scalable/apps/org.omarchy.chords.svg` |
+| One line per Ask AI question (time, task, helper, tokens, a short result), shared with the author's other plugins | `~/.local/state/omarchy-plugin-ai/runs.json` |
+| The window's PID, the bar icon's status and a one-shot request file | `$XDG_RUNTIME_DIR` (`chords.pid`, `chords.lock`, `chords-request`, `chords-status.json`) |
+
+The launcher entry is opt-in: the Library asks once ("Show Chords in the app launcher?"), and nothing is
+written before you press **Add** (**Not now** writes nothing). The entry and icon are marked "Managed by
+ubruckhaus.chords". Switching the setting off removes them; a file of the same name that Chords did not write
+is never replaced or removed.
+
+What leaves the computer: a YouTube link you import is fetched from YouTube, and YouTube is searched for
+videos of a song that Ask AI wrote out (see *Maintainer notes*). When you press Ask AI, your question goes to
+the agent you chose (a local LLM keeps it on this PC). There is no telemetry.
+
+YouTube downloads are for personal practice with songs you are allowed to listen to. When YouTube changes
+something and a download stops working, start the video in the browser and use **Listen**.
+
+## Maintainer notes
+
+What Chords does beyond its own folder, file → function, what starts it, and how it is limited. It never asks
+for root or administrator rights, installs no packages, systemd units or autostart entries, and ships no
+executable binaries.
+
+- **Files outside the plugin folder** (the table above). Private files are written atomically (a temp file
+  made with `O_EXCL|O_NOFOLLOW` in the same folder, then renamed) into folders that must be this user's own
+  and not links.
+  - `ui/launcher_entry.py` → `sync()`, run by `ui/app.py` → `ChordsApp.sync_launcher_entry()` on a worker
+    thread, **opt-in, asked once**: setting `launcher_entry` is `null` until the user answers the Library's
+    card "Show Chords in the app launcher?" (`ui/library_page.py`); nothing is written before **Add**
+    (`true`), **Not now** stores `false` and writes nothing. With `true` it runs at start and when the
+    switch changes; with `null` or `false` nothing is written at start. (A marked entry left by an earlier
+    build that wrote it unasked counts as agreed: the setting becomes `true`, the file is not rewritten.)
+    It writes or removes only `~/.local/share/applications/org.omarchy.chords.desktop` and
+    `~/.local/share/icons/hicolor/scalable/apps/org.omarchy.chords.svg`. A file there is rewritten or
+    removed only when it is a regular file (no link, at most 256 KiB) carrying the marker
+    "Managed by ubruckhaus.chords"; any other file of that name is left alone. The entry's `Exec` and
+    `TryExec` name this plugin's `chords-toggle` (quoted and escaped per the desktop-entry spec; a path with a
+    line break is refused). Off (removed) with Settings › Window › Show in the app launcher.
+  - Exports (`ui/model.py` → `export()`, `export_notes()`) only on **Export PDF** / **Export notes PDF…**,
+    never over an existing file; F12 (`screenshots.py`) only on the key, switchable off.
+- **Network** (only in the engine process, `engine/youtube.py`):
+  - `download_with_limit()`, when you import a YouTube link (paste, drop, the link field, a suggested
+    video): an Innertube `player` request to `https://www.youtube.com`, for one client a visitor id from
+    `https://music.youtube.com/`, then the audio-only m4a stream from `*.googlevideo.com`.
+  - `search()`: YouTube's search API, when Ask AI writes out a song (in parallel, to offer real videos),
+    when you open such a song that has no audio yet, or on **Find videos & streams** / **Retry**; the query
+    is the song's title and artist (at most 200 characters), and only video ids, titles, channels and lengths
+    are kept.
+  - Limits: HTTPS only, the system's certificate check, only `youtube.com`, `*.youtube.com` and
+    `*.googlevideo.com` (every redirect is checked, at most 5, never to another host), connect 15 s and
+    30–60 s per read, a cancel that closes the socket, API answers at most 8 MiB, the audio at most 250 MB and
+    the import length limit (Settings). No other host is contacted. Links open in your browser only when you
+    click them (XDG portal `OpenURI`, else `xdg-open`, `https`/`http` only).
+- **Local LLMs** (`plugin_ai.py` → `helpers()`, `local_http()`): when the window starts and on
+  Settings › AI › Refresh, Chords asks `127.0.0.1` / `::1` on ports 8080 (llama-server), 11434 (Ollama) and
+  1234 (LM Studio) for their model lists, and sends a question there only when you ask. A port is used only
+  when every socket listening on it belongs to you or to a system service (owner from `/proc/net/tcp` and
+  `tcp6`); another account's listener makes it unused. Plain loopback HTTP without a proxy, one deadline per
+  request (1.5 s for a probe) and a 1 MiB reply cap. Models are unloaded again only when one of Chords' own
+  questions loaded them.
+- **Service management** (`plugin_ai.py` → `_start_server()`): when you ask a local model whose server is
+  not running, `systemctl --user start --no-block llama-server.service` (port 8080) or `ollama.service`
+  (port 11434), only when that user unit exists. Nothing else is started, and a unit is never stopped.
+- **Subprocesses** (argv lists, never a shell):
+  - The engine: `python3 -I engine/main.py` (`ui/core_bridge.py` → `EngineClient.start()`), JSON lines on
+    its stdin and stdout (request lines at most 64 KiB, answers at most 4 MiB a line). It decodes audio with
+    GStreamer, records the desktop with `pipewiresrc` / `pulsesrc` only while **Listen** runs, and runs the
+    analysis.
+  - AI agents (`plugin_ai.py` → `ask()`), only after a click on Ask AI (or Enter in the Ask AI page's question
+    field): Claude Code, Codex, Antigravity (`agy`), Cursor, GitHub Copilot, Grok, Hermes, Oh My Pi,
+    OpenClaw or pi, whichever is installed and chosen, each in its no-tools or read-only mode (Settings › AI
+    shows the mode), in a new empty temporary folder, its own process group, a minimal environment (only its
+    own key variables), `prlimit --fsize` 256 MiB, at most 240 s and a 512 KiB answer. Claude Code, Codex,
+    Hermes and pi get the question on stdin; the others take it as a command-line argument, which other
+    accounts on this PC can see in the process list while it runs. A question holds the song's title and
+    artist and, for tips and checks, its chords, never files, paths or audio. The answer is data: it is
+    parsed and checked, never run. Whether an agent is signed in is judged by its sign-in file existing or
+    its key variable being set; their contents are never read. `mise which <agent>` runs only when a mise
+    shim for that agent exists.
+  - `notify-send` (title and text without markup or control characters, capped), `xdg-open` (an `https`
+    link, or Chords' own screenshot folder), `hyprctl cursorpos -j` and `hyprctl getoption
+    decoration:rounding -j` (read-only, output capped at 4 KiB, 1–2 s), and `superwhisper start` / `stop`
+    from the microphone button, which only shows when Superwhisper is installed.
+- **Input from other programs is bounded:** clipboard pastes and drops (the window's and the text fields')
+  are read by `ui/app_look.py` → `read_stream_bounded()`: at most 4 MiB (1 MiB in one-line fields) and 10 s,
+  then dropped; GTK's own unbounded paste and drop handlers are replaced (`guard_text_field()`). Imported
+  audio is decoded only in the engine process, up to the import length limit. The song title in the bar
+  icon's tooltip has no markup or control characters.
+- **Bundled data:** `engine/models/efficientat-mn10-as-mel.onnx` (19,852,578 bytes, SHA-256
+  `c3e9833eade4e70d26a2dab36a22c6f5616abef38fddf75ccd25649b3034ba40`), the EfficientAT `mn10_as` audio
+  tagger's weights, MIT license (`engine/models/LICENSE.efficientat`, © 2022 Florian Schmid), the same file
+  Maprisma Chords ships. It is data, not a program: read only by `engine/analysis/tagger_neural.py` when the
+  optional system package `python-onnxruntime-cpu` is installed (a regular file of at most 64 MiB, else not
+  loaded). Without that package nothing changes for installation; the built-in classifier is used.
+- **Standard installation:** no manual step. `omarchy plugin add` gives a working plugin with the packages
+  listed under *Requirements*; the optional ones only improve instrument detection or enable Ask AI.
+- **preview.png** and `docs/screenshots/` are real renders of the Chords 1.0.0 window (GTK's own snapshot of
+  the window on a private offscreen display) with a synthetic demo song; the Notes PDF is page 1 of a real
+  export of that song.
+
+## Development
+
+```sh
+python3 -m unittest discover -s tests -t .      # 2 network tests need CHORDS_TEST_NETWORK=1
+omarchy plugin validate .
+python3 tools/gen_translations.py --check       # catalogs current with Maprisma Chords + tools/plugin_strings.json
+./chords-core library list                      # the core CLI (same commands as Maprisma Chords' core)
+```
+
+The build contract is in `docs/contract.md`, the core API in `docs/core-api.md`, and the analysis notes in
+`engine/analysis/README.md`. The changes per version are in `CHANGELOG.md`.
+
+## License
+
+MIT, see `LICENSE`. The bundled instrument model has its own MIT license, see `engine/models/LICENSE.efficientat`.

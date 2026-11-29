@@ -1,0 +1,13 @@
+{
+  "playabilityStatus": {"status": "OK"},
+  "videoDetails": {"videoId": "dQw4w9WgXcQ", "title": "Song", "lengthSeconds": "200", "isLive": false},
+  "streamingData": {"adaptiveFormats": [
+    {"itag": 140, "url": "https://x.googlevideo.com/140", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 130000, "contentLength": "3000000", "audioTrack": {"audioIsDefault": true}},
+    {"itag": 139, "url": "https://x.googlevideo.com/139", "mimeType": "audio/mp4; codecs=\"mp4a.40.5\"", "bitrate": 48000, "contentLength": "1000000"},
+    {"itag": 251, "url": "https://x.googlevideo.com/251", "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 160000, "contentLength": "3500000"},
+    {"itag": 141, "signatureCipher": "s=..", "mimeType": "audio/mp4", "bitrate": 256000, "contentLength": "6000000"},
+    {"itag": 142, "url": "https://x.googlevideo.com/142", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 300000, "contentLength": "6000000", "audioTrack": {"audioIsDefault": false}},
+    {"itag": 143, "url": "https://x.googlevideo.com/143", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 310000, "contentLength": "6000000", "drmFamilies": ["WIDEVINE"]},
+    {"itag": 137, "url": "https://x.googlevideo.com/137", "mimeType": "video/mp4; codecs=\"avc1.640028\"", "bitrate": 4000000, "contentLength": "60000000"}
+  ]}
+}

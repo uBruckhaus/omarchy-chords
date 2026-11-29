@@ -1,0 +1,427 @@
+"""Ask AI: the prompt composer with categories, instruments, prompt help cards, clickable examples
+(clicking fills the box; only Ask sends), the open song's context, dictation and bounded answers.
+Port of ask_ai_page.dart. Answers are shown as plain text (never markup) and never contain lyrics."""
+from __future__ import annotations
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Gdk", "4.0")
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
+
+from ui.app_look import (AppSpace, guard_text_field, button, chip, clear, css, flow, flow_add, icon, label, scrolled,  # noqa: E402
+                         window_header)
+from ui.core_bridge import naming_of, tr, trf  # noqa: E402
+from ui.labels import SPARKLE, chord_name, key_name  # noqa: E402
+from ui.model import instrument_display_name  # noqa: E402
+
+MAX_ANSWER_CHARS = 20000
+
+# Categories of Ask AI (modeled after Maprisma's Ask AI): id, icon, label (English key).
+ASK_AI_CATEGORIES = (
+    ("songs", "folder-music-symbolic", "Songs"),
+    ("chords", "view-grid-symbolic", "Chords & voicings"),
+    ("rhythm", "audio-x-generic-symbolic", "Rhythm & groove"),
+    ("practice", "applications-science-symbolic", "Practice coach"),
+)
+
+# Supported instruments for Ask AI coaching context.
+ASK_AI_INSTRUMENTS = ("all", "guitar", "keys", "violin", "saxophone", "trumpet", "flute", "bass", "drums")
+
+
+def _about(cat: str) -> str:
+    return {
+        "songs": tr("Look up chords, song structure and importable videos/streams by title and artist (never lyrics)."),
+        "chords": tr("Ask for easier chord voicings, guitar grips, piano inversions or smooth transitions."),
+        "rhythm": tr("Get strumming patterns, piano comping, bass lines, drum grooves and timing tips."),
+    }.get(cat, tr("Build a short practice routine, improve tone or intonation, or master tricky bars."))
+
+
+def _hint(cat: str) -> str:
+    return {
+        "songs": tr("Title and artist, e.g. “Knockin’ on Heaven’s Door – Bob Dylan”"),
+        "chords": tr("Ask about chord shapes, piano voicings, fingerings or transitions…"),
+        "rhythm": tr("Ask for a strumming pattern, groove or rhythm feel…"),
+    }.get(cat, tr("Ask your practice coach…"))
+
+
+OPEN_CHORDS = {"C", "D", "E", "G", "A", "Am", "Em", "Dm", "E7", "A7", "D7", "G7", "C7", "B7", "Cmaj7", "Fmaj7",
+               "Dsus2", "Dsus4", "Asus2", "Asus4", "Esus4", "Am7", "Em7", "Dm7"}
+
+
+def hardest_chord(model) -> str | None:
+    """The open song's first chord that is no open-position shape (a barre for most players), as the
+    sheet shows it; None without a song or when every chord is an easy one."""
+    s = getattr(model, "sheet", None)
+    if s is None:
+        return None
+    naming = naming_of(model.settings.get("note_names"))
+    for c in s.played.distinct_chords:
+        if str(c) not in OPEN_CHORDS:
+            return chord_name(c, naming)
+    return None
+
+
+def _examples(cat: str, hard: str | None = None, has_song: bool = False) -> list[tuple[str, str]]:
+    if cat == "songs":
+        return [("folder-music-symbolic", t) for t in ("Blowin’ in the Wind – Bob Dylan", "Take Five – Dave Brubeck",
+                                                         "Knockin’ on Heaven’s Door – Bob Dylan",
+                                                         "Autumn Leaves – Joseph Kosma")]
+    if cat == "chords":
+        # the barre question about a chord of this song (none when it has only easy chords)
+        barre = [] if has_song and hard is None else [(
+            "view-grid-symbolic", trf("How do I play {0} without a full barre?", [hard]) if hard
+            else tr("How do I play F#m without a full barre?"))]
+        return barre + [("audio-x-generic-symbolic", tr("Easy piano voicings and left-hand bass for this song’s chords")),
+                        ("media-playlist-shuffle-symbolic", tr("How do I switch smoothly between G, Em, C and D?")),
+                        ("preferences-system-symbolic", tr("Best key or capo position to play this song easily"))]
+    if cat == "rhythm":
+        return [("audio-x-generic-symbolic", tr("Easy rhythm and comping pattern for this song")),
+                ("media-playlist-repeat-symbolic", tr("Groove ideas for guitar, piano and bass in 4/4")),
+                ("audio-x-generic-symbolic", tr("Simple walking bass line for this chord progression")),
+                ("document-open-recent-symbolic", tr("How to keep steady rhythm during chord changes"))]
+    return [("applications-science-symbolic", tr("Give me a 10-minute practice plan for this song")),
+            ("audio-x-generic-symbolic", tr("Tips for clean violin bowing, intonation and vibrato on solos")),
+            ("audio-x-generic-symbolic", tr("Articulation and breathing tips for saxophone or trumpet solos")),
+            ("media-playlist-repeat-symbolic", tr("How to practise a tricky solo or chord change with an A–B loop"))]
+
+
+class AskAiPage:
+    def __init__(self, model, home):
+        self.model = model
+        self.home = home
+        self.category = "chords" if model.has_song else "songs"
+        s = model.solo_instrument
+        self.instrument = "guitar" if s in ("guitar1", "guitar2", "guitar3") else (s if s in ASK_AI_INSTRUMENTS else "all")
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        root.add_css_class("chords-page")
+        root.append(window_header(tr("Ask AI"), subtitle=tr("Multi-instrument coach, song lookup, voicings and rhythm help."),
+                                  on_back=home.back))
+        self.loading = Gtk.ProgressBar()
+        self.loading.add_css_class("chords-progress")
+        self.loading.set_visible(False)
+        root.append(self.loading)
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.md, margin_start=AppSpace.lg,
+                            margin_end=AppSpace.lg, margin_top=AppSpace.lg, margin_bottom=AppSpace.lg)
+        root.append(scrolled(self.body))
+        self.widget = root
+
+        self.categories = flow()
+        self.instruments = flow(AppSpace.xs)
+        self.help_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.xs)
+        css(self.help_card, "chords-card chords-card-pad")
+        self.context = Gtk.Box()
+        self.composer = self._build_composer()
+        self.result = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.md)
+        self.token_hint = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self._hint_sig = None
+        for w in (self.token_hint, self.categories, self.instruments, self.help_card, self.context, self.composer,
+                  self.result):
+            self.body.append(w)
+        from ui.suggested_videos import SuggestedVideosCard
+        self.videos = SuggestedVideosCard(model, for_song_id=None)
+        self.body.append(self.videos.widget)
+        self._sig = None
+        self._pulse = 0
+        self._fill_static()
+        model.add_listener(self.refresh)
+        self.refresh()
+
+    def set_prompt(self, prompt: str | None, category: str | None) -> None:
+        """Opened from the Sheet ("Open Ask AI…", a chord's Ask AI): category and words prefilled."""
+        if category in [c[0] for c in ASK_AI_CATEGORIES]:
+            self.category = category
+            self._fill_static()
+        if prompt:
+            self.entry.set_text(prompt)
+            self.entry.set_position(-1)
+        GLib.idle_add(lambda: (self.entry.grab_focus(), GLib.SOURCE_REMOVE)[1])
+
+    def shown(self):
+        self.refresh()
+        GLib.idle_add(lambda: (self.entry.grab_focus(), GLib.SOURCE_REMOVE)[1])
+
+    # --- building -------------------------------------------------------------------------------------
+    def _fill_static(self) -> None:
+        clear(self.categories)
+        for cid, ic, name in ASK_AI_CATEGORIES:
+            flow_add(self.categories, chip(tr(name), ic, active=self.category == cid,
+                                           on_toggled=lambda on, cid=cid: self._set_category(cid)))
+        clear(self.instruments)
+        self.instruments.set_visible(self.category != "songs")
+        flow_add(self.instruments, label(f"{tr('Instrument')}:", "chords-dim chords-tiny chords-strong"))
+        for inst in ASK_AI_INSTRUMENTS:
+            flow_add(self.instruments, chip(instrument_display_name(inst), active=self.instrument == inst,
+                                            on_toggled=lambda on, inst=inst: self._set_instrument(inst)))
+        clear(self.help_card)
+        cat = next(c for c in ASK_AI_CATEGORIES if c[0] == self.category)
+        head = Gtk.Box(spacing=AppSpace.sm)
+        ic = icon(cat[1], 16)
+        ic.add_css_class("chords-accent")
+        head.append(ic)
+        head.append(label(tr(cat[2]), "chords-strong"))
+        self.help_card.append(head)
+        self.help_card.append(label(f"{_about(self.category)} {tr('Only Ask or Enter sends the question.')}",
+                                    "chords-dim chords-small", wrap=True))
+        ex = flow(AppSpace.xs)
+        for ic_name, text in _examples(self.category, hardest_chord(self.model), self.model.has_song):
+            b = button(text, ic_name, kind="chip", icon_size=15, on_click=lambda text=text: self._fill_example(text))
+            flow_add(ex, b)
+        self.help_card.append(ex)
+        self.examples = ex
+        self.entry.set_placeholder_text(_hint(self.category))
+
+    def _set_category(self, cid: str) -> None:
+        if cid != self.category:
+            self.category = cid
+        GLib.idle_add(lambda: (self._fill_static(), self.refresh(), self.entry.grab_focus(), GLib.SOURCE_REMOVE)[-1])
+
+    def _set_instrument(self, inst: str) -> None:
+        self.instrument = inst
+        GLib.idle_add(lambda: (self._fill_static(), GLib.SOURCE_REMOVE)[1])
+
+    def _fill_example(self, text: str) -> None:
+        self.entry.set_text(text)
+        self.entry.set_position(-1)
+        self.entry.grab_focus()
+
+    def _build_composer(self) -> Gtk.Widget:
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.sm)
+        css(box, "chords-card chords-card-pad")
+        line = Gtk.Box()
+        self.entry = Gtk.Entry(hexpand=True)
+        self.entry.set_max_length(2000)
+        guard_text_field(self.entry)
+        # Enter is an explicit action like the Ask button (the help line says "Ask or Enter")
+        self.entry.connect("activate", lambda *_a: self._send())
+        line.append(self.entry)
+        from ui.library_page import MicButton
+        self.mic = MicButton(self.entry, self.model)
+        line.append(self.mic.widget)
+        box.append(line)
+        row = Gtk.Box(spacing=AppSpace.sm)
+        info = Gtk.Box(spacing=AppSpace.sm, hexpand=True)
+        self.helper_label = label("", "chords-dim chords-tiny", wrap=True)
+        self.helper_label.set_hexpand(True)
+        info.append(self.helper_label)
+        info.append(button(tr("Change"), kind="text", on_click=lambda: self.home.open("settings")))
+        row.append(info)
+        self.cancel = button(tr("Cancel"), kind="outlined", on_click=self._cancel)
+        row.append(self.cancel)
+        self.send = button(tr("Ask"), SPARKLE, kind="filled", on_click=self._send)
+        row.append(self.send)
+        box.append(row)
+        self.composer_box = box
+        return box
+
+    # --- actions --------------------------------------------------------------------------------------
+    @property
+    def running(self) -> bool:
+        m = self.model
+        return (m.job is not None and m.job.stage == "ai") if self.category == "songs" else m.asking_coach
+
+    def _send(self) -> None:
+        text = self.entry.get_text().strip()
+        if not text or self.running:
+            return
+        m = self.model
+        if self.category == "songs":
+            if m.busy:
+                return
+            m.ask_ai_for_song(text)
+            return
+        m.ask_guitar_coach(text, category=self.category, instrument=self.instrument,
+                           language=m.settings.get("language"))
+
+    def _cancel(self) -> None:
+        if self.category == "songs":
+            self.model.cancel_import()
+        else:
+            self.model.cancel_coach()
+
+    # --- refresh ---------------------------------------------------------------------------------------
+    def _fill_token_hint(self) -> None:
+        """What a question costs: an online agent's tokens or plan, or nothing for a local LLM. Closable
+        (this run) and switchable off (Settings › AI › Token hint brings it back)."""
+        m = self.model
+        helper = m.ai_helper_in_use
+        sig = (m.show_token_hint, helper.get("id") if helper else None)
+        if sig == self._hint_sig:
+            return
+        self._hint_sig = sig
+        clear(self.token_hint)
+        self.token_hint.set_visible(m.show_token_hint)
+        if not m.show_token_hint:
+            return
+        local = helper.get("kind") == "local" or helper.get("tokens") == "free"
+        name = helper.get("name") or helper.get("id")
+        card = Gtk.Box(spacing=AppSpace.md)
+        css(card, "chords-card-accent")
+        ic = icon("computer-symbolic" if local else "dialog-information-symbolic", 18)
+        ic.set_valign(Gtk.Align.START)
+        ic.add_css_class("chords-accent")
+        card.append(ic)
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.xs, hexpand=True)
+        if local:
+            text.append(label(trf("Runs on this PC with {0}", [name]), "chords-strong", wrap=True))
+            text.append(label(tr("No tokens and no costs: the question never leaves this computer."),
+                              "chords-dim chords-small", wrap=True))
+        else:
+            text.append(label(trf("Uses the tokens of {0}", [name]), "chords-strong", wrap=True))
+            text.append(label(tr("Every question goes to this agent and counts against its plan limits or API "
+                                 "tokens. A local LLM (Ollama, llama.cpp, LM Studio) answers for free: choose it "
+                                 "in Settings › AI."), "chords-dim chords-small", wrap=True))
+        never = button(tr("Don't show again"), kind="text", on_click=lambda: m.close_token_hint(forever=True))
+        never.set_halign(Gtk.Align.START)
+        text.append(never)
+        card.append(text)
+        close = button(None, "window-close-symbolic", kind="icon", tooltip=tr("Close"),
+                       on_click=lambda: m.close_token_hint())
+        close.set_valign(Gtk.Align.START)
+        card.append(close)
+        self.token_hint.append(card)
+
+    def refresh(self) -> None:
+        m = self.model
+        self._fill_token_hint()
+        running = self.running
+        self.loading.set_visible(running)
+        if running and not self._pulse:
+            self._pulse = GLib.timeout_add(120, self._pulse_tick)
+        self.entry.set_sensitive(not running)
+        self.cancel.set_visible(running)
+        self.send.set_sensitive(not running)
+        from ui.app_look import set_button_label
+        set_button_label(self.send, tr("Asking the AI…") if running else tr("Ask"), None if running else SPARKLE)
+        if running:
+            self.composer_box.add_css_class("chords-busy")
+        else:
+            self.composer_box.remove_css_class("chords-busy")
+        for child in _children(self.examples):
+            child.set_sensitive(not running)
+        use = m.ai_helper_in_use
+        self.helper_label.set_label(trf("AI: {0} · Never returns lyrics.", [use.get("name") or use.get("id")]) if use else
+                                    tr("Uses the AI agent or LLM chosen in Settings › AI. Never returns lyrics."))
+        sig = (m.has_song, m.current_id, m.asking_ai, m.options.transpose, m.options.capo, m.options.easy,
+               m.coach_question, id(m.coach_answer), m.coach_error, m.has_detection,
+               m.settings.get("note_names"), self.category)
+        if sig != self._sig:
+            if self._sig is not None and self._sig[1] != sig[1]:
+                self._fill_static()         # the examples name the new song's chords
+            self._sig = sig
+            self._fill_context()
+            self._fill_result()
+        show_videos = self.category == "songs" and (m.searching_videos or bool(m.suggested_videos)
+                                                   or m.video_search_error is not None)
+        self.videos.for_song_id = m.suggested_videos_for_id
+        self.videos.refresh()
+        self.videos.widget.set_visible(show_videos)
+
+    def _pulse_tick(self):
+        if not self.running:
+            self._pulse = 0
+            self.loading.set_visible(False)
+            return GLib.SOURCE_REMOVE
+        self.loading.pulse()
+        return GLib.SOURCE_CONTINUE
+
+    def _fill_context(self) -> None:
+        clear(self.context)
+        m = self.model
+        s = m.sheet
+        if not m.has_song or s is None:
+            self.context.set_visible(False)
+            return
+        self.context.set_visible(True)
+        naming = naming_of(m.settings.get("note_names"))
+        b = m.base
+        chords = ", ".join(chord_name(c, naming) for c in list(s.played.distinct_chords)[:8])
+        parts = [b.title or (m.current.title if m.current else "") or tr("Untitled")]
+        if s.sounding_key is not None:
+            parts.append(trf("Key {0}", [key_name(s.sounding_key, naming)]))
+        if s.capo > 0:
+            parts.append(trf("Capo {0}", [s.capo]))
+        if chords:
+            parts.append(chords)
+        card = flow(AppSpace.sm, AppSpace.xs)
+        card.add_css_class("chords-card-accent")
+        card.set_hexpand(True)
+        ic = icon("x-office-document-symbolic", 16)
+        ic.add_css_class("chords-accent")
+        flow_add(card, ic)
+        flow_add(card, label(trf("Current song: {0}", [" · ".join(parts)]), "chords-small", wrap=True))
+
+        def tips():
+            self.home.open("sheet")
+            m.ask_tips()
+
+        def check():
+            self.home.open("sheet")
+            m.ask_check()
+        t = button(tr("Beginner tips and strumming"), "dialog-information-symbolic", kind="text", on_click=tips,
+                   sensitive=not m.asking_ai)
+        flow_add(card, t)
+        if m.has_detection:
+            flow_add(card, button(tr("Check the detected chords"), "object-select-symbolic", kind="text",
+                                  on_click=check, sensitive=not m.asking_ai))
+        self.context.append(card)
+
+    def _fill_result(self) -> None:
+        clear(self.result)
+        m = self.model
+        if m.coach_error is not None:
+            card = Gtk.Box(spacing=AppSpace.sm)
+            card.add_css_class("chords-card-error")
+            ic = icon("dialog-error-symbolic", 18)
+            ic.add_css_class("chords-error")
+            card.append(ic)
+            msg = label(m.coach_error, wrap=True, selectable=True)
+            msg.set_hexpand(True)
+            card.append(msg)
+            self.result.append(card)
+        res = m.coach_answer
+        if res is not None:
+            answer = (getattr(res, "answer", "") or "")[:MAX_ANSWER_CHARS]
+            tips = [str(t)[:2000] for t in (getattr(res, "tips", ()) or ())][:20]
+            card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.sm)
+            css(card, "chords-card chords-card-pad chords-card-answer")
+            head = Gtk.Box(spacing=AppSpace.sm)
+            ic = icon(SPARKLE, 16)
+            ic.add_css_class("chords-accent")
+            head.append(ic)
+            q = label(m.coach_question or tr("Ask AI"), "chords-accent chords-strong", wrap=True)
+            q.set_hexpand(True)
+            head.append(q)
+            copy_text = "\n".join([answer] + [f"• {t}" for t in tips])
+
+            def copy():
+                display = Gdk.Display.get_default()
+                if display is not None:
+                    display.get_clipboard().set(copy_text)
+                m.notice(tr("Copied to clipboard."))
+            head.append(button(None, "edit-copy-symbolic", kind="icon", tooltip=tr("Copy"), on_click=copy))
+            head.append(button(None, "window-close-symbolic", kind="icon", tooltip=tr("Clear"), on_click=m.clear_coach))
+            card.append(head)
+            card.append(label(answer, wrap=True, selectable=True))
+            for t in tips:
+                row = Gtk.Box(spacing=AppSpace.xs)
+                row.append(label("•", "chords-accent chords-strong"))
+                tl = label(t, "chords-small", wrap=True, selectable=True)
+                tl.set_hexpand(True)
+                row.append(tl)
+                card.append(row)
+            self.result.append(card)
+
+    def dispose(self) -> None:
+        self.model.remove_listener(self.refresh)
+        self.videos.dispose()
+        if self._pulse:
+            GLib.source_remove(self._pulse)
+            self._pulse = 0
+
+
+def _children(w):
+    c = w.get_first_child() if w is not None else None
+    while c is not None:
+        yield c
+        c = c.get_next_sibling()

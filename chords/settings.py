@@ -1,0 +1,303 @@
+"""Chords' settings (port of ``flutter_app/lib/settings_store.dart``):
+``~/.config/omarchy/chords/settings.json``, written atomically (0600 file in a 0700 folder),
+unknown keys kept, broken values fall back to their defaults. Same JSON keys as Maprisma Chords,
+plus ``ai_enabled`` (``None`` = automatic: Ask AI is on as soon as an AI agent or local LLM is ready;
+``True``/``False`` only once the user switched it), ``ai_helper`` (the ``plugin_ai`` helper id; '' = the
+first ready one), ``ai_token_hint`` (the token-use hint on the Ask AI page) and ``launcher_entry``
+(``None`` = not asked yet, nothing written; ``True`` = the user agreed to the app-launcher entry;
+``False`` = declined or removed).
+
+Two views of the same file:
+
+- ``SettingsStore.read() -> dict`` / ``set(key, value)`` / ``valid(key, value)`` (1:1 with Dart);
+- ``SettingsStore.load() -> Settings`` / ``save(Settings)`` (a typed dataclass of the known keys).
+"""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import json
+import math
+import os
+from dataclasses import field
+
+from .files import (FileLock, atomic_private_write, chmod_path, make_private_folder, read_regular_no_follow,
+                    xdg_config_home)
+
+__all__ = ["SETTING_DEFAULTS", "LANGUAGES", "Settings", "SettingsStore", "default_file", "MAX_SETTINGS_BYTES",
+           "ai_effective"]
+
+MAX_SETTINGS_BYTES = 256 * 1024
+
+SETTING_DEFAULTS: dict = {
+    "language": "auto",
+    "corners": "desktop",
+    "appearance": "desktop",
+    "skin": "native",
+    "screenshot_key": True,
+    "sidebar_collapsed": False,
+    "left_handed": False,
+    # letters (C D E), solfege (Do Re Mi), german (H for B)
+    "note_names": "letters",
+    "default_speed": 100,
+    "paper": "a4",
+    "keep_audio": True,
+    "max_import_minutes": 30,
+    "library_sort": "added",
+    "timeline_chords": True,
+    "timeline_solo": True,
+    "timeline_notation": True,
+    "timeline_bass": True,
+    "timeline_drums": True,
+    "timeline_split": False,
+    "timeline_tooltips": True,
+    "timeline_seconds": 8,
+    "note_capture": "max",
+    "sheet_diagrams": True,
+    "sheet_chords": True,
+    "sheet_solo": True,
+    # Chords (plugin) only. ai_enabled None = automatic (on while a helper is ready); the user's
+    # switch stores True/False and is never overridden. ai_helper is a plugin_ai helper id.
+    "ai_enabled": None,
+    "ai_helper": "",
+    "ai_token_hint": True,
+    # The app-launcher entry, asked once: None = not asked yet (nothing is written), True = the user
+    # agreed (the entry is kept in sync), False = declined or switched off (removed).
+    "launcher_entry": None,
+    "practice_count_in": False,
+}
+
+LANGUAGES = ("auto", "en", "de", "fr", "es", "it", "pt", "nl", "pl")
+
+_CHOICES = {
+    "language": set(LANGUAGES),
+    "corners": {"desktop", "slight", "rounded", "square"},
+    "skin": {"native", "synthwave", "cozy", "terminal", "disco", "zen"},
+    "appearance": {"desktop", "light", "dark"},
+    "note_names": {"letters", "solfege", "german"},
+    "paper": {"a4", "letter"},
+    "library_sort": {"added", "title", "lastPlayed"},
+    "chord_mode": {"guitar", "piano", "bass"},
+    "note_capture": {"standard", "high", "max"},
+}
+_INT_CHOICES = {
+    "default_speed": {50, 75, 100},
+    "timeline_seconds": {0, 2, 4, 8, 16},
+}
+# Every key whose default is a bool is a bool switch: derived, so a new switch can't miss its check.
+_BOOLS = frozenset(k for k, v in SETTING_DEFAULTS.items() if isinstance(v, bool))
+# Keys outside SETTING_DEFAULTS that are still checked: kept in ``Settings.extra``, dropped when broken.
+_OPTIONAL = ("window_size", "window_position", "chord_mode", "timeline_lane_order")
+_OPTIONAL_LISTS = _OPTIONAL  # old name
+
+
+def _is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def default_file(env=None) -> str:
+    """``$XDG_CONFIG_HOME/omarchy/chords/settings.json`` (else ``~/.config/...``)."""
+    try:
+        from .paths import ChordsPaths  # written by another part of the port
+        return str(ChordsPaths.from_environment(env).settings_file)
+    except (ImportError, AttributeError, TypeError):
+        return os.path.join(xdg_config_home(env), "omarchy", "chords", "settings.json")
+
+
+class _SettingsMethods:
+    """The known settings, typed: one field per ``SETTING_DEFAULTS`` key (same name and default,
+    built from it, so a new key can never be missing here) plus ``extra``, which keeps every other
+    key of the file (``window_size``, ``chord_mode``, ``timeline_lane_order``, unknown keys)."""
+
+    @classmethod
+    def from_json(cls, data: dict) -> "Settings":
+        data = data if isinstance(data, dict) else {}
+        known = {f.name for f in dataclasses.fields(cls)} - {"extra"}
+        values = {}
+        for key in known:
+            v = data.get(key)
+            values[key] = copy.deepcopy(v if key in data and SettingsStore.valid(key, v) else SETTING_DEFAULTS[key])
+        extra = {}
+        for key, v in data.items():
+            if key in known:
+                continue
+            if key in _OPTIONAL and not SettingsStore.valid(key, v):
+                continue
+            extra[key] = copy.deepcopy(v)
+        return cls(**values, extra=extra)
+
+    def to_json(self) -> dict:
+        out = dict(copy.deepcopy(self.extra))
+        for f in dataclasses.fields(self):
+            if f.name != "extra":
+                out[f.name] = copy.deepcopy(getattr(self, f.name))
+        return out
+
+    def copy_with(self, **changes) -> "Settings":
+        return dataclasses.replace(self, **changes)
+
+    # Small helpers the UI needs (as the Dart model reads them).
+    @property
+    def window_size(self) -> tuple | None:
+        v = self.extra.get("window_size")
+        return tuple(v) if SettingsStore.valid("window_size", v) else None
+
+    @property
+    def window_position(self) -> tuple | None:
+        v = self.extra.get("window_position")
+        return tuple(v) if SettingsStore.valid("window_position", v) else None
+
+    @property
+    def chord_mode(self) -> str:
+        v = self.extra.get("chord_mode")
+        return v if v in ("piano", "bass") else "guitar"
+
+    @property
+    def timeline_lane_order(self) -> list:
+        v = self.extra.get("timeline_lane_order")
+        return [x for x in v if isinstance(x, str) and x] if isinstance(v, list) else []
+
+    @property
+    def max_import_minutes_clamped(self) -> int:
+        v = self.max_import_minutes
+        return v if _is_int(v) and 1 <= v <= 120 else 30
+
+
+def _field_type(default):
+    if default is None:
+        return "bool | None"
+    return type(default).__name__
+
+
+Settings = dataclasses.make_dataclass(
+    "Settings",
+    [(key, _field_type(default), field(default_factory=lambda d=default: copy.deepcopy(d)))
+     for key, default in SETTING_DEFAULTS.items()] + [("extra", "dict", field(default_factory=dict))],
+    bases=(_SettingsMethods,),
+    module=__name__,
+)
+Settings.__doc__ = _SettingsMethods.__doc__
+Settings.__qualname__ = "Settings"
+
+
+class SettingsStore:
+    """The settings file. ``path`` defaults to ``default_file(env)``."""
+
+    def __init__(self, path: str | os.PathLike | None = None, env=None):
+        self.file = str(path) if path is not None else default_file(env)
+
+    @staticmethod
+    def default_file(env=None) -> str:
+        return default_file(env)
+
+    @staticmethod
+    def valid(key: str, v) -> bool:
+        if key in _CHOICES:
+            return isinstance(v, str) and v in _CHOICES[key]
+        if key in _INT_CHOICES:
+            return _is_int(v) and v in _INT_CHOICES[key]
+        if key in _BOOLS:
+            return isinstance(v, bool)
+        if key == "max_import_minutes":
+            return _is_int(v) and 1 <= v <= 120
+        if key in ("ai_enabled", "launcher_entry"):
+            return v is None or isinstance(v, bool)
+        if key == "ai_helper":
+            return isinstance(v, str) and len(v) <= 128 and all(c.isprintable() for c in v)
+        if key == "window_size":
+            return isinstance(v, list) and len(v) == 2 and all(_is_int(x) and 0 < x <= 20000 for x in v)
+        if key == "window_position":
+            return isinstance(v, list) and len(v) == 2 and all(_is_int(x) and abs(x) <= 100000 for x in v)
+        if key == "timeline_lane_order":
+            return isinstance(v, list) and len(v) <= 24 and all(isinstance(x, str) and x for x in v)
+        if key in SETTING_DEFAULTS:  # a key without its own rule: the default's JSON type
+            d = SETTING_DEFAULTS[key]
+            if d is None:
+                return v is None or isinstance(v, bool)
+            if isinstance(d, bool):
+                return isinstance(v, bool)
+            if _is_int(d):
+                return _is_int(v)
+            if isinstance(d, float):
+                return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+            return isinstance(v, type(d))
+        return True
+
+    def _raw(self) -> dict:
+        text = read_regular_no_follow(self.file, max_bytes=MAX_SETTINGS_BYTES)
+        if not text:
+            return {}
+        try:
+            v = json.loads(text, parse_constant=_reject_constant)
+        except (ValueError, RecursionError):
+            return {}
+        return v if isinstance(v, dict) else {}
+
+    def lock(self) -> FileLock:
+        """Exclusive lock for a read-modify-write of the file (``.settings.json.lock`` next to it,
+        ``fcntl.flock``, never truncated; re-entrant in this process)."""
+        folder = self._folder()
+        return FileLock(os.path.join(folder, f".{os.path.basename(self.file)}.lock"))
+
+    def _folder(self) -> str:
+        folder = os.path.dirname(os.path.abspath(self.file))
+        make_private_folder(folder)
+        if not chmod_path(folder, 0o700):
+            raise PermissionError(13, "Cannot make the settings folder private", folder)
+        return folder
+
+    def read(self) -> dict:
+        """Every key of the file, the known ones checked (broken → default)."""
+        raw = self._raw()
+        out = dict(raw)
+        for key, fallback in SETTING_DEFAULTS.items():
+            v = raw.get(key)
+            out[key] = v if key in raw and self.valid(key, v) else copy.deepcopy(fallback)
+        for key in _OPTIONAL:
+            if key in out and not self.valid(key, out[key]):
+                del out[key]
+        return out
+
+    def _write(self, data: dict) -> None:
+        self._folder()
+        atomic_private_write(self.file, json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
+                             private_folder=True)
+
+    def set(self, key: str, value) -> None:
+        """Sets ``key`` (refusing a value that is not valid for it: ValueError) and writes the file."""
+        if not self.valid(key, value):
+            raise ValueError(f"invalid value for {key}: {value!r}")
+        with self.lock():
+            data = self._raw()
+            data[key] = value
+            self._write(data)
+
+    def load(self) -> Settings:
+        return Settings.from_json(self._raw())
+
+    def save(self, settings: Settings) -> None:
+        """Writes ``settings`` (ValueError when a known value is invalid). Keys of the file that
+        neither the dataclass nor ``settings.extra`` know are kept (another writer's); the known
+        keys and the optional checked keys (``window_size``, ``window_position``, ``chord_mode``,
+        ``timeline_lane_order``) come from ``settings``
+        only, so removing one from ``extra`` really removes it."""
+        values = settings.to_json()
+        for key, value in values.items():
+            if not self.valid(key, value):
+                raise ValueError(f"invalid value for {key}: {value!r}")
+        with self.lock():
+            data = {k: v for k, v in self._raw().items() if k not in SETTING_DEFAULTS and k not in _OPTIONAL}
+            data.update(values)
+            self._write(data)
+
+
+def _reject_constant(name: str):
+    raise ValueError(f"Non-standard JSON number: {name}")
+
+
+def ai_effective(setting, ready_helpers) -> bool:
+    """Whether Ask AI is on: the user's explicit choice, else (automatic) whether a helper is ready."""
+    if setting is True or setting is False:
+        return setting
+    return bool(ready_helpers)

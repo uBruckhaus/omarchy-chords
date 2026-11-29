@@ -1,0 +1,2916 @@
+"""The window's state: the library list, a running import, the open song with its sheet options,
+and the practice player. Pages listen to it; the practice clock has its own notifier so the 30 ms
+position ticks only redraw the practice page. Port of model.dart (names 1:1, snake_case).
+
+Async: every Dart `Future` method is an `async def` wrapped by `@fire`, so calling it schedules it
+on the running asyncio loop (GLib's in the window, a plain one in tests) and returns the Task.
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import inspect
+import functools
+import os
+import re
+import sys
+import warnings
+from datetime import datetime
+
+from ui import core_bridge as core
+from ui.core_bridge import (EngineError, EventStream, call_maybe_async, naming_of, song_has_lyrics,
+                            tr, trf)
+from chords.settings import ai_effective
+from ui.labels import error_text
+
+# --- async plumbing ------------------------------------------------------------------------------
+
+
+def _loop() -> asyncio.AbstractEventLoop:
+    try:
+        return asyncio.get_running_loop()
+    except RuntimeError:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            return asyncio.get_event_loop_policy().get_event_loop()
+
+
+def _report(task: asyncio.Task) -> None:
+    if task.cancelled():
+        return
+    e = task.exception()
+    if e is not None:
+        print(f"chords: background task failed: {e!r}", file=sys.stderr)
+
+
+# The event loop keeps only weak references to tasks: every task started here is held until done.
+_TASKS: set = set()
+
+
+def spawn(coro) -> asyncio.Task:
+    """Dart's `unawaited(f())`: run it, report a crash on stderr (held strongly until it ends)."""
+    task = _loop().create_task(coro)
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+    task.add_done_callback(_report)
+    return task
+
+
+def _load_ai_helpers(services) -> list[dict]:
+    """chords.ai's helper list (agents + local LLMs) as dicts: id, name, ready, note, kind, tokens."""
+    try:
+        states = services.ai_helper_states()
+    except Exception as e:  # noqa: BLE001 - no helpers is a normal state
+        print(f"chords: AI helpers: {e!r}", file=sys.stderr)
+        return []
+    out = []
+    for h in states or []:
+        if isinstance(h, dict) and isinstance(h.get("id"), str):
+            out.append({"kind": "agent", "tokens": "plan", "ready": True, **h})
+    return out
+
+
+def fire(fn):
+    """An `async def` that starts when called (returns its Task, awaitable)."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        return spawn(fn(*args, **kwargs))
+    wrapper.coroutine = fn
+    return wrapper
+
+
+class ChangeNotifier:
+    def __init__(self):
+        self._listeners: list = []
+
+    def add_listener(self, fn) -> None:
+        self._listeners.append(fn)
+
+    def remove_listener(self, fn) -> None:
+        try:
+            self._listeners.remove(fn)
+        except ValueError:
+            pass
+
+    def notify_listeners(self) -> None:
+        for fn in list(self._listeners):
+            try:
+                fn()
+            except Exception as e:  # noqa: BLE001 - one page's bug must not stop the others
+                print(f"chords: listener failed: {e!r}", file=sys.stderr)
+
+    def dispose(self) -> None:
+        self._listeners = []
+
+
+class ValueNotifier(ChangeNotifier):
+    def __init__(self, value):
+        super().__init__()
+        self._value = value
+
+    @property
+    def value(self):
+        return self._value
+
+    @value.setter
+    def value(self, v):
+        if v == self._value:
+            return
+        self._value = v
+        self.notify_listeners()
+
+
+def _enum(name: str, member: str):
+    e = getattr(core, name, None)
+    return getattr(e, member, member) if e is not None else member
+
+
+#: The most UTF-8 bytes of one part of an export file name (title, instrument).
+SAFE_NAME_BYTES = 100
+#: How long an AI click right after the start waits for the helper check (seconds).
+AI_CHECK_WAIT_SECONDS = 15.0
+
+
+def _kind_name(k) -> str:
+    return getattr(k, "name", None) or str(k)
+
+
+PracticeView = getattr(core, "PracticeView", None)
+
+# --- module level (model.dart) ----------------------------------------------------------------------
+
+# Audio the engine reads (the library's supported extensions).
+audio_extensions = set(core.SUPPORTED_AUDIO_EXTENSIONS)
+
+# Chord sheet files opened as text.
+sheet_extensions = {".cho", ".chopro", ".chordpro", ".crd", ".pro", ".txt"}
+
+MAX_SHEET_FILE = 1024 * 1024
+CANCEL_WAIT_SECONDS = 15.0
+MAX_ENGINE_SECONDS = 7200
+
+
+class ImportJob:
+    def __init__(self, label: str, stage: str = "decode"):
+        self.label = label
+        self.stage = stage
+        self.fraction: float | None = None
+        self.entry_id: str | None = None
+        self.cancelled = False
+        # Listen: seconds recorded, the level (0…1) and whether it is silent now.
+        self.seconds = 0.0
+        self.level = 0.0
+        self.silent = False
+        # Listen started from a YouTube link.
+        self.url: str | None = None
+        # Listen: the engine is recording (capture_start answered).
+        self.started = False
+        # The task running this import (Cancel waits for it, so the engine's job slot is free after).
+        self.task: asyncio.Task | None = None
+        # Reanalyse: the worker thread's future.
+        self.worker = None
+        # The audio is in the library and the analysis runs: a failure from here on keeps the entry.
+        self.analysing = False
+        # set by Cancel: stops the library's audio copy on its worker thread
+        import threading
+        self.cancel_event = threading.Event()
+
+    def attach(self) -> None:
+        try:
+            self.task = asyncio.current_task()
+        except RuntimeError:
+            self.task = None
+
+    @property
+    def listening(self) -> bool:
+        return self.stage == "capture"
+
+
+class Notice:
+    """A snack bar message, optionally with one action (Undo, Listen instead)."""
+
+    def __init__(self, text: str, action: str | None = None, on_action=None):
+        self.text = text
+        self.action = action
+        self.on_action = on_action
+
+
+class SheetOptions:
+    """How the sheet is shown: transposed (the sound moves), a capo (`capo` None: the song's own),
+    Easy (the simplifier picks the capo), Reduce. Kept in the song's practice.json."""
+
+    def __init__(self, transpose: int = 0, capo: int | None = None, easy: bool = False, reduce: bool = False):
+        self.transpose = transpose
+        self.capo = capo
+        self.easy = easy
+        self.reduce = reduce
+
+    def copy_with(self, transpose=None, capo=None, easy=None, reduce=None) -> "SheetOptions":
+        return SheetOptions(transpose=self.transpose if transpose is None else transpose,
+                            capo=self.capo if capo is None else capo,
+                            easy=self.easy if easy is None else easy,
+                            reduce=self.reduce if reduce is None else reduce)
+
+    @staticmethod
+    def of(s) -> "SheetOptions":
+        return SheetOptions(transpose=s.transpose, capo=s.capo, easy=s.easy, reduce=s.reduce)
+
+    def into(self, s):
+        return s.copy_with(transpose=self.transpose, capo=self.capo, clear_capo=self.capo is None, easy=self.easy,
+                           reduce=self.reduce)
+
+    def __eq__(self, other):
+        return isinstance(other, SheetOptions) and (self.transpose, self.capo, self.easy, self.reduce) == \
+            (other.transpose, other.capo, other.easy, other.reduce)
+
+    def __repr__(self):
+        return f"SheetOptions(transpose={self.transpose}, capo={self.capo}, easy={self.easy}, reduce={self.reduce})"
+
+
+class SheetResult:
+    """The sheet as it is played: the shapes (with their capo) and the key it sounds in."""
+
+    def __init__(self, played, map):  # noqa: A002 - the Dart name
+        self.played = played
+        # A sounding chord (the recording's timeline) → the shape played.
+        self.map = map
+
+    @property
+    def capo(self) -> int:
+        return self.played.capo
+
+    @property
+    def sounding_key(self):
+        """The sounding key (the recording's, moved by Transpose)."""
+        return self.played.key
+
+
+def with_capo(s, capo: int):
+    """`s` played with the capo at `capo`: the shapes move by `s.capo − capo`, the sound stays."""
+    shift = s.capo - capo
+    if shift == 0:
+        return s
+    played_key = s.key.transpose(-capo) if s.key is not None else None
+    return core.Song(title=s.title, artist=s.artist, key=s.key, capo=capo, tempo=s.tempo,
+                     sections=[x.transpose(shift, key=played_key) for x in s.sections])
+
+
+class SoloTab:
+    """One solo section as guitar tab for the sheet and the PDF: its time and the tab's lines
+    (high e on top; staves separated by an empty line)."""
+
+    def __init__(self, start: float, end: float, lines: list[str]):
+        self.start = start
+        self.end = end
+        self.lines = lines
+
+
+def _clamp(v, lo, hi):
+    return max(lo, min(hi, v))
+
+
+def solo_tabs(melody, *, capo: int, transpose: int = 0, easy_tempo: float | None = None, bar_starts=(),
+              width: int = 72) -> list[SoloTab]:
+    """The melody's solo sections as tab, played the way the sheet is: with its capo and transpose
+    (the sound moves with Transpose like the chords), simplified for beginners when Easy is on."""
+    if melody is None:
+        return []
+    out = []
+    for section in melody.solo_sections:
+        notes = melody.notes_in(section)
+        if easy_tempo is not None and easy_tempo > 0:
+            notes = core.TabMapper.simplify(notes, tempo_bpm=easy_tempo)
+        if not notes:
+            continue
+        tab = core.TabMapper.map(notes, capo=_clamp(capo, 0, 12), transpose=_clamp(transpose, -24, 24),
+                                 drop_out_of_range=True)
+        if not tab:
+            continue
+        lines = core.ChordPro.tab_section(tab, bar_starts=list(bar_starts), max_line_width=_clamp(width, 16, 400)).lines
+        if not lines:
+            continue
+        out.append(SoloTab(section.start, section.end, [l.lyrics for l in lines]))
+    return out
+
+
+class TimelineSpan:
+    """A labelled stretch of the timeline: a sheet section (`name`), or detected solo `number` of
+    `solos` (its label is made when it is shown, in the language of the moment)."""
+
+    def __init__(self, start: float, end: float, name: str, solo: bool = False, number: int = 0, solos: int = 0,
+                 instrument: str | None = None):
+        self.start = start
+        self.end = end
+        self.name = name
+        self.solo = solo
+        self.number = number
+        self.solos = solos
+        self.instrument = instrument
+
+    @property
+    def label(self) -> str:
+        if self.number == 0:
+            return self.name
+        base = tr("Solo") if self.solos == 1 else trf("Solo {0}", [self.number])
+        if not self.instrument:
+            return base
+        return f"{instrument_display_name(self.instrument)} · {base}"
+
+
+def instrument_display_name(id: str) -> str:  # noqa: A002 - the Dart name
+    """Human-readable translated name of a timeline instrument id."""
+    return {
+        "all": tr("All"), "guitar": tr("Guitar"), "guitar1": tr("Guitar 1"), "guitar2": tr("Guitar 2"),
+        "guitar3": tr("Guitar 3"), "violin": tr("Violin"), "saxophone": tr("Saxophone"), "trumpet": tr("Trumpet"),
+        "flute": tr("Flute"), "keys": tr("Keys"), "bass": tr("Bass"), "drums": tr("Drums"),
+    }.get(id, tr("Lead"))
+
+
+def is_guitar_instrument(id: str) -> bool:  # noqa: A002
+    """Whether a timeline instrument id is a 6-string guitar voice."""
+    return id in ("guitar", "guitar1", "guitar2", "guitar3")
+
+
+def compute_sheet(base, o: SheetOptions) -> SheetResult:
+    # the sheet without the recording's timeline (that one sounds; it is mapped below)
+    s = base.copy_with(clear_timeline=True).transpose(o.transpose)
+    if o.reduce:
+        s = s.map_chords(lambda c: c.reduce())
+    played = core.Simplifier.simplify(s).song if o.easy else \
+        with_capo(s, _clamp(o.capo if o.capo is not None else base.capo, 0, 12))
+    played_key = played.played_key
+
+    def map_chord(c):
+        x = c.transpose(o.transpose)
+        if o.reduce:
+            x = x.reduce()
+        return x if played.capo == 0 else x.transpose(-played.capo, key=played_key)
+
+    return SheetResult(played=played, map=map_chord)
+
+
+def scale_beats(beats: list[float], factor: float) -> list[float]:
+    """`beats` read at another tempo: half time keeps every second beat, double time puts a beat
+    between each two."""
+    if factor == .5:
+        return beats[::2]
+    if factor == 2:
+        out = []
+        for i, b in enumerate(beats):
+            out.append(b)
+            if i + 1 < len(beats):
+                out.append((b + beats[i + 1]) / 2)
+        return out
+    return beats
+
+
+def _stamp(t: datetime) -> str:
+    return t.strftime("%Y-%m-%d %H:%M")
+
+
+def _split_re():
+    return re.compile(r"^(.*?)\s+[–—-]\s+(.*)$")
+
+
+# --- the model --------------------------------------------------------------------------------------
+
+class _CancellableEngine:
+    """SongLibrary.reanalyse's blocking engine, refusing every further step once the job is
+    cancelled (so a cancelled "Find the chords again" never starts an analysis or writes files)."""
+
+    def __init__(self, sync, job: "ImportJob"):
+        self._sync = sync
+        self._job = job
+
+    def __getattr__(self, name):
+        target = getattr(self._sync, name)
+        if not callable(target):
+            return target
+
+        def call(*a, **k):
+            if self._job.cancelled:
+                raise EngineError("cancelled", "Import cancelled")
+            out = target(*a, **k)
+            # cancelled while the step ran (Cancel right as the analysis returns): its result is
+            # never handed on, so reanalyse writes no files after a Cancel
+            if self._job.cancelled:
+                raise EngineError("cancelled", "Import cancelled")
+            return out
+        return call
+
+
+def filter_entries(entries, search=None, sort=None, tag=None, source=None, favourite_only=None) -> list:
+    """``SongLibrary.list``'s search, filters and sort order on entries already read (the same
+    rules: search in title, artist, notes and tags; the tag case-blind; last played first, then
+    never played by date added)."""
+    out = list(entries)
+    if source is not None:
+        out = [e for e in out if e.source.kind == source]
+    if favourite_only is True:
+        out = [e for e in out if e.favourite]
+    if tag is not None and str(tag).strip():
+        want = str(tag).strip().lower()
+        out = [e for e in out if any(t.lower() == want for t in e.tags)]
+    if search is not None and str(search).strip():
+        q = str(search).strip().lower()
+        out = [e for e in out if q in e.title.lower() or q in e.artist.lower() or q in e.notes.lower()
+               or any(q in t.lower() for t in e.tags)]
+    name = _kind_name(sort) if sort is not None else "added_desc"
+    if name == "added_desc":
+        out.sort(key=lambda e: e.added_at, reverse=True)
+    elif name == "added_asc":
+        out.sort(key=lambda e: e.added_at)
+    elif name == "title_asc":
+        out.sort(key=lambda e: e.title.lower())
+    elif name == "title_desc":
+        out.sort(key=lambda e: e.title.lower(), reverse=True)
+    else:
+        played = sorted((e for e in out if e.last_played_at is not None), key=lambda e: e.last_played_at,
+                        reverse=True)
+        never = sorted((e for e in out if e.last_played_at is None), key=lambda e: e.added_at, reverse=True)
+        out = played + never
+    return out
+
+
+class ChordsModel(ChangeNotifier):
+    # The timeline's zoom: seconds visible (`0` = Live real-time 1 s view, or 2, 4, 8, 16 s).
+    TIMELINE_ZOOMS = (0.0, 2.0, 4.0, 8.0, 16.0)
+    LIVE_WINDOW_SECONDS = 1.0
+    # Current melody classifier version (MELODY_CLASSIFIER_VERSION in engine/analysis/melody).
+    CURRENT_MELODY_VERSION = 11
+    DEFAULT_STRUM = "D DU UDU"
+    # Dart names (ui-sheet reads these spellings too)
+    timeline_zooms = TIMELINE_ZOOMS
+    live_window_seconds = LIVE_WINDOW_SECONDS
+    current_melody_version = CURRENT_MELODY_VERSION
+    default_strum = DEFAULT_STRUM
+
+    def __init__(self, services):
+        super().__init__()
+        self.services = services
+        s = services.settings.read()
+        sort_setting = s.get("library_sort")
+        self.sort = _enum("LibrarySort", "title_asc") if sort_setting == "title" else \
+            _enum("LibrarySort", "last_played_desc") if sort_setting == "lastPlayed" else _enum("LibrarySort", "added_desc")
+        self.show_chords_lane = s.get("timeline_chords") is not False
+        self.show_solo_lane = s.get("timeline_solo") is not False
+        self.show_notation_lane = s.get("timeline_notation") is not False
+        self.show_bass_lane = s.get("timeline_bass") is not False
+        self.show_drums_lane = s.get("timeline_drums") is not False
+        self.timeline_split = s.get("timeline_split") is True
+        raw_zoom = s.get("timeline_seconds")
+        raw_zoom = float(raw_zoom) if isinstance(raw_zoom, (int, float)) and not isinstance(raw_zoom, bool) else 8.0
+        self.timeline_seconds = raw_zoom if raw_zoom in self.TIMELINE_ZOOMS else 8.0
+        raw_order = s.get("timeline_lane_order")
+        self.lane_order = [x for x in raw_order if isinstance(x, str) and x] if isinstance(raw_order, list) else []
+        self.show_sheet_diagrams = s.get("sheet_diagrams") is not False
+        self.show_sheet_chords = s.get("sheet_chords") is not False
+        self.show_sheet_solo = s.get("sheet_solo") is not False
+        self.chord_diagram_mode = s.get("chord_mode") if s.get("chord_mode") in ("piano", "bass") else "guitar"
+
+        # the list
+        self.entries: list = []
+        self.query = ""
+        self.tag: str | None = None
+        self.source = None
+        self.favourites = False
+        self.disk_usage = 0
+        self.all_tags: set = set()
+        self._youtube_ids: set = set()
+        #: every library entry as read at the last scan (newest first): search, sort and the
+        #: filter chips work on it in memory; a library change (refresh()) reads it again
+        self.all_entries: list = []
+        self._scanned = False
+
+        # notices (Dart: a broadcast Stream<Notice>)
+        self.notices = EventStream()
+        # Something asks the window to open a page (after an import: the sheet).
+        self.on_open_page = None
+        # ui-shell's hooks for the pages (see docs/requests/ui-shell-to-ui-sheet.md)
+        self.on_back = None
+        self.on_ask_ai = None
+        self.on_setting = None
+        # An import or "Find the chords again" finished: `fn(title)` (the window notifies the desktop).
+        self.on_import_finished = None
+
+        self._engine = None
+        self._engine_events = None
+        self._loaded: str | None = None
+
+        self.job: ImportJob | None = None
+        self._stopping = False
+
+        # Ask AI helpers (None until checked), the token hint closed for this run
+        self.ai_helpers: list[dict] | None = None
+        self.ai_helpers_loading = False
+        self._ai_helpers_task = None
+        self.token_hint_closed = False
+        self._settings_key = None
+        self._settings_cache: dict | None = None
+        # the engine's instrument detection: "neural" (onnxruntime) or "approximate"; None = not asked
+        self.instrument_tagger: str | None = None
+        # AI answers belong to the song and question they were asked for (stale ones are dropped)
+        self._ai_seq = 0
+        self._coach_seq = 0
+
+        # suggested videos
+        self.suggested_videos: list = []
+        self.suggested_videos_query: str | None = None
+        self.suggested_videos_for_id: str | None = None
+        self.video_search_error: str | None = None
+        self.importing_video_id: str | None = None
+        self.searching_videos = False
+        self._video_search_seq = 0
+        self._video_cache: dict = {}
+
+        # the open song
+        self.current_id: str | None = None
+        self.current = None
+        self.base = None
+        self.analysis = None
+        self.practice_state = core.PracticeState() if hasattr(core, "PracticeState") else None
+        self.options = SheetOptions()
+        self.editing = False
+        self.preview_chord = None
+        self.tips = None
+        self.corrections = None
+
+        self.solo_instrument = "all"
+        self.selected_instruments: set = set()
+        self.notation_instrument: str | None = None
+        self.muted_channels: set = set()
+        self.mix_busy = False
+        self._mix_synced = True
+        self._mix_seq = 0
+
+        self._melody_for: str | None = None
+        self._melody_task = None
+        self._melody_cancelled = False
+        self._melody_tried: set = set()
+
+        self.asking_ai = False
+        self.asking_coach = False
+        self.coach_question: str | None = None
+        self.coach_answer = None
+        self.coach_error: str | None = None
+
+        self.practice: PracticeController | None = None
+        self._loading_id: str | None = None
+        self._loading_task = None
+        self._disposed = False
+
+        try:
+            self.library.empty_trash()
+        except Exception:  # noqa: BLE001 - the trash stays until next time
+            pass
+        self.refresh()
+
+    # --- settings and ui-shell hooks ----------------------------------------------------------------
+    @property
+    def library(self):
+        return self.services.library
+
+    @property
+    def settings(self) -> dict:
+        """The settings as saved (with defaults), a fresh dict. The file is parsed again only when it
+        changed (inode, size or mtime: every save is an atomic rename, so a new inode); the pages ask
+        for it many times per refresh (agy M13)."""
+        store = self.services.settings
+        path = getattr(store, "file", None)
+        key = None
+        if isinstance(path, str) and path:
+            try:
+                st = os.stat(path)
+                key = (st.st_ino, st.st_size, st.st_mtime_ns)
+            except OSError:
+                key = ("missing",)
+        if key is not None and key == self._settings_key and self._settings_cache is not None:
+            return copy.deepcopy(self._settings_cache)
+        data = store.read()
+        self._settings_key, self._settings_cache = key, copy.deepcopy(data)
+        return data
+
+    # --- Ask AI: helpers, automatic on, token hint ----------------------------------------------------
+    @property
+    def ai_ready_helpers(self) -> list[dict]:
+        """The helpers (agents, local LLMs) that can answer now, in plugin_ai's order."""
+        return [h for h in (self.ai_helpers or []) if h.get("ready", True)]
+
+    @property
+    def ai_auto(self) -> bool:
+        """True while the user never switched Ask AI on or off (it follows what is installed)."""
+        v = self.settings.get("ai_enabled")
+        return v is not True and v is not False
+
+    @property
+    def ai_enabled(self) -> bool:
+        """Settings › AI › Ask AI: the user's switch, else on as soon as an agent or local LLM is ready."""
+        return ai_effective(self.settings.get("ai_enabled"), self.ai_ready_helpers)
+
+    @property
+    def ai_possible(self) -> bool:
+        """On, or automatic while the helpers are still being checked (don't send people away yet)."""
+        return self.ai_enabled or (self.ai_auto and self.ai_helpers is None)
+
+    @property
+    def ai_helper_in_use(self) -> dict | None:
+        """The helper Ask AI will use: the chosen one while it is ready, else agents first, then local."""
+        ready = self.ai_ready_helpers
+        if not ready:
+            return None
+        chosen = (self.settings.get("ai_helper") or "").strip()
+        for h in ready:
+            if h.get("id") == chosen:
+                return h
+        agents = [h for h in ready if h.get("kind", "agent") != "local"]
+        return (agents or ready)[0]
+
+    @property
+    def show_token_hint(self) -> bool:
+        """The token-use hint on the Ask AI page: until closed (this run) or switched off (saved)."""
+        return (not self.token_hint_closed and self.settings.get("ai_token_hint") is not False
+                and self.ai_helper_in_use is not None)
+
+    def close_token_hint(self, forever: bool = False) -> None:
+        self.token_hint_closed = True
+        if forever:
+            self.services.settings.set("ai_token_hint", False)
+        self.refresh()
+
+    @fire
+    async def refresh_ai_helpers(self):
+        """Which agents and local LLMs are installed and ready (checked off the GTK loop). A second
+        call while one check runs waits for that one (and gets its answer), never None."""
+        running = self._ai_helpers_task
+        if running is not None and not running.done():
+            return await asyncio.shield(running)
+        self.ai_helpers_loading = True
+        self.refresh(sizes=False, rescan=False)   # the library did not change: no scan
+        task = spawn(asyncio.to_thread(_load_ai_helpers, self.services))
+        self._ai_helpers_task = task
+        try:
+            helpers = await asyncio.shield(task)
+        finally:
+            if self._ai_helpers_task is task:
+                self.ai_helpers_loading = False
+        if self._disposed:
+            return helpers
+        self.ai_helpers = helpers
+        self.refresh(sizes=False, rescan=False)
+        return helpers
+
+    @fire
+    async def check_tagger(self):
+        """Which instrument detection the engine runs (its hello reply's `tagger`); an engine that
+        doesn't say, or can't start, counts as "approximate"."""
+        if self.instrument_tagger is not None:
+            return self.instrument_tagger
+        raw = {}
+        try:
+            fn = getattr(self.engine, "hello_raw", None)
+            if fn is not None:
+                raw = await fn()
+        except Exception as e:  # noqa: BLE001
+            print(f"chords: engine hello: {e!r}", file=sys.stderr)
+        v = raw.get("tagger") if isinstance(raw, dict) else None
+        if self._disposed:
+            return None
+        self.instrument_tagger = v if v in ("neural", "approximate") else "approximate"
+        self.notify_listeners()
+        return self.instrument_tagger
+
+    def toast(self, text: str) -> None:
+        self.notice(text)
+
+    @property
+    def naming(self):
+        """Settings › Note names, for parsing pasted sheets and spelling chords."""
+        return naming_of(self.settings.get("note_names"))
+
+    @property
+    def max_import_minutes(self) -> int:
+        """Settings › Maximum import length (minutes, default 30)."""
+        v = self.settings.get("max_import_minutes")
+        if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 120:
+            return v
+        return core.DEFAULT_MAX_IMPORT_MINUTES
+
+    @property
+    def note_capture(self) -> str:
+        """Settings › Note capture level (`standard`, `high`, `max`, default `max`)."""
+        v = self.settings.get("note_capture")
+        return v if isinstance(v, str) and v in core.NOTE_CAPTURE_LEVELS else "max"
+
+    @property
+    def max_import_seconds(self) -> int:
+        return self.max_import_minutes * 60
+
+    # --- the list -------------------------------------------------------------------------------------
+    def refresh(self, sizes: bool = True, rescan: bool = True) -> None:
+        """The Library list. ``rescan`` reads the library folder again (after a change); without
+        it (typing a search, a filter chip, the sort) the list read last is filtered in memory:
+        no disk scan on the GTK loop per keystroke."""
+        try:
+            if rescan or not self._scanned:
+                everything = self.library.list()
+                self.all_entries = everything
+                self._scanned = True
+                self.all_tags = {t for e in everything for t in e.tags}
+                self._youtube_ids = {y for y in (self._youtube_id_of(e) for e in everything) if y}
+            everything = self.all_entries
+            # a tag nobody has any more stops filtering first
+            if self.tag is not None and self.tag not in self.all_tags:
+                self.tag = None
+            importing = self.job.entry_id if self.job else None
+            listed = filter_entries(everything, search=self.query, sort=self.sort, tag=self.tag,
+                                    source=self.source, favourite_only=self.favourites)
+            self.entries = [e for e in listed if e.id != importing]
+            if sizes or self.disk_usage == 0:
+                self.disk_usage = self.library.total_size_bytes()
+        except Exception as e:  # noqa: BLE001
+            print(f"chords: library list failed: {e!r}", file=sys.stderr)
+            self.entries = []
+        self.notify_listeners()
+
+    @staticmethod
+    def _youtube_id_of(e):
+        try:
+            return e.source.youtube_id
+        except Exception:  # noqa: BLE001
+            return None
+
+    def in_library(self, url: str) -> bool:
+        """A YouTube video already imported (from the list read at the last refresh, no disk scan)."""
+        vid = core.extract_youtube_video_id(url) if url else None
+        return vid is not None and vid in self._youtube_ids
+
+    def set_query(self, q: str) -> None:
+        if q == self.query and self._scanned:
+            return
+        self.query = q
+        self.refresh(sizes=False, rescan=False)   # typing in the search: the list in memory
+
+    def set_sort(self, s) -> None:
+        self.sort = s
+        name = _kind_name(s)
+        try:
+            self.services.settings.set("library_sort", "title" if name in ("title_asc", "title_desc")
+                                       else "lastPlayed" if name == "last_played_desc" else "added")
+        except Exception:  # noqa: BLE001 - shown sorted anyway
+            pass
+        self.refresh(sizes=False, rescan=False)
+
+    def set_filter(self, tag=None, source=None, favourites=None, clear_tag=False, clear_source=False) -> None:
+        if clear_tag:
+            self.tag = None
+        if clear_source:
+            self.source = None
+        self.tag = tag if tag is not None else self.tag
+        self.source = source if source is not None else self.source
+        self.favourites = favourites if favourites is not None else self.favourites
+        self.refresh(sizes=False, rescan=False)
+
+    # --- notices ----------------------------------------------------------------------------------------
+    def notice(self, text: str, action: str | None = None, on_action=None) -> None:
+        if not self._disposed:
+            self.notices.add(Notice(text, action=action, on_action=on_action))
+
+    # --- the engine ---------------------------------------------------------------------------------------
+    @property
+    def engine(self):
+        e = self._engine
+        if e is not None:
+            return e
+        made = self.services.engine_factory()
+        self._engine = made
+        self._engine_events = made.events.listen(self._engine_event)
+        return made
+
+    def _engine_event(self, e) -> None:
+        kind = type(e).__name__
+        if kind == "ProgressEvent":
+            j = self.job
+            if j is not None and not j.cancelled and not j.listening:
+                j.stage = _kind_name(e.stage)
+                j.fraction = e.fraction
+                self.notify_listeners()
+        elif kind == "PositionEvent":
+            # only for the song the engine holds (a report of the song before may still arrive)
+            if self._loaded == self.current_id and self.practice is not None:
+                self.practice.engine_position(e.t, e.playing)
+        elif kind == "CaptureEvent":
+            j = self.job
+            if j is not None and j.listening and not j.cancelled:
+                j.seconds, j.level, j.silent = e.seconds, e.level, e.silent
+                self.notify_listeners()
+        elif kind == "CaptureStoppedEvent":
+            if self.job is not None and self.job.listening:
+                self.stop_listening()
+        elif kind == "PlaybackErrorEvent":
+            # the sound output failed while playing (device unplugged, PipeWire restarted)
+            text = tr("Playback stopped: the sound output failed or was disconnected.")
+            p = self.practice
+            if p is not None and self._loaded == self.current_id:
+                p.error = text
+                if p.playing:
+                    p.playing = False
+                p.notify_listeners()
+            self.notice(text)
+        elif kind == "EngineExitedEvent":
+            # nothing to tell the engine: it is gone (a request would start a new one)
+            self._loaded = None
+            if self.practice is not None:
+                self.practice.engine_position(self.practice.position.value, False)
+            j = self.job
+            if j is not None and j.listening and not j.cancelled:
+                j.cancelled = True
+                self._discard(j.entry_id)
+                self._end_job()
+                self.notice(tr("The audio engine stopped."))
+
+    # --- imports -----------------------------------------------------------------------------------------
+    @property
+    def busy(self) -> bool:
+        return self.job is not None
+
+    def _start_job(self, j: ImportJob) -> bool:
+        if self.job is not None:
+            self.notice(tr("An import is running; wait for it or cancel it."))
+            return False
+        self.job = j
+        self.notify_listeners()
+        return True
+
+    def _end_job(self) -> None:
+        self.job = None
+        self.refresh()
+
+    def _discard(self, id: str | None) -> None:  # noqa: A002
+        """An entry that was being imported, gone for good (not into the trash)."""
+        if id is None:
+            return
+        try:
+            self.library.delete(id)
+            self.library.purge_from_trash(id)
+        except Exception:  # noqa: BLE001 - nothing there
+            pass
+
+    @fire
+    async def cancel_import(self):
+        j = self.job
+        if j is None or j.cancelled:
+            return
+        j.cancelled = True
+        j.cancel_event.set()
+        if j.stage == "ai":
+            self.services.ai.cancel()
+        else:
+            try:
+                await (self.engine.capture_cancel() if j.listening else self.engine.cancel())
+            except Exception:  # noqa: BLE001 - the import ends anyway
+                pass
+        # Wait (bounded) for the import itself to unwind: the engine has then answered "cancelled",
+        # its job slot is free for the next import, and an entry made meanwhile is known.
+        for waiting in ((j.worker, j.task) if j.stage != "ai" else ()):
+            if waiting is None or waiting is asyncio.current_task() or waiting.done():
+                continue
+            try:
+                await asyncio.wait_for(asyncio.shield(waiting), CANCEL_WAIT_SECONDS)
+            except (Exception, asyncio.CancelledError):  # noqa: BLE001 - failed or still running: over anyway
+                pass
+            if self._disposed:
+                return
+        if self.job is not j:
+            return
+        self._discard(j.entry_id)
+        self._end_job()
+        self.notice(tr("Import cancelled."))
+
+    @fire
+    async def import_file(self, path: str, keep_audio: bool | None = None):
+        """A dropped or chosen file: audio is imported, a chord sheet opened as text."""
+        if not isinstance(path, str) or not path or "\x00" in path:
+            self.notice(tr("That file can’t be opened from here."))
+            return
+        base = os.path.basename(path)
+        stem, ext = os.path.splitext(base)
+        ext = ext.lower()
+        if ext in sheet_extensions:
+            try:
+                data = core.read_regular_bytes(path, MAX_SHEET_FILE, follow=True)
+                if data is None:
+                    raise OSError("unreadable")
+                text = data.decode("utf-8", "replace")
+            except Exception:  # noqa: BLE001
+                self.notice(trf("{0} can’t be read.", [base]))
+                return
+            await self.import_text(text, title=stem)
+            return
+        if ext not in audio_extensions:
+            self.notice(trf("{0} is no audio file or chord sheet.", [base]))
+            return
+        if not os.path.isfile(path):
+            self.notice(trf("{0} can’t be read.", [base]))
+            return
+        j = ImportJob(base)
+        if not self._start_job(j):
+            return
+        j.attach()
+        try:
+            await self._stop_melody()
+            if j.cancelled:
+                return
+            keep = keep_audio if keep_audio is not None else self.settings.get("keep_audio") is not False
+            # copying (and fsyncing) a big audio file must not stop the window: on a worker thread
+            entry = await asyncio.to_thread(
+                self.library.add, title=stem, source=core.SongSource(kind=_enum("SourceKind", "file"), original_path=path),
+                audio_source_path=path if keep else None, keep_audio=keep, **self._add_limits(j))
+            j.entry_id = entry.id
+            if j.cancelled:
+                return
+            audio = self.library.audio_file_path(entry.id) or path
+            loaded = await self.engine.load_file(audio, dest_dir=self.library.entry_dir(entry.id),
+                                                 max_seconds=self.max_import_seconds)
+            if j.cancelled:
+                return
+            self._loaded = entry.id
+            if entry.has_audio:
+                entry = self.library.attach_audio_file(entry.id, entry.audio_file, duration_seconds=loaded.duration)
+            await self._analyse(j, entry)
+        except Exception as e:  # noqa: BLE001
+            if j.cancelled:
+                return
+            if not self._failed(j, e):
+                self.notice(error_text(e))
+
+    def _adopt(self, entry, loaded):
+        """Audio the engine wrote into the entry's folder, recorded in entry.json."""
+        folder = self.library.entry_dir(entry.id)
+        if not loaded.audio_path or os.path.dirname(loaded.audio_path) != folder or not os.path.exists(loaded.audio_path):
+            return entry
+        try:
+            return self.library.attach_audio_file(entry.id, os.path.basename(loaded.audio_path),
+                                                  duration_seconds=loaded.duration)
+        except Exception:  # noqa: BLE001 - LibraryError
+            return entry
+
+    @fire
+    async def import_url(self, url: str, fallback_title: str | None = None, fallback_artist: str | None = None):
+        """A YouTube link: one already in the library opens; else it is downloaded and analysed."""
+        normalized = core.normalize_youtube_url(url)
+        if normalized is None:
+            self.notice(tr("Could not import this YouTube link: it has no valid video ID. Copy the link of a single video."))
+            return
+        existing = self.library.find_by_youtube_url(normalized)
+        if existing is not None:
+            await self.open(existing.id)
+            self.notice(tr("This video is already in your library."))
+            self._open_page("sheet")
+            return
+        j = ImportJob(normalized, stage="download")
+        if not self._start_job(j):
+            return
+        j.attach()
+        try:
+            await self._stop_melody()
+            if j.cancelled:
+                return
+            clean_artist = (fallback_artist or "").strip()
+            initial_title = fallback_title.strip() if (fallback_title or "").strip() else tr("YouTube song")
+            entry = self.library.add(title=initial_title, artist=clean_artist,
+                                     source=core.SongSource(kind=_enum("SourceKind", "youtube"), url=normalized))
+            j.entry_id = entry.id
+            loaded = await self.engine.load_url(normalized, dest_dir=self.library.entry_dir(entry.id),
+                                                max_seconds=self.max_import_seconds)
+            if j.cancelled:
+                return
+            self._loaded = entry.id
+            title = loaded.title
+            if title is not None and title.strip():
+                entry = self.library.rename(entry.id, title=title.strip(), artist=clean_artist or None)
+            entry = self._adopt(entry, loaded)
+            await self._analyse(j, entry)
+        except Exception as e:  # noqa: BLE001
+            if j.cancelled:
+                return
+            if self._failed(j, e):
+                return
+            if isinstance(e, EngineError) and e.code == "youtube_unavailable":
+                # play it in the browser and record what the desktop plays
+                text = error_text(e) if not e.message else f"{error_text(e)} {e.message}"
+                self.notice(text, action=tr("Listen instead"), on_action=lambda: self.listen_instead(normalized))
+            else:
+                self.notice(error_text(e))
+
+    async def _open_uri(self, url: str) -> bool:
+        try:
+            return bool(await call_maybe_async(self.services.open_uri, url))
+        except Exception:  # noqa: BLE001
+            return False
+
+    @fire
+    async def listen_instead(self, url: str):
+        """The YouTube link opens in the browser (desktop portal) and Listen starts."""
+        if self.busy:
+            self.notice(tr("An import is running; wait for it or cancel it."))
+            return
+        if not await self._open_uri(url):
+            self.notice(tr("The browser could not be opened. Start the song yourself."))
+        await self.start_listening(url=url)
+
+    @fire
+    async def start_listening(self, url: str | None = None):
+        """Listen: the desktop's sound is recorded until Stop (or silence after the song)."""
+        # a video already in the library (downloaded or recorded) opens instead
+        existing = None if url is None else self.library.find_by_youtube_url(url)
+        if existing is not None:
+            await self.open(existing.id)
+            self.notice(tr("This video is already in your library."))
+            self._open_page("sheet")
+            return
+        j = ImportJob(url or tr("Desktop sound"), stage="capture")
+        j.url = url
+        if not self._start_job(j):
+            return
+        j.attach()
+        try:
+            entry = self.library.add(title=tr("YouTube song") if url is not None else trf("Recorded {0}", [_stamp(datetime.now())]),
+                                     source=core.SongSource(kind=_enum("SourceKind", "capture"), url=url))
+            j.entry_id = entry.id
+            p = self.practice
+            was_playing = p.playing if p is not None else False
+            if p is not None:
+                await p.pause()
+            # cancelled, or the engine gone, while the practice paused: nothing to start
+            if j.cancelled:
+                return
+            if was_playing and p is not None and p.error is not None:
+                # the pause failed (the engine died; that was already said): don't record on it
+                j.cancelled = True
+                self._discard(j.entry_id)
+                self._end_job()
+                return
+            await self.engine.capture_start(dest_dir=self.library.entry_dir(entry.id),
+                                            max_seconds=min(self.max_import_seconds, core.MAX_CAPTURE_SECONDS),
+                                            stop_on_silence=True)
+            if j.cancelled:
+                # Cancel came while the recording was starting: make sure it stops
+                try:
+                    await self.engine.capture_cancel()
+                except Exception:  # noqa: BLE001
+                    pass
+                return
+            j.started = True
+            self.notify_listeners()
+        except Exception as e:  # noqa: BLE001
+            if j.cancelled:
+                return
+            self._discard(j.entry_id)
+            self._end_job()
+            self.notice(error_text(e))
+
+    @fire
+    async def stop_listening(self):
+        """Stop: the recording is saved and analysed like any import."""
+        j = self.job
+        # Stop before the recording has started does nothing (the button waits for it too)
+        if j is None or not j.listening or not j.started or self._stopping or j.entry_id is None:
+            return
+        self._stopping = True
+        j.stage = "decode"
+        j.fraction = None
+        j.attach()
+        self.notify_listeners()
+        id_ = j.entry_id
+        try:
+            await self._stop_melody()
+            if j.cancelled:
+                return
+            loaded = await self.engine.capture_stop()
+            if j.cancelled:
+                return
+            self._loaded = id_
+            now = self.library.get(id_)
+            if now is None:
+                raise core.LibraryError("gone", tr("The recording’s library entry is gone."))
+            await self._analyse(j, self._adopt(now, loaded))
+        except Exception as e:  # noqa: BLE001
+            if j.cancelled:
+                return
+            if not self._failed(j, e):
+                self.notice(error_text(e))
+        finally:
+            self._stopping = False
+
+    async def _analyse(self, j: ImportJob, entry) -> None:
+        j.stage = "analyse"
+        j.analysing = True
+        j.fraction = None
+        self.notify_listeners()
+        a = await self.engine.analyse(capture=self.note_capture)
+        if j.cancelled:
+            return
+        self.library.write_analysis(entry.id, a)
+        now = self.library.get(entry.id) or entry
+        self.library.write_song(entry.id, self._from_analysis(a, now))
+        self._end_job()
+        self._finished(now.title)
+        await self.open(entry.id)
+        self._open_page("sheet")
+
+    def _add_limits(self, j: ImportJob) -> dict:
+        """SongLibrary.add's copy limit (Settings › Maximum import length: a 60-minute WAV is bigger
+        than the default cap) and Cancel (stops the copy on its worker thread)."""
+        return {"max_import_minutes": self.max_import_minutes, "cancel": j.cancel_event}
+
+    def _finished(self, title: str) -> None:
+        """An import (or Find the chords again) is done: the window tells the desktop when it is hidden."""
+        if self.on_import_finished is not None and not self._disposed:
+            try:
+                self.on_import_finished(title)
+            except Exception as e:  # noqa: BLE001
+                print(f"chords: import-finished hook failed: {e!r}", file=sys.stderr)
+
+    def _can_find_again(self, id_: str | None) -> bool:
+        """The entry has audio to analyse again (kept audio, its YouTube link or the original file)."""
+        e = None if id_ is None else self.library.get(id_)
+        if e is None:
+            return False
+        kind = _kind_name(e.source.kind)
+        return self.library.audio_file_path(id_) is not None or (kind == "youtube" and bool(e.source.url)) or (
+            kind == "file" and bool(e.source.original_path) and os.path.isfile(e.source.original_path))
+
+    def _failed(self, j: ImportJob, e) -> bool:
+        """An import failed. Once its audio is in the library (the analysis failed or timed out) the
+        entry stays, without chords, with "Find the chords again"; before that it is removed. True
+        when the entry was kept (the notice is out)."""
+        id_ = j.entry_id
+        keep = j.analysing and self._can_find_again(id_)
+        if not keep:
+            self._discard(id_)
+            self._end_job()
+            if getattr(e, "code", None) == "too_long":
+                # a way out: the limit is a setting
+                self.notice(error_text(e), action=tr("Open Settings"), on_action=lambda: self._open_page("settings"))
+                return True
+            return False
+        self._end_job()
+        text = f"{error_text(e)} {tr('The song stays in your library without chords.')}"
+        self.notice(text, action=tr("Find the chords again"), on_action=lambda: self.reanalyse(id_))
+        return True
+
+    @staticmethod
+    def _from_analysis(a, e):
+        return core.Simplifier.from_timeline(a.chords, a.beats, downbeats=a.downbeats, title=e.title, artist=e.artist,
+                                             key=a.key.key if a.key is not None else e.key,
+                                             tempo=a.tempo_bpm if a.tempo_bpm > 0 else None)
+
+    def sheet_edited(self, id: str) -> bool:  # noqa: A002
+        """The song's sheet is not the one the detection made (edited by hand, AI corrections applied
+        later, words added): Find the chords again would replace it, so the window asks first."""
+        try:
+            saved = self.library.read_song(id)
+            a = self.library.read_analysis(id)
+        except Exception:  # noqa: BLE001
+            return False
+        if saved is None or a is None or not a.chords:
+            return False
+        if song_has_lyrics(saved):
+            return False          # a sheet with words is kept anyway
+        return not self._untouched(saved, a)
+
+    def _engine_seconds(self, entry=None) -> int:
+        """The length limit for loading a song already in the library: the import limit, or the song's
+        own length when it is longer (it was imported under a higher limit), at most 2 hours."""
+        limit = self.max_import_seconds
+        d = getattr(entry, "duration_seconds", None) if entry is not None else None
+        if isinstance(d, (int, float)) and not isinstance(d, bool) and d == d and d > 0:
+            limit = max(limit, int(-(-d // 1)) + 1)
+        return min(limit, MAX_ENGINE_SECONDS)
+
+    @fire
+    async def reanalyse(self, id: str, keep_sheet: bool | None = None):  # noqa: A002
+        """Again from the kept audio (or the YouTube link); a sheet with words keeps them, and
+        `keep_sheet=True` keeps an edited one (only the timing, key and solo are found again)."""
+        entry = self.library.get(id)
+        if entry is None:
+            return
+        j = ImportJob(entry.title)
+        if not self._start_job(j):
+            return
+        j.attach()
+        try:
+            await self._stop_melody()
+            if j.cancelled:
+                return
+            self._melody_tried.discard(id)
+            old = self.library.read_song(id)
+            update = old is None or not song_has_lyrics(old)
+            if keep_sheet is not None:
+                update = update and not keep_sheet
+            kwargs = dict(update_sheet=update, max_seconds=self._engine_seconds(entry), capture=self.note_capture)
+            if inspect.iscoroutinefunction(self.library.reanalyse):
+                await self.library.reanalyse(id, self.engine, **kwargs)
+            else:
+                sync = _CancellableEngine(core.SyncEngine(self.engine, asyncio.get_running_loop()), j)
+                loop = asyncio.get_running_loop()
+                j.worker = loop.run_in_executor(None, functools.partial(self.library.reanalyse, id, sync, **kwargs))
+                await j.worker
+            if j.cancelled:
+                return
+            self._loaded = id
+            self._end_job()
+            self.refresh()
+            if self.current_id == id:
+                await self.open(id)
+            self.notice(tr("Song reanalysed."))
+            self._finished(entry.title)
+        except Exception as e:  # noqa: BLE001
+            if j.cancelled:
+                return
+            self._end_job()
+            no_audio = getattr(e, "code", None) == "no_audio" and type(e).__name__ == "LibraryError"
+            self.notice(tr("There is no audio kept for this song.") if no_audio else error_text(e))
+
+    @fire
+    async def import_text(self, text: str, title: str = "") -> bool:
+        """Pasted text: a chord sheet becomes a library entry and opens in the editor. Chord names are
+        read in Settings › Note names (German: B = B flat, H = B)."""
+        if len(text) > 1024 * 1024:
+            self.notice(tr("That text is too long for a chord sheet."))
+            return False
+        song = core.parse_sheet(text, naming=self.naming)
+        if not song.distinct_chords:
+            self.notice(tr("That text has no chords in it."))
+            return False
+        name = song.title if song.title else (title if title else tr("Pasted song"))
+        entry = self.library.add(title=name, artist=song.artist, source=core.SongSource(kind=_enum("SourceKind", "paste")),
+                                 song=song.copy_with(title=name))
+        self.refresh()
+        await self.open(entry.id)
+        # through set_editing, so an open Sheet page starts its editor for this song
+        self.set_editing(True)
+        self._open_page("sheet")
+        return True
+
+    @staticmethod
+    def split_request(request: str) -> tuple[str, str]:
+        """"Title – Artist" (or "Title - Artist") in two."""
+        m = _split_re().match(request.strip())
+        return (request.strip(), "") if m is None else (m.group(1).strip(), m.group(2).strip())
+
+    def _ai_off(self) -> bool:
+        if self.ai_enabled:
+            return False
+        self.notice(tr("Ask AI is off. Turn it on in Settings › AI."))
+        return True
+
+    async def _ai_off_after_check(self) -> bool:
+        """``_ai_off()``, but while Ask AI is automatic and the helpers are still being checked
+        (right after the start), it waits for that check first (bounded, never cancelling it):
+        a click then is no false "Ask AI is off"."""
+        if not self.ai_enabled and self.ai_possible:
+            try:
+                fut = asyncio.ensure_future(self.refresh_ai_helpers())
+                await asyncio.wait({fut}, timeout=AI_CHECK_WAIT_SECONDS)
+            except Exception:  # noqa: BLE001 - the check failed: the helpers say "off" below
+                pass
+        if self._disposed:
+            return True
+        return self._ai_off()
+
+    @fire
+    async def ask_ai_for_song(self, request: str):
+        """Ask AI for a song: chords and structure only (no lyrics), as a library entry, plus real
+        importable YouTube videos/streams fetched in parallel."""
+        words = request.strip()
+        if not words or await self._ai_off_after_check():
+            return
+        j = ImportJob(words, stage="ai")
+        if not self._start_job(j):
+            return
+        title, artist = self.split_request(words)
+        video_query = title if not artist else f"{title} {artist}"
+        # Search real YouTube videos/streams in parallel so they are ready alongside the chords.
+        self.search_videos_for_song(video_query)
+        try:
+            result = await call_maybe_async(self.services.ai.lookup_song, title=title, artist=artist)
+            if j.cancelled:
+                return
+            song = result.to_song(title=title, artist=artist)
+            entry = self.library.add(title=title, artist=artist, source=core.SongSource(kind=_enum("SourceKind", "ai")),
+                                     song=song)
+            if self.suggested_videos_query == video_query:
+                self.suggested_videos_for_id = entry.id
+            self._end_job()
+            await self.open(entry.id)
+            self._open_page("sheet")
+        except Exception as e:  # noqa: BLE001
+            if j.cancelled:
+                return
+            self._end_job()
+            self.notice(error_text(e))
+
+    def _open_page(self, page: str) -> None:
+        if self.on_open_page is not None:
+            self.on_open_page(page)
+
+    # --- suggested videos / streams ---------------------------------------------------------------
+    def _reset_video_search(self) -> None:
+        self._video_search_seq += 1
+        self.suggested_videos = []
+        self.suggested_videos_query = None
+        self.suggested_videos_for_id = None
+        self.video_search_error = None
+        self.searching_videos = False
+
+    @fire
+    async def search_videos_for_song(self, query: str, for_song_id: str | None = None, force: bool = False):
+        """Searches YouTube through the engine for real videos/streams matching `query`."""
+        q = query.strip()
+        if not q:
+            return
+        self._video_search_seq += 1
+        seq = self._video_search_seq
+        cache_key = q.lower()
+        self.suggested_videos_query = q
+        self.suggested_videos_for_id = for_song_id
+        self.video_search_error = None
+        if not force and cache_key in self._video_cache:
+            self.suggested_videos = self._video_cache[cache_key]
+            self.searching_videos = False
+            self.notify_listeners()
+            return
+        self.suggested_videos = []
+        self.searching_videos = True
+        self.notify_listeners()
+        try:
+            videos = await self.engine.search_youtube(q, limit=6, max_seconds=self.max_import_seconds)
+            if self._disposed or seq != self._video_search_seq:
+                return
+            self._video_cache[cache_key] = videos
+            self.suggested_videos = videos
+        except Exception:  # noqa: BLE001
+            if self._disposed or seq != self._video_search_seq:
+                return
+            self.suggested_videos = []
+            self.video_search_error = tr("Couldn’t reach YouTube. Check your connection and try again.")
+        finally:
+            if not self._disposed and seq == self._video_search_seq:
+                self.searching_videos = False
+                self.notify_listeners()
+
+    @fire
+    async def import_suggested_video(self, video):
+        """Imports (or opens if already in the library) a suggested YouTube video/stream."""
+        existing = self.library.find_by_youtube_url(video.url)
+        if existing is not None:
+            await self.open(existing.id)
+            self._open_page("sheet")
+            return
+        if self.busy:
+            return
+        self.importing_video_id = video.id
+        self.notify_listeners()
+        try:
+            await self.import_url(video.url, fallback_title=video.title, fallback_artist=video.channel)
+        finally:
+            if not self._disposed:
+                self.importing_video_id = None
+                self.notify_listeners()
+
+    # --- entries -----------------------------------------------------------------------------------
+    def rename(self, id: str, title: str, artist: str) -> None:  # noqa: A002
+        try:
+            self.library.rename(id, title=title.strip(), artist=artist.strip())
+            s = self.library.read_song(id)
+            if s is not None:
+                self.library.write_song(id, s.copy_with(title=title.strip(), artist=artist.strip()))
+        except Exception as e:  # noqa: BLE001
+            self.notice(error_text(e))
+        if self.current_id == id:
+            self._reload_current()
+        self.refresh()
+
+    def set_tags(self, id: str, tags: list[str]) -> None:  # noqa: A002
+        try:
+            self.library.set_tags(id, [t.strip() for t in tags if t.strip()])
+        except Exception as e:  # noqa: BLE001
+            self.notice(error_text(e))
+        self.refresh()
+
+    def toggle_favourite(self, id: str) -> None:  # noqa: A002
+        try:
+            self.library.toggle_favourite(id)
+        except Exception:  # noqa: BLE001
+            return
+        self.refresh()
+
+    def delete(self, id: str) -> None:  # noqa: A002
+        e = self.library.get(id)
+        if e is None:
+            return
+        if self._melody_for == id:
+            self._stop_melody_task()
+        self._melody_tried.discard(id)
+        if self.current_id == id:
+            self.close_song()
+        self.library.delete(id)
+        self.refresh()
+
+        def undo():
+            try:
+                self.library.undo_delete(id)
+            except Exception as x:  # noqa: BLE001
+                self.notice(error_text(x))
+            self.refresh()
+        self.notice(trf("“{0}” was deleted.", [e.title]), action=tr("Undo"), on_action=undo)
+
+    def remove_audio(self, id: str) -> None:  # noqa: A002
+        """Remove audio, keep sheet: the file goes to the library's trash first (emptied at the next
+        start, like a deleted song), so the notice can offer Undo."""
+        e = self.library.get(id)
+        if e is None:
+            return
+        if self._melody_for == id:
+            self._stop_melody_task()
+        if self._loaded == id:
+            self._loaded = None
+        kept = self._trash_audio(id, e)
+        try:
+            self.library.remove_audio(id)
+        except Exception as x:  # noqa: BLE001
+            if kept is not None:
+                self._restore_audio(id, kept, e)
+            self.notice(error_text(x))
+            return
+        if self.current_id == id:
+            self._reload_current()
+        self.refresh()
+
+        def undo():
+            if kept is None or not self._restore_audio(id, kept, e):
+                self.notice(tr("The audio could not be brought back."))
+            if self.current_id == id:
+                self._reload_current()
+            self.refresh()
+        if kept is not None:
+            self.notice(tr("The audio was removed; the sheet stays."), action=tr("Undo"), on_action=undo)
+        else:
+            self.notice(tr("The audio was removed; the sheet stays."))
+
+    def _trash_audio(self, id_: str, e) -> str | None:
+        """The audio file moved into a private folder in the library's trash; its path, or None."""
+        src = self.library.audio_file_path(id_)
+        if src is None:
+            return None
+        try:
+            trash = self.library.trash_dir
+            os.makedirs(trash, mode=0o700, exist_ok=True)
+            import tempfile
+            folder = tempfile.mkdtemp(prefix=f".audio-{id_}-", dir=trash)
+            dst = os.path.join(folder, os.path.basename(src))
+            os.rename(src, dst)
+            return dst
+        except (OSError, ValueError):
+            return None
+
+    def _restore_audio(self, id_: str, kept: str, e) -> bool:
+        """Undo of Remove audio: the file back into the entry (never over another file)."""
+        try:
+            if self.library.get(id_) is None:
+                return False
+            name = os.path.basename(kept)
+            dst = os.path.join(self.library.entry_dir(id_), name)
+            if os.path.lexists(dst):
+                return False
+            os.rename(kept, dst)
+            try:
+                os.rmdir(os.path.dirname(kept))
+            except OSError:
+                pass
+            self.library.attach_audio_file(id_, name, duration_seconds=e.duration_seconds)
+            return True
+        except Exception:  # noqa: BLE001 - LibraryError, OSError
+            return False
+
+    # --- the open song -------------------------------------------------------------------------------
+    @property
+    def has_song(self) -> bool:
+        return self.base is not None
+
+    @property
+    def sheet(self) -> SheetResult | None:
+        return None if self.base is None else compute_sheet(self.base, self.options)
+
+    @property
+    def beats(self) -> list[float]:
+        return list(self.analysis.beats) if self.analysis is not None else []
+
+    @fire
+    async def open(self, id: str):  # noqa: A002
+        if self.library.get(id) is None:
+            return
+        if self.practice is not None:
+            self.practice.dispose()
+        self.practice = None
+        if self.current_id != id:
+            self._drop_song_ai()
+        self.current_id = id
+        self.practice_state = self.library.read_practice(id)
+        self._load(id)
+        self.options = SheetOptions.of(self.practice_state)
+        self.tips = None
+        self.corrections = None
+        self.editing = False
+        self.preview_chord = None
+        self.solo_instrument = "all"
+        self.selected_instruments = set()
+        self.notation_instrument = None
+        self.muted_channels = set()
+        self.mix_busy = False
+        self._mix_synced = True
+        if self.suggested_videos_for_id != id:
+            self._reset_video_search()
+        self.notify_listeners()
+        # For AI-created chord sheets without audio yet, also look up importable videos/streams.
+        opened = self.current
+        if opened is not None and _kind_name(opened.source.kind) == "ai" and not opened.has_audio \
+                and self.suggested_videos_for_id != id:
+            q = " ".join(s for s in (opened.title, opened.artist) if s.strip()).strip()
+            if q:
+                self.search_videos_for_song(q, for_song_id=id)
+        # Songs analysed before the latest melody/band classifier version get refreshed
+        # automatically without touching the chords or sheet.
+        needs_melody = self._needs_melody_refresh(self.analysis)
+        needs_band = self.analysis is not None and (self.analysis.band is None or needs_melody)
+        if not self.busy and (needs_melody or needs_band) and self.library.audio_file_path(id) is not None \
+                and id not in self._melody_tried:
+            self._melody_tried.add(id)
+            self.find_melody(silent=True)
+
+    def _load(self, id: str) -> None:  # noqa: A002
+        e = self.library.get(id)
+        self.current = e
+        self.analysis = self.library.read_analysis(id)
+        saved = self.library.read_song(id)
+        song = saved if saved is not None else core.Song(title=e.title, artist=e.artist, key=e.key)
+        a = self.analysis
+        if a is not None:
+            tempo = song.tempo if song.tempo is not None else (a.tempo_bpm if a.tempo_bpm > 0 else None)
+            key = song.key if song.key is not None else (a.key.key if a.key is not None else None)
+            timeline = a.chords
+            if self.main_chords_only:
+                timeline = core.Simplifier.clean_timeline(
+                    timeline, bar_seconds=core.Simplifier.bar_seconds(a.beats, tempo=a.tempo_bpm),
+                    key=a.key.key if a.key is not None else None)
+                # a sheet made from the detection and not edited since is made again from the main chords
+                if saved is None or self._untouched(saved, a):
+                    made = core.Simplifier.from_timeline(timeline, a.beats, downbeats=a.downbeats,
+                                                         title=song.title or e.title, artist=song.artist, key=key,
+                                                         tempo=tempo)
+                    song = made.copy_with(capo=song.capo)
+            song = song.copy_with(timeline=timeline, key=key, tempo=tempo)
+        self.base = song
+
+    @staticmethod
+    def _untouched(saved, a) -> bool:
+        """`saved` is the sheet the detection made (no words, the same chords in the same order)."""
+        if song_has_lyrics(saved):
+            return False
+        made = core.Simplifier.from_timeline(a.chords, a.beats, downbeats=a.downbeats,
+                                             tempo=a.tempo_bpm if a.tempo_bpm > 0 else None)
+        return list(saved.all_chords) == list(made.all_chords)
+
+    @property
+    def main_chords_only(self) -> bool:
+        """Main chords only: stray detected chords folded into the song's main chords. Chosen per song;
+        until then on for detected songs (audio file, YouTube, Listen)."""
+        v = getattr(self.practice_state, "main_chords", None)
+        if v is not None:
+            return v
+        kind = _kind_name(self.current.source.kind) if self.current is not None else None
+        return kind in ("file", "youtube", "capture")
+
+    @property
+    def has_detection(self) -> bool:
+        """Whether the toggle means anything: the song has a detection."""
+        return self.analysis is not None and bool(self.analysis.chords)
+
+    def set_main_chords_only(self, on: bool) -> None:
+        self._save_practice(self.practice_state.copy_with(main_chords=on))
+        self._reload_current()
+
+    def _reload_current(self) -> None:
+        id_ = self.current_id
+        if id_ is None or self.library.get(id_) is None:
+            return
+        self._load(id_)
+        if self.practice is not None:
+            self.practice.retime(self)
+        self.notify_listeners()
+
+    def _drop_song_ai(self) -> None:
+        """Another song (or none): a tips/check answer still on its way is for the old song."""
+        if self.asking_ai:
+            self._ai_seq += 1
+            self.asking_ai = False
+        self.tips = None
+        self.corrections = None
+
+    def close_song(self) -> None:
+        if self.practice is not None:
+            self.practice.dispose()
+        self.practice = None
+        self._drop_song_ai()
+        self.current_id = None
+        self.current = None
+        self.base = None
+        self.analysis = None
+        self.editing = False
+        self.preview_chord = None
+        if self.suggested_videos_for_id is not None:
+            self._reset_video_search()
+        self.notify_listeners()
+
+    def _save_practice(self, s) -> None:
+        self.practice_state = s
+        id_ = self.current_id
+        if id_ is None:
+            return
+        try:
+            self.library.write_practice(id_, s)
+        except Exception:  # noqa: BLE001 - kept for this session
+            pass
+
+    def set_options(self, o: SheetOptions) -> None:
+        self.options = o
+        self._save_practice(o.into(self.practice_state))
+        if self.practice is not None:
+            self.practice.retime(self)
+        self.notify_listeners()
+
+    @property
+    def tempo_factor(self) -> float:
+        """Half time (0.5), as detected (1) or double time (2)."""
+        return self.practice_state.tempo_factor
+
+    @property
+    def shown_tempo(self) -> float | None:
+        """The song's tempo as shown (with the factor), None when unknown."""
+        if self.base is None or self.base.tempo is None:
+            return None
+        return self.base.tempo * self.tempo_factor
+
+    def set_tempo_factor(self, f: float) -> None:
+        self._save_practice(self.practice_state.copy_with(tempo_factor=f))
+        if self.practice is not None:
+            self.practice.retime(self)
+        self.notify_listeners()
+
+    @property
+    def practice_view(self):
+        """Practice's view of the open song (Timeline or Big chord), kept per song."""
+        return self.practice_state.view
+
+    def set_practice_view(self, v) -> None:
+        if v == self.practice_state.view:
+            return
+        # the open player's speed goes with it (a first practice.json keeps the default speed)
+        self._save_practice(self.practice_state.copy_with(view=v, speed=self.practice.speed if self.practice else None))
+        self.notify_listeners()
+
+    def _needs_melody_refresh(self, a) -> bool:
+        if a is None:
+            return False
+        m = a.melody
+        if m is None:
+            return True
+        if len(m.notes) >= 20 and (not m.instruments or m.version < self.CURRENT_MELODY_VERSION):
+            return True
+        if m.notes and (m.capture or "max") != self.note_capture:
+            return True
+        return False
+
+    def on_note_capture_changed(self, level: str) -> None:
+        """Called when Settings › Note capture changes; clears cached retries and refreshes the open song."""
+        if level not in core.NOTE_CAPTURE_LEVELS:
+            return
+        self._melody_tried.clear()
+        id_ = self.current_id
+        if not self._disposed and id_ is not None and not self.busy and self.analysis is not None \
+                and self.library.audio_file_path(id_) is not None:
+            self.find_melody(silent=True, force=True)
+
+    @property
+    def effective_timeline_seconds(self) -> float:
+        return self.LIVE_WINDOW_SECONDS if self.timeline_seconds <= 0 else self.timeline_seconds
+
+    def set_chord_diagram_mode(self, mode: str) -> None:
+        nxt = mode if mode in ("piano", "bass") else "guitar"
+        if self.chord_diagram_mode == nxt:
+            return
+        self.chord_diagram_mode = nxt
+        try:
+            self.services.settings.set("chord_mode", nxt)
+        except Exception:  # noqa: BLE001 - kept for this session
+            pass
+        self.notify_listeners()
+
+    def toggle_sheet_section(self, section: str) -> None:
+        if section == "diagrams":
+            self.show_sheet_diagrams = nxt = not self.show_sheet_diagrams
+        elif section == "chords":
+            self.show_sheet_chords = nxt = not self.show_sheet_chords
+        elif section == "solo":
+            self.show_sheet_solo = nxt = not self.show_sheet_solo
+        else:
+            return
+        try:
+            self.services.settings.set(f"sheet_{section}", nxt)
+        except Exception:  # noqa: BLE001
+            pass
+        self.notify_listeners()
+
+    def set_preview_chord(self, chord) -> None:
+        if self.preview_chord == chord:
+            return
+        self.preview_chord = chord
+        self.notify_listeners()
+
+    _LANES = {"chords": "show_chords_lane", "solo": "show_solo_lane", "notation": "show_notation_lane",
+              "bass": "show_bass_lane", "drums": "show_drums_lane"}
+
+    def toggle_lane(self, lane: str) -> None:
+        attr = self._LANES.get(lane)
+        nxt = not getattr(self, attr) if attr else False
+        if not self._set_lane(lane, nxt):
+            return
+        self.notify_listeners()
+
+    def _set_lane(self, lane: str, value: bool) -> bool:
+        attr = self._LANES.get(lane)
+        if attr is None or getattr(self, attr) == value:
+            return False
+        setattr(self, attr, value)
+        try:
+            self.services.settings.set(f"timeline_{lane}", value)
+        except Exception:  # noqa: BLE001
+            pass
+        return True
+
+    def set_timeline_split(self, split: bool) -> None:
+        if split == self.timeline_split:
+            return
+        self.timeline_split = split
+        try:
+            self.services.settings.set("timeline_split", split)
+        except Exception:  # noqa: BLE001
+            pass
+        self.notify_listeners()
+
+    def reorder_lanes(self, from_id: str, to_id: str, visible_ids: list[str]) -> None:
+        """Moves `from_id` to `to_id`'s position among `visible_ids` and persists the lane order."""
+        if from_id == to_id:
+            return
+        merged = list(visible_ids) + [i for i in self.lane_order if i not in visible_ids]
+        if from_id not in merged or to_id not in merged:
+            return
+        fi, ti = merged.index(from_id), merged.index(to_id)
+        if fi == ti:
+            return
+        merged.pop(fi)
+        merged.insert(ti, from_id)
+        self.lane_order = list(merged)
+        try:
+            self.services.settings.set("timeline_lane_order", self.lane_order)
+        except Exception:  # noqa: BLE001
+            pass
+        self.notify_listeners()
+
+    @property
+    def effective_notation_instrument(self) -> str:
+        """Effective instrument rendered by the Notation transcript lane."""
+        n = self.notation_instrument
+        if n is not None:
+            return n
+        if self.solo_instrument != "all":
+            return "all" if self.solo_instrument == "drums" else self.solo_instrument
+        pitched = [i for i in self.selected_instruments if i != "drums"]
+        return pitched[0] if len(pitched) == 1 else "all"
+
+    def is_instrument_selected(self, instrument: str) -> bool:
+        return instrument in self.selected_instruments
+
+    def visible_instruments(self, available: list[str]) -> list[str]:
+        """Active instruments to display as dedicated timeline lanes given all detected `available`."""
+        if not self.selected_instruments:
+            return list(available)
+        picked = [i for i in available if i in self.selected_instruments]
+        return picked if picked else list(available)
+
+    def set_solo_instrument(self, instrument: str) -> None:
+        if instrument == "all":
+            if self.solo_instrument == "all" and not self.selected_instruments:
+                return
+            self.solo_instrument = "all"
+            self.selected_instruments = set()
+            self.notify_listeners()
+            return
+        if self.solo_instrument == instrument and self.selected_instruments == {instrument}:
+            return
+        self.solo_instrument = instrument
+        self.selected_instruments = {instrument}
+        self._ensure_lane_open_for_instrument(instrument)
+        self.notify_listeners()
+
+    def toggle_selected_instrument(self, instrument: str, available: list[str] = ()) -> None:
+        """Toggles `instrument` in the multi-select instrument timeline filter."""
+        nxt = set(self.selected_instruments)
+        added = instrument not in nxt
+        if added:
+            nxt.add(instrument)
+            self._ensure_lane_open_for_instrument(instrument)
+        else:
+            nxt.discard(instrument)
+        if len(available) > 1 and all(a in nxt for a in available):
+            nxt.clear()
+        self.selected_instruments = nxt
+        self.solo_instrument = next(iter(nxt)) if len(nxt) == 1 else "all"
+        self.notify_listeners()
+
+    def _ensure_lane_open_for_instrument(self, instrument: str) -> None:
+        if instrument == "bass":
+            self._set_lane("bass", True)
+        elif instrument == "drums":
+            self._set_lane("drums", True)
+        else:
+            self._set_lane("solo", True)
+
+    def set_notation_instrument(self, instrument: str | None) -> None:
+        if instrument == self.notation_instrument:
+            return
+        self.notation_instrument = instrument
+        self.notify_listeners()
+
+    def is_channel_muted(self, channel: str) -> bool:
+        return channel in self.muted_channels
+
+    @fire
+    async def toggle_channel_mute(self, channel: str):
+        nxt = set(self.muted_channels)
+        if channel in nxt:
+            nxt.discard(channel)
+        else:
+            nxt.add(channel)
+        await self._apply_muted_channels(nxt)
+
+    @fire
+    async def unmute_all_channels(self):
+        if not self.muted_channels:
+            return
+        await self._apply_muted_channels(set())
+
+    async def _apply_muted_channels(self, nxt: set) -> None:
+        id_ = self.current_id
+        if id_ is None:
+            return
+        prev = set(self.muted_channels)
+        self.muted_channels = nxt
+        self._mix_synced = False
+        self._mix_seq += 1
+        seq = self._mix_seq
+        if self.library.audio_file_path(id_) is None:
+            self._mix_synced = True
+            self.notify_listeners()
+            return
+        self.mix_busy = True
+        self.notify_listeners()
+        try:
+            await self._ensure_loaded(id_)
+            if self._disposed or self.current_id != id_ or seq != self._mix_seq:
+                return
+            await self.engine.set_mix(sorted(nxt))
+            if not self._disposed and self.current_id == id_ and seq == self._mix_seq:
+                self._mix_synced = True
+        except Exception:  # noqa: BLE001
+            if not self._disposed and self.current_id == id_ and seq == self._mix_seq:
+                self.muted_channels = prev
+                self._mix_synced = False
+                self.notice(tr("Could not update audio channels."))
+        finally:
+            if not self._disposed and seq == self._mix_seq:
+                self.mix_busy = False
+                self.notify_listeners()
+
+    def set_timeline_seconds(self, s: float, persist: bool = True) -> None:
+        s = float(s)
+        if s not in self.TIMELINE_ZOOMS or s == self.timeline_seconds:
+            return
+        self.timeline_seconds = s
+        if persist:
+            try:
+                self.services.settings.set("timeline_seconds", int(round(s)))
+            except Exception:  # noqa: BLE001
+                pass
+        self.notify_listeners()
+
+    # --- melody backfill --------------------------------------------------------------------------------
+    @property
+    def finding_melody(self) -> bool:
+        """True while melody/solo detection is running in the background for the open song."""
+        return self._melody_for is not None and self._melody_for == self.current_id
+
+    @property
+    def can_find_melody(self) -> bool:
+        return (self.current_id is not None and self.library.audio_file_path(self.current_id) is not None
+                and self.analysis is not None and self.analysis.melody is None)
+
+    @fire
+    async def find_melody(self, silent: bool = False, force: bool = False):
+        """Runs melody-only detection on the open song and merges it into analysis.json, leaving chords,
+        AI corrections, and the sheet untouched."""
+        id_, a = self.current_id, self.analysis
+        if id_ is None or a is None or self.busy or self._disposed:
+            return
+        if self.library.audio_file_path(id_) is None:
+            return
+        if self._melody_for == id_:
+            if not force:
+                return
+            await self._stop_melody()
+            if self._disposed or self.current_id != id_ or self.busy:
+                return
+        # another song's job (or one started by a call that raced this one): stopped first, and the
+        # check repeated after every wait, so two calls never start two jobs
+        while self._melody_task is not None:
+            if self._melody_task.done():        # ended without its own clean-up (cancelled early)
+                self._melody_task = None
+                self._melody_for = None
+                break
+            if self._melody_for == id_ and not force:
+                return
+            await self._stop_melody()
+            if self._disposed or self.current_id != id_ or self.busy:
+                return
+        self._melody_for = id_
+        self._melody_cancelled = False
+        self.notify_listeners()
+        task = spawn(self._run_melody(id_, a, silent=silent, force=force))
+        self._melody_task = task
+        await task
+
+    async def _run_melody(self, id_: str, initial, *, silent: bool, force: bool = False) -> None:
+        try:
+            await self._ensure_loaded(id_)
+            if self._disposed or self._melody_cancelled or self.current_id != id_ or self.busy:
+                return
+            needs_melody = force or self._needs_melody_refresh(initial)
+            m = await self.engine.melody(beats=initial.beats, key=initial.key.key if initial.key else None,
+                                         capture=self.note_capture) if needs_melody else None
+            if self._disposed or self._melody_cancelled:
+                return
+            b = None
+            if initial.band is None or needs_melody:
+                try:
+                    src = m if m is not None else initial.melody
+                    b = await self.engine.band(beats=initial.beats, chords=initial.chords,
+                                               sections=src.sections if src is not None else None)
+                except Exception:  # noqa: BLE001 - optional enhancement
+                    pass
+            if self._disposed or self._melody_cancelled:
+                return
+            if self.library.get(id_) is None:
+                return
+            # Re-read from disk so any AI chord corrections applied meanwhile are kept.
+            latest = self.library.read_analysis(id_)
+            if latest is None:
+                return
+            use = m if m is not None and (latest.melody is None or not latest.melody.notes or m.notes) else latest.melody
+            updated = latest.copy_with(melody=use, band=b if b is not None else latest.band)
+            self.library.write_analysis(id_, updated)
+            if not self._disposed and self.current_id == id_:
+                self.analysis = updated
+                if self.practice is not None:
+                    self.practice.retime(self)
+                self.notify_listeners()
+                if self.muted_channels:
+                    spawn(self._apply_muted_channels(set(self.muted_channels)))
+        except Exception as e:  # noqa: BLE001
+            if not silent and not self._disposed and not self._melody_cancelled and self.current_id == id_:
+                self.notice(error_text(e))
+        finally:
+            if self._melody_cancelled:
+                # Cancelled by song switch, Play, or import — allow automatic retry later in this session.
+                self._melody_tried.discard(id_)
+            if self._melody_for == id_:
+                self._melody_for = None
+                self._melody_task = None
+                if not self._disposed:
+                    self.notify_listeners()
+
+    def _stop_melody_task(self) -> None:
+        spawn(self._stop_melody())
+
+    async def _stop_melody(self) -> None:
+        """Stops any background melody job so an import, capture, or another song's load never gets busy."""
+        task = self._melody_task
+        if task is None:
+            return
+        self._melody_cancelled = True
+        if self._engine is not None:
+            try:
+                await self._engine.cancel()
+            except Exception:  # noqa: BLE001 - already finished
+                pass
+        try:
+            await task
+        except Exception:  # noqa: BLE001 - handled inside _run_melody
+            pass
+
+    @property
+    def _easy_tempo(self) -> float | None:
+        """The tempo Easy simplifies the solo for (None: Easy off or no tempo)."""
+        return self.shown_tempo if self.options.easy else None
+
+    def solo_tabs_for(self, width: int = 72) -> list[SoloTab]:
+        """The open song's solos as tab, as the sheet is played."""
+        s = self.sheet
+        if s is None:
+            return []
+        return solo_tabs(self.analysis.melody if self.analysis else None, capo=s.capo, transpose=self.options.transpose,
+                         easy_tempo=self._easy_tempo, bar_starts=self.analysis.downbeats if self.analysis else (),
+                         width=width)
+
+    def set_editing(self, on: bool) -> None:
+        self.editing = on
+        if on:
+            self.preview_chord = None
+        self.notify_listeners()
+
+    def save_text(self, text: str, id: str | None = None) -> bool:  # noqa: A002
+        """The ChordPro editor's text saved as the sheet (chord names as ChordPro writes them)."""
+        id_ = id if id is not None else self.current_id
+        if id_ is None or self.library.get(id_) is None:
+            return False
+        song = core.ChordPro.parse(text)
+        try:
+            self.library.write_song(id_, song.copy_with(title=self.library.get(id_).title) if not song.title else song)
+        except Exception as e:  # noqa: BLE001
+            if not self._disposed:
+                self.notice(error_text(e))
+            return False
+        # the window may be closing: the draft is on disk, nothing more to show
+        if self._disposed:
+            return True
+        if id_ == self.current_id:
+            self._reload_current()
+        self.refresh()
+        return True
+
+    # --- AI on the sheet & interactive Guitar Coach ---------------------------------------------------
+    @fire
+    async def ask_guitar_coach(self, question: str, category: str = "chords", instrument: str | None = None,
+                               language: str | None = None):
+        q = question.strip()
+        if not q or self.asking_coach or await self._ai_off_after_check() or self.asking_coach:
+            return
+        self._coach_seq += 1
+        seq = self._coach_seq
+        self.asking_coach = True
+        self.coach_question = q
+        self.coach_error = None
+        self.notify_listeners()
+        try:
+            s, b = self.sheet, self.base
+            res = await call_maybe_async(
+                self.services.ai.guitar_coach, question=q, category=category, instrument=instrument,
+                detected_instruments=list(self.practice.solo_instruments) if self.practice else [],
+                song_title=b.title if b else None, artist=b.artist if b else None,
+                chords=list(s.played.distinct_chords) if s else [], key=s.sounding_key if s else None,
+                capo=s.capo if s else 0, tempo_bpm=self.shown_tempo, language=language)
+            if self._disposed or seq != self._coach_seq:
+                return
+            self.coach_answer = res
+        except Exception as e:  # noqa: BLE001
+            if self._disposed or seq != self._coach_seq:
+                return          # cancelled, or another question asked since: not this one's card
+            self.coach_error = error_text(e)
+        finally:
+            if seq == self._coach_seq:
+                self.asking_coach = False
+                if not self._disposed:
+                    self.notify_listeners()
+
+    def cancel_coach(self) -> None:
+        if not self.asking_coach:
+            return
+        self._coach_seq += 1        # the running question's answer or error is dropped
+        self.services.ai.cancel()
+        self.asking_coach = False
+        self.notify_listeners()
+
+    def clear_coach(self) -> None:
+        self.coach_question = None
+        self.coach_answer = None
+        self.coach_error = None
+        self.notify_listeners()
+
+    @property
+    def strum(self) -> str:
+        return getattr(self.practice_state, "strum", None) or (self.tips.strumming if self.tips else None) \
+            or self.DEFAULT_STRUM
+
+    @fire
+    async def ask_tips(self):
+        s = self.sheet
+        if s is None or self.asking_ai or await self._ai_off_after_check() or self.asking_ai:
+            return
+        s = self.sheet
+        if s is None:
+            return
+        id_, seq = self.current_id, self._next_ai_seq()
+        self.asking_ai = True
+        self.notify_listeners()
+        try:
+            t = await call_maybe_async(self.services.ai.beginner_tips, chords=list(s.played.distinct_chords),
+                                       key=s.sounding_key, tempo_bpm=self.base.tempo if self.base else None, capo=s.capo)
+            if self._ai_current(id_, seq):
+                self.tips = t
+                self._save_practice(self.practice_state.copy_with(strum=t.strumming))
+        except Exception as e:  # noqa: BLE001
+            if self._ai_current(id_, seq):
+                self.notice(error_text(e))
+        finally:
+            self._ai_done(seq)
+
+    @fire
+    async def ask_check(self):
+        a = self.analysis
+        if a is None or not a.chords or self.asking_ai or await self._ai_off_after_check() or self.asking_ai:
+            return
+        a = self.analysis
+        if a is None or not a.chords:
+            return
+        id_, seq = self.current_id, self._next_ai_seq()
+        self.asking_ai = True
+        self.notify_listeners()
+        try:
+            r = await call_maybe_async(self.services.ai.check_detection, timeline=list(a.chords),
+                                       key=a.key.key if a.key else None,
+                                       tempo_bpm=a.tempo_bpm if a.tempo_bpm > 0 else None)
+            # corrections are chord indexes of *this* song's detection: never shown on another song
+            if self._ai_current(id_, seq) and self.analysis is a:
+                self.corrections = r
+                if not r.corrections:
+                    self.notice(tr("The AI found nothing to correct."))
+        except Exception as e:  # noqa: BLE001
+            if self._ai_current(id_, seq):
+                self.notice(error_text(e))
+        finally:
+            self._ai_done(seq)
+
+    def _next_ai_seq(self) -> int:
+        self._ai_seq += 1
+        return self._ai_seq
+
+    def _ai_current(self, id_, seq: int) -> bool:
+        """The answer still belongs: same song open, no newer question, the window not closing."""
+        return not self._disposed and self.current_id == id_ and seq == self._ai_seq
+
+    def _ai_done(self, seq: int) -> None:
+        if seq == self._ai_seq:
+            self.asking_ai = False
+            if not self._disposed:
+                self.notify_listeners()
+
+    def apply_corrections(self) -> None:
+        """The AI's corrections put into the analysis (only by a click); a sheet without words is made
+        again from it."""
+        id_, r, a = self.current_id, self.corrections, self.analysis
+        if id_ is None or r is None or a is None:
+            return
+        # only the chords change: the melody, beats and key stay
+        fixed = a.copy_with(chords=r.apply_to(a.chords))
+        self.library.write_analysis(id_, fixed)
+        old = self.library.read_song(id_)
+        if old is None or not song_has_lyrics(old):
+            self.library.write_song(id_, self._from_analysis(fixed, self.library.get(id_)))
+        self.corrections = None
+        self._reload_current()
+        self.notice(trf("{0} chords corrected.", [len(r.corrections)]))
+
+    def dismiss_corrections(self) -> None:
+        self.corrections = None
+        self.notify_listeners()
+
+    # --- practice ---------------------------------------------------------------------------------------
+    def open_practice(self) -> "PracticeController | None":
+        """The practice player for the open song: the engine with its audio, else a clock at the song's tempo."""
+        if self.base is None or self.current_id is None:
+            return None
+        if self.practice is not None:
+            return self.practice
+        st = self.practice_state
+        has_file = os.path.exists(os.path.join(self.library.entry_dir(self.current_id), "practice.json"))
+        speed = st.speed if has_file else self.settings.get("default_speed", 100) / 100
+        c = PracticeController(model=self, speed=speed, strum=self.strum)
+        if st.loop_start is not None and st.loop_end is not None:
+            c.loop_a = st.loop_start
+            c.loop_b = st.loop_end
+        self.practice = c
+        c.retime(self)
+        # a song with a saved loop starts at its A
+        if c.loop_a is not None and c.loop_a < c.duration:
+            c.position.value = c.loop_a
+        try:
+            self.current = self.library.mark_played(self.current_id)
+        except Exception:  # noqa: BLE001 - not remembered
+            pass
+        return c
+
+    async def _ensure_loaded(self, for_id: str | None = None) -> None:
+        id_ = for_id if for_id is not None else self.current_id
+        audio = None if id_ is None else self.library.audio_file_path(id_)
+        if id_ is None or audio is None or self._loaded == id_:
+            return
+        # Wait for a concurrent load of the same song (e.g. Play pressed while melody backfill loads).
+        if self._loading_task is not None and self._loading_id == id_:
+            await self._loading_task
+            return
+        # A background melody job for a different song would occupy the engine's single job slot.
+        if self._melody_task is not None and self._melody_for != id_:
+            await self._stop_melody()
+        if self._loading_task is not None:
+            try:
+                await self._loading_task
+            except Exception:  # noqa: BLE001 - previous load failed; proceed to load this song
+                pass
+            if self._loaded == id_:
+                return
+        self._loading_id = id_
+
+        max_seconds = self._engine_seconds(self.library.get(id_))
+
+        async def load():
+            await self.engine.load_file(audio, dest_dir=self.library.entry_dir(id_), max_seconds=max_seconds)
+            self._loaded = id_
+            if self.muted_channels:
+                self._mix_synced = False
+        task = spawn(load())
+        self._loading_task = task
+        try:
+            await task
+        finally:
+            if self._loading_task is task:
+                self._loading_task = None
+                self._loading_id = None
+
+    def _save_practice_timing(self, speed=None, loop_a=None, loop_b=None, clear_loop=False) -> None:
+        self._save_practice(self.practice_state.copy_with(speed=speed, loop_start=loop_a, loop_end=loop_b,
+                                                          clear_loop=clear_loop))
+
+    # --- export -------------------------------------------------------------------------------------------
+    def export(self, pdf: bytes) -> str:
+        """`pdf` and the sheet as played (.cho) into the export folder; returns the PDF's path."""
+        folder = self.services.export_dir
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        name = self._safe_name(self.current.title if self.current else "song")
+        stem = os.path.join(folder, name)
+        n = 2
+        while os.path.lexists(stem + ".pdf") or os.path.lexists(stem + ".cho"):
+            stem = os.path.join(folder, f"{name} ({n})")
+            n += 1
+        core.write_new_private(stem + ".pdf", bytes(pdf))
+        s = self.sheet
+        if s is not None:
+            # the solos as tab blocks after the chords, played as the sheet is (the core's export)
+            melody = self.analysis.melody if self.analysis else None
+            cho = core.ChordPro.write(s.played, melody=melody,
+                                      melody_transpose=None if melody is None else self.options.transpose,
+                                      capo=s.capo, simplify_tempo_bpm=self._easy_tempo,
+                                      bar_starts=self.analysis.downbeats if self.analysis else [])
+            core.write_new_private(stem + ".cho", cho.encode("utf-8"))
+        return stem + ".pdf"
+
+    def export_notes(self, pdf: bytes, instrument_name: str) -> str:
+        """A Notes PDF (ui/notes_pdf) into the export folder: `<title> – <instrument>.pdf`, numbered
+        " (2)" … like export(), never over a file, no .cho."""
+        folder = self.services.export_dir
+        core.make_private_folder(folder)
+        title = self._safe_name(self.current.title if self.current else "song")
+        name = f"{title} – {self._safe_name(instrument_name or 'notes')}"
+        stem = os.path.join(folder, name)
+        n = 2
+        while True:
+            try:
+                core.write_new_private(stem + ".pdf", bytes(pdf))
+                return stem + ".pdf"
+            except FileExistsError:
+                if n > 999:
+                    raise
+                stem = os.path.join(folder, f"{name} ({n})")
+                n += 1
+
+    @staticmethod
+    def _safe_name(s: str) -> str:
+        """A file-name part: no slashes or control characters, at most 80 characters and
+        SAFE_NAME_BYTES bytes in UTF-8 (a title in CJK or emoji must still fit the 255-byte
+        name limit with the instrument and a " (999)" next to it)."""
+        t = re.sub(r"[/\\\x00-\x1f]", " ", s or "").strip()
+        if not t or t.startswith("."):
+            return "song"
+        t = t[:80]
+        while len(t.encode("utf-8")) > SAFE_NAME_BYTES:
+            t = t[:-1]
+        return t.rstrip() or "song"
+
+    def dispose(self) -> None:
+        self._disposed = True
+        if self.practice is not None:
+            self.practice.dispose()
+        if self._engine_events is not None:
+            self._engine_events()
+        if self._engine is not None:
+            dispose = getattr(self._engine, "dispose_sync", None)
+            if dispose is not None:
+                dispose()
+            else:
+                try:
+                    spawn(self._engine.dispose())
+                except Exception:  # noqa: BLE001
+                    pass
+        super().dispose()
+
+
+# --- the practice player -------------------------------------------------------------------------------
+
+class PracticeController(ChangeNotifier):
+    """The practice player: position, play/pause, speed, A–B loop, the chord timeline as played. With
+    audio the engine plays and reports the position; without, a clock runs at the tempo."""
+
+    # Beats per bar (4/4).
+    BEATS_PER_BAR = 4
+    beats_per_bar = BEATS_PER_BAR
+
+    def __init__(self, *, model: ChordsModel, speed: float, strum: str):
+        super().__init__()
+        self.model = model
+        self.position = ValueNotifier(0.0)
+        self.playing = False
+        self.speed = speed
+        self.loop_a: float | None = None
+        self.loop_b: float | None = None
+        self.strum = strum
+        self.loading = False
+        self.error: str | None = None
+        self.timeline: list = []
+        self.tab: list = []
+        self.in_talk: list[bool] = []
+        self.solos: list = []
+        self.talks: list = []
+        self.spans: list[TimelineSpan] = []
+        self.beats: list[float] = []
+        self.duration = 0.0
+        self.has_audio = False
+        self.sounding_key = None
+        self.is_band = False
+        self.bass_tab: list = []
+        self.drums: list = []
+        self.solo_instruments: list[str] = []
+        self.instrument_counts: dict = {}
+        self.tab_by_instrument: dict = {}
+        self.in_talk_by_instrument: dict = {}
+        self.melody_by_instrument: dict = {}
+        self.violin_notes: list = []
+        self.violin_in_talk: list[bool] = []
+        self._activity_spans_cache: dict = {}
+        self._clock = None
+        self._disposed = False
+        self._play_cancelled = False
+
+    def retime(self, m: ChordsModel) -> None:
+        """Timeline and beats from the sheet options (and the analysis when there is audio)."""
+        s = m.sheet
+        id_ = m.current_id
+        if s is None or id_ is None:
+            return
+        # the detection as shown (main chords only when chosen)
+        recorded = [] if m.analysis is None else list(m.base.timeline or [])
+        self.has_audio = m.library.audio_file_path(id_) is not None and bool(recorded)
+        self.strum = m.strum
+        self.sounding_key = s.sounding_key
+        if self.has_audio:
+            self.timeline = [core.TimedChord(start=t.start, end=t.end, chord=None if t.chord is None else s.map(t.chord))
+                             for t in recorded]
+            self.beats = m.beats
+            d = (m.current.duration_seconds if m.current is not None else None) or 0
+            self.duration = d if d > 0 else (self.timeline[-1].end if self.timeline else 0.0)
+        else:
+            # the clock plays at the tempo shown (half or double time included)
+            bpm = float(_clamp((m.base.tempo or 90) * m.tempo_factor, 20, 440))
+            beat = 60 / bpm
+            chords = list(s.played.all_chords)
+            self.timeline = [core.TimedChord(start=i * self.BEATS_PER_BAR * beat, end=(i + 1) * self.BEATS_PER_BAR * beat,
+                                             chord=c) for i, c in enumerate(chords)]
+            self.duration = self.timeline[-1].end if self.timeline else 0.0
+            self.beats = []
+            t = 0.0
+            while t < self.duration - 1e-6:
+                self.beats.append(t)
+                t += beat
+        # the recording's beats read at half or double time (the clock's are already)
+        if self.has_audio:
+            self.beats = scale_beats(self.beats, m.tempo_factor)
+        self._retime_solo(m, s)
+        if self.position.value > self.duration:
+            self.position.value = 0.0
+        # a loop saved for a longer version of the song is dropped
+        a, b = self.loop_a, self.loop_b
+        if a is not None and (a < 0 or a >= self.duration or (b is not None and (b <= a or b > self.duration + .01))):
+            self.loop_a = None
+            self.loop_b = None
+            m._save_practice_timing(clear_loop=True)
+        self.notify_listeners()
+
+    def _retime_solo(self, m: ChordsModel, s: SheetResult) -> None:
+        melody = m.analysis.melody if (self.has_audio and m.analysis is not None) else None
+        speech_kind = _enum("MelodySectionKind", "speech")
+        speech = [x for x in (melody.sections if melody is not None else []) if x.kind == speech_kind]
+        band = m.analysis.band if (self.has_audio and m.analysis is not None) else None
+        if band is None:
+            self.is_band = False
+            self.bass_tab = []
+            self.drums = []
+        else:
+            self.is_band = band.is_band
+            self.bass_tab = list(core.map_bass_tab(band.bass, transpose=_clamp(m.options.transpose, -24, 24)))
+            self.drums = list(band.drums)
+
+        counts: dict = {}
+        tabs_map: dict = {}
+        talks_map: dict = {}
+        mel_map: dict = {}
+        inst_order: list = []
+
+        def talking(t):
+            return any(x.contains_time(t) for x in speech)
+
+        if melody is None or not melody.notes:
+            self.tab = []
+            self.in_talk = []
+            self.solos = []
+            self.talks = speech
+            self.violin_notes = []
+            self.violin_in_talk = []
+        else:
+            notes = list(melody.notes)
+            easy = m._easy_tempo
+            if easy is not None and easy > 0:
+                notes = list(core.TabMapper.simplify(notes, tempo_bpm=easy))
+            capo = _clamp(s.capo, 0, 12)
+            tr_shift = _clamp(m.options.transpose, -24, 24)
+            self.tab = list(core.TabMapper.map(notes, capo=capo, transpose=tr_shift, drop_out_of_range=True))
+            # notes while someone talks stay, shown dimmed and never lit
+            self.in_talk = [talking(n.start) for n in self.tab]
+            self.solos = list(melody.solo_sections)
+            self.talks = speech
+
+            # Determine available solo instruments from melody metadata or note tags.
+            found: list = []
+            for inst in melody.instruments:
+                if inst not in found:
+                    found.append(inst)
+            for n in notes:
+                inst = getattr(n, "instrument", None)
+                if inst is not None and inst not in found:
+                    found.append(inst)
+            if not found and self.tab:
+                found.append("guitar")
+
+            for inst in found:
+                filtered = [n for n in notes if getattr(n, "instrument", None) == inst
+                            or (getattr(n, "instrument", None) is None and inst == "guitar")]
+                if not filtered:
+                    continue
+                mel_map[inst] = [n.transpose(tr_shift) for n in filtered if 0 <= n.midi + tr_shift <= 127]
+                counts[inst] = len(filtered)
+                inst_order.append(inst)
+                if inst == "violin":
+                    self.violin_notes = list(core.map_violin_notes(filtered, transpose=tr_shift))
+                    self.violin_in_talk = [talking(n.start) for n in self.violin_notes]
+                elif is_guitar_instrument(inst):
+                    t_inst = list(core.TabMapper.map(filtered, capo=capo, transpose=tr_shift, drop_out_of_range=True))
+                    tabs_map[inst] = t_inst
+                    talks_map[inst] = [talking(n.start) for n in t_inst]
+            if "violin" not in found:
+                self.violin_notes = []
+                self.violin_in_talk = []
+        if self.bass_tab:
+            counts["bass"] = len(self.bass_tab)
+            if "bass" not in inst_order:
+                inst_order.append("bass")
+        if self.drums:
+            counts["drums"] = len(self.drums)
+
+        self.solo_instruments = inst_order
+        self.instrument_counts = counts
+        self.tab_by_instrument = tabs_map
+        self.in_talk_by_instrument = talks_map
+        self.melody_by_instrument = mel_map
+        self._activity_spans_cache.clear()
+
+        # Reset filter if the previously selected instrument is no longer available.
+        valid = set(self.audio_channels)
+        if m.selected_instruments:
+            m.selected_instruments = {i for i in m.selected_instruments if i in valid}
+            m.solo_instrument = next(iter(m.selected_instruments)) if len(m.selected_instruments) == 1 else "all"
+        elif m.solo_instrument != "all" and m.solo_instrument not in valid:
+            m.solo_instrument = "all"
+        if m.notation_instrument is not None and m.notation_instrument != "all" \
+                and m.notation_instrument not in self.solo_instruments:
+            m.notation_instrument = None
+
+        if self.has_audio:
+            multi_solo = len({x.instrument for x in self.solos if getattr(x, "instrument", None) is not None}) > 1
+            self.spans = [TimelineSpan(x.start, x.end, "", solo=True, number=i + 1, solos=len(self.solos),
+                                       instrument=x.instrument if multi_solo else None)
+                          for i, x in enumerate(self.solos)]
+        else:
+            # the clock plays the sheet's chords one bar each: a section spans its chords
+            bar = self.timeline[0].duration if self.timeline else 0.0
+            out = []
+            at = 0
+            solo_kind = _enum("SectionKind", "solo")
+            for x in s.played.sections:
+                n = sum(len(l.chords) for l in x.lines)
+                if n > 0 and x.name.strip():
+                    out.append(TimelineSpan(at * bar, (at + n) * bar, x.name.strip(), solo=x.kind == solo_kind))
+                at += n
+            self.spans = out
+
+    @property
+    def audio_channels(self) -> list[str]:
+        """All detected audio channels for this song (solo instruments + Bass + Drums) that can be muted."""
+        out = list(self.solo_instruments)
+        if self.drums and "drums" not in out:
+            out.append("drums")
+        return out
+
+    def tab_for(self, instrument: str) -> list:
+        return self.tab if instrument == "all" else self.tab_by_instrument.get(instrument, [])
+
+    def in_talk_for(self, instrument: str) -> list[bool]:
+        return self.in_talk if instrument == "all" else self.in_talk_by_instrument.get(instrument, [])
+
+    def melody_for(self, instrument: str) -> list:
+        return self.melody_by_instrument.get(instrument, [])
+
+    def activity_spans_for(self, instrument: str) -> list[tuple[float, float]]:
+        """Merged contiguous active time spans `(start, end)` where `instrument` plays (gap <= 2.2 s)."""
+        cached = self._activity_spans_cache.get(instrument)
+        if cached is not None:
+            return cached
+        if instrument == "all":
+            raw = [(n.start, n.end) for n in self.tab]
+        elif instrument == "violin":
+            raw = [(n.start, n.end) for n in self.violin_notes]
+        elif instrument == "bass":
+            raw = [(n.start, n.end) for n in self.bass_tab]
+        elif instrument == "drums":
+            raw = [(h.time, h.time + 0.2) for h in self.drums]
+        elif is_guitar_instrument(instrument):
+            raw = [(n.start, n.end) for n in self.tab_for(instrument)]
+        else:
+            raw = [(n.start, n.end) for n in self.melody_for(instrument)]
+        if not raw:
+            self._activity_spans_cache[instrument] = []
+            return []
+        raw.sort(key=lambda x: x[0])
+        out = [raw[0]]
+        for s, e in raw[1:]:
+            ls, le = out[-1]
+            if s <= le + 2.2:
+                out[-1] = (ls, e if e > le else le)
+            else:
+                out.append((s, e))
+        self._activity_spans_cache[instrument] = out
+        return out
+
+    def has_notes_in_window(self, instrument: str, frm: float, to: float) -> bool:
+        for s, e in self.activity_spans_for(instrument):
+            if s > to:
+                break
+            if e >= frm:
+                return True
+        return False
+
+    def adjacent_spans(self, instrument: str, t: float) -> tuple[float | None, float | None]:
+        """`(prev_start, next_start)` of active spans for `instrument` around playhead `t`."""
+        prev = nxt = None
+        for s, _e in self.activity_spans_for(instrument):
+            if s < t - 1.2:
+                prev = s
+            elif s > t + 0.6:
+                nxt = s
+                break
+        return prev, nxt
+
+    @staticmethod
+    def _last_start(items, t: float, start=lambda x: x.start) -> int:
+        lo, hi, found = 0, len(items) - 1, -1
+        while lo <= hi:
+            mid = (lo + hi) >> 1
+            if start(items[mid]) <= t + 1e-6:
+                found = mid
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return found
+
+    def tab_note_at(self, lst: list, talking_flags: list[bool], t: float) -> int:
+        """Active note index in `lst` at time `t` (ignoring talking notes)."""
+        found = self._last_start(lst, t)
+        i = found
+        while i >= 0 and i > found - 4:
+            if t < lst[i].end and not (i < len(talking_flags) and talking_flags[i]):
+                return i
+            i -= 1
+        return -1
+
+    def violin_note_at(self, t: float) -> int:
+        return self.tab_note_at(self.violin_notes, self.violin_in_talk, t)
+
+    def melody_note_at(self, lst: list, t: float) -> int:
+        return self.tab_note_at(lst, [], t)
+
+    def note_at(self, t: float) -> int:
+        """The tab note sounding at `t` (index into `tab`), -1 when none; notes while someone talks
+        are never the one."""
+        return self.tab_note_at(self.tab, self.in_talk, t)
+
+    def bass_note_at(self, t: float) -> int:
+        found = self._last_start(self.bass_tab, t)
+        return found if found >= 0 and t < self.bass_tab[found].end else -1
+
+    def drum_hit_at(self, t: float, window: float = 0.085) -> int:
+        """Nearest drum hit within `window` seconds of `t` (index into `drums`), -1 when none."""
+        if not self.drums:
+            return -1
+        lo, hi = 0, len(self.drums)
+        while lo < hi:
+            mid = (lo + hi) >> 1
+            if self.drums[mid].time < t:
+                lo = mid + 1
+            else:
+                hi = mid
+        best, best_dist = -1, window + 1e-6
+        for idx in (lo - 1, lo):
+            if 0 <= idx < len(self.drums):
+                d = abs(self.drums[idx].time - t)
+                if d < best_dist:
+                    best_dist, best = d, idx
+        return best
+
+    def index_at(self, t: float) -> int:
+        """The chord at `t` (index into the timeline), -1 before the first. A binary search (the lanes
+        ask several times per frame): the first chord ending after `t`, or the one before it in a gap."""
+        tl = self.timeline
+        lo, hi = 0, len(tl)
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if tl[mid].end <= t:
+                lo = mid + 1
+            else:
+                hi = mid
+        if lo >= len(tl):
+            return len(tl) - 1
+        return lo if t >= tl[lo].start else lo - 1
+
+    def beat_at(self, t: float) -> int:
+        """The beat at `t` (index into beats), -1 before the first."""
+        return self._last_start(self.beats, t, start=lambda b: b)
+
+    @property
+    def beat_length(self) -> float:
+        b = self.beats
+        return (b[-1] - b[0]) / (len(b) - 1) if len(b) >= 2 else .5
+
+    def engine_position(self, t: float, on: bool) -> None:
+        if not self.has_audio or self._disposed:
+            return
+        self.position.value = t
+        if on != self.playing:
+            self.playing = on
+            self.notify_listeners()
+
+    async def _guard(self, f) -> None:
+        try:
+            self.error = None
+            await f()
+        except Exception as e:  # noqa: BLE001
+            self.error = error_text(e)
+            self.playing = False
+            self.model.notice(self.error)
+        if not self._disposed:
+            self.notify_listeners()
+
+    @property
+    def _engine_holds(self) -> bool:
+        return self.model._loaded == self.model.current_id
+
+    @fire
+    async def play(self):
+        # a player of a song no longer open does nothing
+        if self._disposed or self.playing or self.loading or self.duration <= 0:
+            return
+        if self.position.value >= self.duration - .05:
+            self.position.value = self.loop_a if self.loop_a is not None else 0.0
+        if not self.has_audio:
+            self.playing = True
+            self._start_clock()
+            self.notify_listeners()
+            return
+        self.loading = True
+        self._play_cancelled = False
+        self.notify_listeners()
+        m = self.model
+
+        def stop():
+            return self._disposed or self._play_cancelled
+
+        async def run():
+            await m._ensure_loaded()
+            if stop():
+                return
+            if m.muted_channels and not m._mix_synced:
+                try:
+                    await m.engine.set_mix(sorted(m.muted_channels))
+                    m._mix_synced = True
+                except Exception:  # noqa: BLE001 - ignore on older engines
+                    pass
+                if stop():
+                    return
+            await m.engine.set_speed(self.speed)
+            await m.engine.set_loop(self.loop_a if self.loop_b is not None else None, self.loop_b)
+            await m.engine.seek(self.position.value)
+            if stop():
+                return
+            await m.engine.play()
+            if stop():
+                # too late to keep it from starting: stop it again
+                self.playing = False
+                await m.engine.pause()
+                # a "playing" report that was on its way meanwhile doesn't count
+                self.playing = False
+                return
+            self.playing = True
+        await self._guard(run)
+        self.loading = False
+        if not self._disposed:
+            self.notify_listeners()
+
+    @fire
+    async def pause(self):
+        if self._disposed:
+            return
+        if self.loading:
+            self._play_cancelled = True
+            return
+        if not self.playing:
+            return
+        self.playing = False
+        if not self.has_audio:
+            self._stop_clock()
+            self.notify_listeners()
+            return
+        await self._guard(lambda: self.model.engine.pause())
+
+    def toggle(self):
+        return self.pause() if (self.playing or self.loading) else self.play()
+
+    @fire
+    async def seek(self, t: float):
+        if self._disposed:
+            return
+        to = float(_clamp(t, 0, self.duration))
+        self.position.value = to
+        if not self.has_audio:
+            if self.playing:
+                self._start_clock()
+            return
+        if self._engine_holds:
+            await self._guard(lambda: self.model.engine.seek(to))
+
+    @fire
+    async def step(self, by: int):
+        """← / →: one chord back or on (to its start)."""
+        if self._disposed or not self.timeline:
+            return
+        i = self.index_at(self.position.value)
+        target = _clamp(i + by, 0, len(self.timeline) - 1)
+        # ← inside a chord goes to its start first
+        if by < 0 and i >= 0 and self.position.value - self.timeline[i].start > .6:
+            target = i
+        await self.seek(self.timeline[target].start)
+
+    def restart(self):
+        return self.seek(self.loop_a if self.loop_a is not None else 0.0)
+
+    @fire
+    async def set_speed(self, f: float):
+        if self._disposed:
+            return
+        self.speed = f
+        self.model._save_practice_timing(speed=f)
+        if not self.has_audio:
+            if self.playing:
+                self._start_clock()
+        elif self._engine_holds:
+            await self._guard(lambda: self.model.engine.set_speed(f))
+        if not self._disposed:
+            self.notify_listeners()
+
+    @fire
+    async def mark_loop(self):
+        """A at the current chord's start, then B at the end of the chord being played; again: a new A."""
+        if self._disposed or not self.timeline:
+            return
+        i = _clamp(self.index_at(self.position.value), 0, len(self.timeline) - 1)
+        if self.loop_a is None or self.loop_b is not None:
+            self.loop_a = self.timeline[i].start
+            self.loop_b = None
+        else:
+            end = self.timeline[i].end
+            if end <= self.loop_a + .1:
+                return
+            self.loop_b = end
+        await self._save_loop()
+
+    @fire
+    async def clear_loop(self):
+        if self._disposed:
+            return
+        self.loop_a = None
+        self.loop_b = None
+        await self._save_loop()
+
+    async def _save_loop(self) -> None:
+        if self.loop_a is not None and self.loop_b is not None:
+            self.model._save_practice_timing(loop_a=self.loop_a, loop_b=self.loop_b)
+        else:
+            self.model._save_practice_timing(clear_loop=True)
+        if self.has_audio and self._engine_holds:
+            await self._guard(lambda: self.model.engine.set_loop(self.loop_a if self.loop_b is not None else None,
+                                                                 self.loop_b))
+        if not self._disposed:
+            self.notify_listeners()
+
+    def _start_clock(self) -> None:
+        self._stop_clock()
+        loop = _loop()
+
+        def tick():
+            if self._clock is None:
+                return
+            self._tick_clock(0.03)
+            if self._clock is not None:
+                self._clock = loop.call_later(0.03, tick)
+        self._clock = loop.call_later(0.03, tick)
+
+    def _tick_clock(self, d: float) -> None:
+        t = self.position.value + d * self.speed
+        if self.loop_a is not None and self.loop_b is not None and t >= self.loop_b:
+            t = self.loop_a
+        if t >= self.duration:
+            t = self.duration
+            self.playing = False
+            self._stop_clock()
+            self.notify_listeners()
+        self.position.value = t
+
+    def _stop_clock(self) -> None:
+        if self._clock is not None:
+            self._clock.cancel()
+        self._clock = None
+
+    def hold(self):
+        """The window hides: playing stops."""
+        return self.pause()
+
+    def dispose(self) -> None:
+        self._disposed = True
+        self._play_cancelled = True
+        self._stop_clock()
+        if self.playing and self.has_audio:
+            async def quiet():
+                try:
+                    await self.model.engine.pause()
+                except Exception:  # noqa: BLE001
+                    pass
+            try:
+                spawn(quiet())
+            except RuntimeError:
+                pass
+        self.position.dispose()
+        super().dispose()
