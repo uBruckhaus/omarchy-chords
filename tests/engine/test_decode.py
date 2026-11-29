@@ -101,6 +101,22 @@ class DecodeTest(unittest.TestCase):
         self.assertEqual(decode.clean_tag("Singer / Songwriter", 6), "Singer")
         self.assertIsNone(decode.clean_tag(None, 80))
 
+    def test_clean_tag_is_bounded(self):
+        # same result as "remove controls, strip, cut, rstrip" for ordinary values
+        for raw, limit in (("  \x00Pop\x7f Rock  ", 80), ("  Folk  ", 80), ("ab  cd", 3), ("a\x85b", 80),
+                           ("x" * 200, 80), ("", 80)):
+            ref = "".join(c for c in raw if not (ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f)).strip()
+            ref = ref[:limit].rstrip() or None
+            self.assertEqual(decode.clean_tag(raw, limit), ref, repr(raw))
+        # a multi-megabyte tag: only the first MAX_TAG_SCAN_CHARS are read, the scan stops at the limit
+        huge = "Rock " * 2_000_000
+        t = time.perf_counter()
+        self.assertEqual(decode.clean_tag(huge, decode.MAX_GENRE_CHARS), ("Rock " * 16).rstrip())
+        self.assertLess(time.perf_counter() - t, 0.05)
+        junk = "\x01" * decode.MAX_TAG_SCAN_CHARS + "Rock"
+        self.assertIsNone(decode.clean_tag(junk, 80))      # nothing readable in the part looked at
+        self.assertIsNone(decode.clean_tag("Rock", 0))
+
     def test_non_finite_float_samples_are_sanitized(self):
         v = array("f", (math.sin(i * 0.05) * 0.5 for i in range(44100)))
         v[100] = float("nan")

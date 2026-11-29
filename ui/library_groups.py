@@ -207,6 +207,9 @@ class GroupCard:
         self.scroll: Gtk.ScrolledWindow | None = None
         self.rows: Gtk.Box | None = None
         self.rows_built = 0
+        self._more_source = 0                 # the idle source building the next rows (0: none)
+        self._more_pending = False
+        self.disposed = False
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         card.add_css_class("chords-group-card")
         card.set_overflow(Gtk.Overflow.HIDDEN)
@@ -244,9 +247,25 @@ class GroupCard:
         self.set_collapsed(not self.collapsed)
         self.page.model.set_group_collapsed(self.group, self.collapsed)
 
+    def cancel_more(self) -> None:
+        """Drops a queued "next rows" build (folded, rebuilt or closed before it ran)."""
+        if self._more_source:
+            GLib.source_remove(self._more_source)
+        self._more_source = 0
+        self._more_pending = False
+
+    def dispose(self) -> None:
+        """The card leaves the page (list rebuilt, page closed): nothing more is built for it."""
+        self.cancel_more()
+        self.disposed = True
+        self.scroll = self.rows = None
+
     def set_collapsed(self, collapsed: bool) -> None:
+        if self.disposed:
+            return
         self.collapsed = collapsed
         if collapsed:
+            self.cancel_more()
             clear(self.body)
             self.built = False
             self.scroll = self.rows = None
@@ -257,7 +276,7 @@ class GroupCard:
 
     def build_body(self) -> int:
         """Builds the rows of an open card once; returns about how many rows it built."""
-        if self.built or self.collapsed:
+        if self.built or self.collapsed or self.disposed:
             return 0
         self.built = True
         entries = self.group.entries
@@ -296,18 +315,26 @@ class GroupCard:
         if self.scroll is None or self.rows_built >= len(self.group.entries):
             return
         adj = self.scroll.get_vadjustment()
-        if adj.get_page_size() <= 0 or adj.get_upper() <= 0 or getattr(self, "_more_pending", False):
-            return                                        # not laid out yet
+        if adj.get_page_size() <= 0 or adj.get_upper() <= 0 or self._more_pending:
+            return                                        # not laid out yet, or already queued
         if adj.get_value() + adj.get_page_size() >= adj.get_upper() - 2 * ROW_EXTENT:
-            self._more_pending = True
+            self._queue_more()
 
-            def more():
-                self._more_pending = False
-                if self.scroll is not None:
-                    self._more(AHEAD_ROWS * 2)
-                return GLib.SOURCE_REMOVE
-            GLib.idle_add(more)
+    def _queue_more(self) -> None:
+        """The next rows on the next idle turn (tracked: folding, a rebuilt list or a closed page
+        cancels it)."""
+        if self._more_pending or self.disposed or self.scroll is None:
             return
+        self._more_pending = True
+        self._more_source = GLib.idle_add(self._more_idle)
+
+    def _more_idle(self):
+        self._more_source = 0
+        self._more_pending = False
+        if (not self.disposed and not self.collapsed and self.scroll is not None
+                and self.widget.get_root() is not None):
+            self._more(AHEAD_ROWS * 2)
+        return GLib.SOURCE_REMOVE
 
 
 # --- dialogs ----------------------------------------------------------------------------------------
@@ -514,7 +541,7 @@ def manage_categories_dialog(home, model):
                  on_done=lambda t: model.rename_category(c.id, t) if t.strip() and t.strip() != c.name else None)
 
     def delete(c):
-        delete_category_dialog(home, c, model.category_song_count(c.id), lambda: model.delete_category(c.id))
+        delete_category_dialog(home, c, model.category_song_counts().get(c.id, 0), lambda: model.delete_category(c.id))
 
     def color_menu(c):
         mb = Gtk.MenuButton()
@@ -523,30 +550,43 @@ def manage_categories_dialog(home, model):
         mb.set_tooltip_text(tr("Colour"))
         pop = Gtk.Popover()
         pop.set_has_arrow(False)
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=4, margin_bottom=4, margin_start=4,
-                      margin_end=4)
-        for hex_, text in category_color_choices():
-            b = Gtk.Button()
-            b.add_css_class("chords-menu-item")
-            line = Gtk.Box(spacing=AppSpace.sm)
-            mark = icon("object-select-symbolic", 16)
-            mark.set_opacity(1.0 if c.color == hex_ else 0.0)
-            line.append(mark)
-            line.append(CategoryDot(hex_, 14))
-            line.append(label(text))
-            b.set_child(line)
 
-            def chosen(_w, h=hex_):
-                pop.popdown()
-                GLib.idle_add(lambda: (model.set_category_color(c.id, h), GLib.SOURCE_REMOVE)[1])
-            b.connect("clicked", chosen)
-            box.append(b)
-        pop.set_child(box)
+        def build():
+            # the colour list is built when it opens: a dialog with 200 categories builds 200 buttons, not 2 200
+            if pop.get_child() is not None:
+                return
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=4, margin_bottom=4,
+                          margin_start=4, margin_end=4)
+            for hex_, text in category_color_choices():
+                b = Gtk.Button()
+                b.add_css_class("chords-menu-item")
+                line = Gtk.Box(spacing=AppSpace.sm)
+                mark = icon("object-select-symbolic", 16)
+                mark.set_opacity(1.0 if c.color == hex_ else 0.0)
+                line.append(mark)
+                line.append(CategoryDot(hex_, 14))
+                line.append(label(text))
+                b.set_child(line)
+
+                def chosen(_w, h=hex_):
+                    pop.popdown()
+                    GLib.idle_add(lambda: (model.set_category_color(c.id, h), GLib.SOURCE_REMOVE)[1])
+                b.connect("clicked", chosen)
+                box.append(b)
+            pop.set_child(box)
+        pop.connect("show", lambda *_a: build())
         mb.set_popover(pop)
+        mb.build_colors = build
         return mb
 
-    def fill():
+    def signature():
+        counts = model.category_song_counts()           # one map from the last scan, not a count per category
+        return counts, tuple((c.id, c.name, c.color, counts.get(c.id, 0)) for c in model.categories)
+
+    def fill(counts=None):
         clear(holder)
+        if counts is None:
+            counts = model.category_song_counts()
         cats = list(model.categories)
         name.set_sensitive(len(cats) < core.MAX_CATEGORIES)
         add.set_sensitive(len(cats) < core.MAX_CATEGORIES)
@@ -559,7 +599,7 @@ def manage_categories_dialog(home, model):
             line.append(color_menu(c))
             words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, valign=Gtk.Align.CENTER)
             words.append(label(c.name, "chords-strong", ellipsize=True))
-            words.append(label(song_count_label(model.category_song_count(c.id)), "chords-dim chords-small"))
+            words.append(label(song_count_label(counts.get(c.id, 0)), "chords-dim chords-small"))
             line.append(words)
             line.append(button(None, "go-up-symbolic", kind="icon", tooltip=tr("Move up"), sensitive=i > 0,
                                on_click=lambda c=c: model.move_category(c.id, -1)))
@@ -584,14 +624,14 @@ def manage_categories_dialog(home, model):
         if dialog is None or dialog.widget.get_parent() is None:
             model.remove_listener(changed)
             return
-        sig = tuple((c.id, c.name, c.color, model.category_song_count(c.id)) for c in model.categories)
+        counts, sig = signature()
         if sig != getattr(dialog, "_sig", None):
             dialog._sig = sig
-            fill()
+            fill(counts)
     dialog = Dialog(home, tr("Categories"), body, [button(tr("Done"), kind="filled", on_click=lambda: dialog.close())],
                     width=540, focus=name)
-    dialog._sig = tuple((c.id, c.name, c.color, model.category_song_count(c.id)) for c in model.categories)
-    fill()
+    counts, dialog._sig = signature()
+    fill(counts)
     model.add_listener(changed)
     dialog._changed = changed
     dialog.holder = holder

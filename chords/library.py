@@ -1259,6 +1259,15 @@ class SongLibrary:
         """How many songs are in the category ``cid``."""
         return sum(1 for e in self._all_entries(self.root_dir) if cid in e.categories)
 
+    def category_song_counts(self) -> dict[str, int]:
+        """Songs per category id, in one scan of the library (``category list`` with hundreds of
+        categories must not read every ``entry.json`` once per category)."""
+        counts: dict[str, int] = {}
+        for e in self._all_entries(self.root_dir):
+            for cid in set(e.categories):
+                counts[cid] = counts.get(cid, 0) + 1
+        return counts
+
     @_locked
     def delete_category(self, id_or_name: str) -> int:
         """Deletes a category and takes its id off every song, in one locked pass. Returns how many
@@ -1450,7 +1459,7 @@ class SongLibrary:
                 if analysis is not None:
                     atomic_private_write(os.path.join(folder, "analysis.json"), _pretty(analysis.to_json()),
                                          private_folder=True)
-                self._write_entry(entry)  # last: the folder becomes an entry only when complete
+                entry = self._write_entry(entry)  # last: the folder becomes an entry only when complete
         except BaseException:
             _remove_tree(folder)
             raise
@@ -1472,8 +1481,7 @@ class SongLibrary:
         chmod_path(full, 0o600)
         updated = entry.copy_with(audio_file=file_name,
                                   duration_seconds=duration_seconds if duration_seconds is not None else entry.duration_seconds)
-        self._write_entry(updated)
-        return updated
+        return self._write_entry(updated)
 
     @_locked
     def rename(self, eid: str, title: str | None = None, artist: str | None = None) -> LibraryEntry:
@@ -1482,20 +1490,15 @@ class SongLibrary:
         if not next_title:
             raise LibraryError("invalid_title", "Title cannot be empty")
         updated = entry.copy_with(title=next_title, artist=entry.artist if artist is None else artist.strip())
-        self._write_entry(updated)
-        return updated
+        return self._write_entry(updated)
 
     @_locked
     def set_notes(self, eid: str, notes: str) -> LibraryEntry:
-        updated = self._require(eid).copy_with(notes=notes)
-        self._write_entry(updated)
-        return updated
+        return self._write_entry(self._require(eid).copy_with(notes=notes))
 
     @_locked
     def set_tags(self, eid: str, tags) -> LibraryEntry:
-        updated = self._require(eid).copy_with(tags=tuple(_normalize_tags(tags)))
-        self._write_entry(updated)
-        return updated
+        return self._write_entry(self._require(eid).copy_with(tags=tuple(_normalize_tags(tags))))
 
     @_locked
     def add_tag(self, eid: str, tag: str) -> LibraryEntry:
@@ -1510,9 +1513,7 @@ class SongLibrary:
 
     @_locked
     def set_favourite(self, eid: str, favourite: bool) -> LibraryEntry:
-        updated = self._require(eid).copy_with(favourite=favourite)
-        self._write_entry(updated)
-        return updated
+        return self._write_entry(self._require(eid).copy_with(favourite=favourite))
 
     @_locked
     def toggle_favourite(self, eid: str) -> LibraryEntry:
@@ -1520,9 +1521,7 @@ class SongLibrary:
 
     @_locked
     def mark_played(self, eid: str) -> LibraryEntry:
-        updated = self._require(eid).copy_with(last_played_at=self._now())
-        self._write_entry(updated)
-        return updated
+        return self._write_entry(self._require(eid).copy_with(last_played_at=self._now()))
 
     # -- song.cho, analysis.json, practice.json
 
@@ -1606,9 +1605,7 @@ class SongLibrary:
                 os.unlink(path)
             except OSError:
                 pass
-        updated = entry.copy_with(clear_audio_file=True)
-        self._write_entry(updated)
-        return updated
+        return self._write_entry(entry.copy_with(clear_audio_file=True))
 
     def reanalyse(self, eid: str, engine, update_sheet: bool = True, beats_per_bar: int = 4,
                   max_seconds: int | None = None, capture: str | None = None) -> LibraryEntry:
@@ -1643,7 +1640,7 @@ class SongLibrary:
                         and valid_audio_file_name(name) and file_type(canonical_audio) == "file"):
                     chmod_path(canonical_audio, 0o600)
                     updated = updated.copy_with(audio_file=name)
-            self._write_entry(updated)
+            updated = self._write_entry(updated)
 
         if update_sheet:
             generated = Simplifier.from_timeline(
@@ -1696,8 +1693,7 @@ class SongLibrary:
             raise LibraryError("duplicate_youtube", f'An active library entry for YouTube video "{vid}" already exists')
         os.rename(src, dst)
         try:
-            restored = self._require(eid)
-            self._write_entry(restored)
+            restored = self._write_entry(self._require(eid))
         except BaseException:
             # Not restored after all (entry.json not writable …): back into the trash, so the
             # library never shows a half-restored entry and a later undo can try again.

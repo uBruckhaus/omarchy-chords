@@ -94,15 +94,27 @@ class Decoded:
 MAX_GENRE_CHARS = 80
 
 
+#: How much of a tag value ``clean_tag`` looks at (a crafted file may carry megabytes in one tag).
+MAX_TAG_SCAN_CHARS = 4096
+
+
 def clean_tag(raw, limit: int) -> str | None:
     """A tag value fit for a reply: control characters removed, whitespace trimmed, at most
-    ``limit`` characters; None when nothing is left."""
-    if not isinstance(raw, str):
+    ``limit`` characters; None when nothing is left. Only the first ``MAX_TAG_SCAN_CHARS`` of
+    ``raw`` are read, and the scan stops once ``limit`` characters are kept."""
+    if not isinstance(raw, str) or limit <= 0:
         return None
-    cleaned = "".join(c for c in raw if not (ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f)).strip()
-    if not cleaned:
-        return None
-    return cleaned[:limit].rstrip() or None
+    kept: list[str] = []
+    for c in raw[:MAX_TAG_SCAN_CHARS]:
+        o = ord(c)
+        if o < 0x20 or 0x7f <= o <= 0x9f:
+            continue
+        if not kept and c.isspace():                     # leading whitespace
+            continue
+        kept.append(c)
+        if len(kept) >= limit:
+            break
+    return "".join(kept).rstrip() or None
 
 
 def check_rate(rate: int) -> None:

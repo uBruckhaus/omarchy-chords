@@ -424,7 +424,8 @@ def _category_command(args: CliArgs, library: SongLibrary) -> dict:
 
     if sub == "list":
         categories, ok = library.read_categories()
-        out = {"categories": [{**c.to_json(), "songs": library.category_song_count(c.id)} for c in categories]}
+        counts = library.category_song_counts()
+        out = {"categories": [{**c.to_json(), "songs": counts.get(c.id, 0)} for c in categories]}
         if not ok:
             out["broken"] = True
         return out

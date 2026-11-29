@@ -34,6 +34,12 @@ MAX_SETTINGS_BYTES = 256 * 1024
 MAX_COLLAPSED_GROUPS = 500
 _MAX_FILTER_CHARS = 200
 _MAX_COLLAPSED_KEY_CHARS = 300
+
+
+def valid_collapsed_group_key(key) -> bool:
+    """One entry of ``library_collapsed_groups`` as the setting keeps it: printable, 1–300 characters
+    (an artist with a tab or a very long name stays folded for the session only)."""
+    return isinstance(key, str) and 0 < len(key) <= _MAX_COLLAPSED_KEY_CHARS and key.isprintable()
 _LIBRARY_FILTERS = ("library_filter_artist", "library_filter_style", "library_filter_category")
 
 SETTING_DEFAULTS: dict = {
@@ -231,7 +237,7 @@ class SettingsStore:
             return isinstance(v, str) and len(v) <= _MAX_FILTER_CHARS and v.isprintable()
         if key == "library_collapsed_groups":
             return isinstance(v, list) and len(v) <= MAX_COLLAPSED_GROUPS and all(
-                isinstance(x, str) and 0 < len(x) <= _MAX_COLLAPSED_KEY_CHARS and x.isprintable() for x in v)
+                valid_collapsed_group_key(x) for x in v)
         if key == "ai_helper":
             return isinstance(v, str) and len(v) <= 128 and all(c.isprintable() for c in v)
         if key == "window_size":

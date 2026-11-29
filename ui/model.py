@@ -21,7 +21,8 @@ from datetime import datetime
 from ui import core_bridge as core
 from ui.core_bridge import (EngineError, EventStream, call_maybe_async, naming_of, song_has_lyrics,
                             tr, trf)
-from chords.settings import MAX_COLLAPSED_GROUPS, ai_effective, clamp_practice_speed, practice_speed_limits
+from chords.settings import (MAX_COLLAPSED_GROUPS, ai_effective, clamp_practice_speed, practice_speed_limits,
+                             valid_collapsed_group_key)
 from ui.labels import error_text, style_label
 
 # --- async plumbing ------------------------------------------------------------------------------
@@ -492,6 +493,10 @@ class ChordsModel(ChangeNotifier):
         self.group_by = core.LibraryGroupBy.parse(s.get("library_group"))
         self.collapsed_groups: list = list(s.get("library_collapsed_groups") or [])
         self.categories: list = []
+        self._categories_by_id: dict = {}
+        self._categories_index_of = None
+        self._category_deletes: set = set()
+        self._category_delete_lock: asyncio.Lock | None = None
         self.categories_ok = True
         self.facets: dict = {"artists": [], "styles": [], "categories": []}
         #: the shown songs in their group cards (one group with every song when not grouping)
@@ -857,12 +862,22 @@ class ChordsModel(ChangeNotifier):
         keys = keys[-MAX_COLLAPSED_GROUPS:]
         if keys != self.collapsed_groups:
             self.collapsed_groups = keys
-            # a very long artist or style is folded for this session only (the setting keeps 300 characters)
-            self._save_setting("library_collapsed_groups", [k for k in keys if len(k) <= 300])
+            # a very long or unprintable artist or style is folded for this session only: the saved list
+            # passes the setting's own check, so one such key never stops the others from being saved
+            self._save_setting("library_collapsed_groups", [k for k in keys if valid_collapsed_group_key(k)])
         self.notify_listeners()
 
     def category_by_id(self, cid: str):
-        return next((c for c in self.categories if c.id == cid), None)
+        """A category by id, from a dict built once per category list (every song row asks)."""
+        cats = self.categories
+        if self._categories_index_of is not cats:
+            self._categories_by_id = {c.id: c for c in cats}
+            self._categories_index_of = cats
+        return self._categories_by_id.get(cid)
+
+    def category_song_counts(self) -> dict:
+        """Songs per category id, from the facets counted at the last scan (one map for a whole list)."""
+        return {f.key: f.count for f in (self.facets or {}).get("categories", ())}
 
     def set_style(self, id: str, style: str | None) -> None:  # noqa: A002
         """Style… of a song: a built-in key, an own text, or None."""
@@ -922,13 +937,34 @@ class ChordsModel(ChangeNotifier):
         """Songs in a category (from the list read at the last scan)."""
         return sum(1 for e in self.all_entries if cid in e.categories)
 
-    def delete_category(self, cid: str) -> int:
-        """Deletes a category and takes it off every song; returns how many songs lost it."""
+    @property
+    def deleting_categories(self) -> bool:
+        return bool(self._category_deletes)
+
+    @fire
+    async def delete_category(self, cid: str) -> int:
+        """Deletes a category and takes it off every song; returns how many songs lost it. One
+        ``entry.json`` write (with fsync) per song: on a worker thread, so the window never stops.
+        The same category asked twice runs once; deletes of different categories run one after
+        the other. Nothing touches the window after it was closed."""
+        if cid in self._category_deletes:
+            return 0
+        self._category_deletes.add(cid)
         try:
-            n = self.library.delete_category(cid)
-        except Exception as e:  # noqa: BLE001
-            self.notice(error_text(e))
-            n = 0
+            if self._category_delete_lock is None:
+                self._category_delete_lock = asyncio.Lock()
+            async with self._category_delete_lock:
+                if self._disposed:
+                    return 0
+                try:
+                    n = await asyncio.to_thread(self.library.delete_category, cid)
+                except Exception as e:  # noqa: BLE001
+                    self.notice(error_text(e))
+                    n = 0
+        finally:
+            self._category_deletes.discard(cid)
+        if self._disposed:
+            return n
         self.set_group_collapsed(f"category:{cid}", False)
         if self.current_id is not None:
             self._reload_current()

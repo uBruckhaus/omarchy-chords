@@ -123,7 +123,7 @@ class ModelGroupsTest(unittest.TestCase):
         self.assertTrue(m2.is_group_collapsed(m2.groups[0]))
         # a remembered value no song has any more is cleared (and saved cleared)
         m2.set_library_filter(category=camp.id)
-        m2.delete_category(camp.id)
+        run(m2.delete_category.coroutine(m2, camp.id))
         self.assertEqual(m2.filter_category, "")
         self.assertEqual(m2.services.settings.read()["library_filter_category"], "")
         self.assertEqual(len(m2.entries), 6)
@@ -152,7 +152,7 @@ class ModelGroupsTest(unittest.TestCase):
         self.assertTrue(m.rename_category(a.id, "Camp"))
         m.set_category_color(a.id, "#e0a030")
         self.assertEqual(m.category_by_id(a.id).color, "#e0a030")
-        self.assertEqual(m.delete_category(a.id), 1)
+        self.assertEqual(run(m.delete_category.coroutine(m, a.id)), 1)
         self.assertEqual(m.all_entries[0].categories, (b.id,))
         m.set_style(e.id, "Sea shanty")
         self.assertEqual(m.all_entries[0].style, "Sea shanty")
@@ -457,7 +457,11 @@ class LibraryPageGroupsTest(unittest.TestCase):
             confirm = app.home._dialogs[-1]
             self.assertIn("1 song loses this category", " ".join(self.texts(confirm.card)))
             self.assertIn("Delete the category “Campfire”?", self.texts(confirm.card))
-            confirm.yes()
+            confirm.yes()                          # deletes on a worker thread
+            for _ in range(100):
+                if len(m.categories) == 2:
+                    break
+                await asyncio.sleep(0.02)
             self.assertEqual([c.name for c in m.categories], ["Wedding", "To learn"])
             self.assertEqual(len(m.all_entries[0].categories), 1)
             d.close()

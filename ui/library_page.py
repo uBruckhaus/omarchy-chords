@@ -502,11 +502,17 @@ class LibraryPage:
             pass
         self._cancel_lazy()
 
+    def _drop_cards(self):
+        """The group cards leave the page: their queued row builds are cancelled."""
+        for card in self.cards:
+            card.dispose()
+        self.cards = []
+
     def _fill_list(self):
         m = self.model
         self._cancel_lazy()
+        self._drop_cards()
         clear(self.list)
-        self.cards = []
         entries = m.entries
         filtering = m.filtering
         if not entries:
@@ -593,6 +599,7 @@ class LibraryPage:
     def dispose(self):
         self._stop_pulse()
         self._cancel_lazy()
+        self._drop_cards()
         self.model.remove_listener(self.refresh)
 
     # --- row actions -------------------------------------------------------------------------------------
