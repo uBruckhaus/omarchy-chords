@@ -514,8 +514,10 @@ class ChordsHome:
                     self.open(to)
                     return
 
-                def opened(_t, id_=song, to=to):
-                    if m.current_id == id_:
+                from ui.model import opened as open_ok
+
+                def opened(t, id_=song, to=to):
+                    if open_ok(t, m, id_):
                         self.open(to)
                 m.open(song).add_done_callback(opened)
                 return
@@ -523,7 +525,9 @@ class ChordsHome:
                 if page == "practice" and not m.has_song:
                     last = self._last_song()
                     if last is not None and not m.busy:
-                        m.open(last).add_done_callback(lambda _t: self.open("practice"))
+                        from ui.model import opened as open_ok
+                        m.open(last).add_done_callback(
+                            lambda t, id_=last: self.open("practice") if open_ok(t, m, id_) else None)
                         return
                 self.open(page)
             return

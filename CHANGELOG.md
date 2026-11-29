@@ -19,6 +19,13 @@
     lose it). Stored in `<library>/categories.json` (at most 200; 20 per song); a broken file reads as no
     categories and is left alone until you change them.
   - New texts in all 8 languages.
+- **Library follows changes made outside** (`chords-core` in a terminal, Maprisma Chords on the same library):
+  coming back to the window after the focus was elsewhere, or showing it again from the bar icon, reads the
+  library again (at most once a second, with one more read at the end; never while an import runs, which reads
+  it when it ends); a second start with words (`--song`, `--page`, a file) always does. A row of a song deleted
+  outside goes on any action (open, Practice, star, Delete, Remove audio, Find the chords again) and never opens
+  or exports the song open before, nor the deleted song still in memory: opening it says it is no longer in the
+  library. A category deleted outside says "This category no longer exists" in your language.
 - **Engine:** the `load` reply has an optional `genre` (a local file's genre tag, at most 80 characters).
 - **CLI:** `library list --artist/--style/--category/--group`, `library style`, `library categories` and
   `library category list|add|rename|color|delete`.

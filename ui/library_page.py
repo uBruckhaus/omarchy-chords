@@ -604,8 +604,10 @@ class LibraryPage:
 
     # --- row actions -------------------------------------------------------------------------------------
     def open_song(self, id_: str, page: str):
+        from ui.model import opened
         t = self.model.open(id_)
-        t.add_done_callback(lambda _t: self.home.open(page) if self.model.current_id == id_ else None)
+        # a song deleted from outside opens nothing (its row goes): no page then
+        t.add_done_callback(lambda t: self.home.open(page) if opened(t, self.model, id_) else None)
 
     def action(self, e, action: str):
         m = self.model
@@ -638,8 +640,12 @@ class LibraryPage:
         elif action == "remove-audio":
             m.remove_audio(e.id)
         elif action == "export":
-            def done(_t):
-                if m.current_id != e.id:
+            from ui.model import opened
+
+            def done(t):
+                # exported only when the song really opened (never the one open before, or a
+                # deleted song's sheet still in memory)
+                if not opened(t, m, e.id):
                     return
                 try:
                     from ui.pdf_export import export_sheet
@@ -649,7 +655,8 @@ class LibraryPage:
                 export_sheet(m, m.settings)
             m.open(e.id).add_done_callback(done)
         elif action == "export-notes":
-            m.open(e.id).add_done_callback(lambda _t: self.export_notes(e) if m.current_id == e.id else None)
+            from ui.model import opened
+            m.open(e.id).add_done_callback(lambda t: self.export_notes(e) if opened(t, m, e.id) else None)
         elif action == "delete":
             m.delete(e.id)
 

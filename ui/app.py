@@ -81,6 +81,9 @@ class ChordsApp(Gtk.Application):
         self._look_at = time.monotonic()      # do_activate has just read it
         self._look_busy = False
         self._look_again = False
+        # the window lost the focus or hid since it last had it: an outside change to the library
+        # (chords-core, Maprisma Chords) may be waiting (model.refresh_from_outside on return)
+        self._away = False
         self.theme_monitor = None
         self.offscreen = os.environ.get("CHORDS_OFFSCREEN") == "1"
 
@@ -218,6 +221,7 @@ class ChordsApp(Gtk.Application):
     def show_window(self):
         if not self.window.get_visible():
             self._shown_at = time.monotonic()
+        self.came_back()
         if self.offscreen:
             self.window.set_visible(True)
             return
@@ -225,6 +229,7 @@ class ChordsApp(Gtk.Application):
         self.window.present()
 
     def hide_window(self):
+        self._away = True
         self.save_size()
         self.home.reset_for_close()
         self.window.set_visible(False)
@@ -235,6 +240,12 @@ class ChordsApp(Gtk.Application):
         right after the window came up (a double click on the bar icon) does not hide it again."""
         words = pidfile.take_request()
         if words:
+            # a second start: the library as it is now (a song chords-core or Maprisma Chords just
+            # added, e.g. for `--song`), then what its words say; not while an import holds it (it
+            # reads the library when it ends)
+            self._away = False
+            if self.model is not None and not self.model.busy:
+                self.model.refresh()
             self.show_window()
             self.home.open_words(words)
         elif self.window.is_visible() and self.window.is_active() \
@@ -464,8 +475,28 @@ class ChordsApp(Gtk.Application):
         return GLib.SOURCE_REMOVE
 
     def _activated(self, *_a):
-        if self.window.is_active() and not self.offscreen:
+        active = self.window.is_active()
+        self.focus_changed(active)
+        if active and not self.offscreen:
             self.reload_look()
+
+    def focus_changed(self, active: bool) -> None:
+        """notify::is-active: losing the focus marks the window away (a terminal with chords-core,
+        Maprisma Chords may change the library meanwhile); getting it back reads the library again
+        (throttled in the model)."""
+        if not active:
+            self._away = True
+            return
+        self.came_back()
+
+    def came_back(self) -> None:
+        """The window has the focus again or is shown again after it was away (hidden, unfocused):
+        the model reads outside changes (at most once a second, never during an import)."""
+        if not self._away:
+            return
+        self._away = False
+        if self.model is not None:
+            self.model.refresh_from_outside()
 
     # --- window size (rule 5a) ------------------------------------------------------------------------
     def _resized(self, *_a):

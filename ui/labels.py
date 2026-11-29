@@ -111,6 +111,11 @@ def error_text(e) -> str:
         return trf("The AI failed: {0}", [message])
     library_error = getattr(core, "LibraryError", None)
     if library_error is not None and isinstance(e, library_error):
+        if code == "category_not_found":
+            return tr("This category no longer exists. It may have been deleted elsewhere.")
+        if code == "not_found" and message.startswith("Library entry not found"):
+            # a song deleted from outside (chords-core, Maprisma Chords) while its row was shown
+            return tr("This song is no longer in the library. It may have been deleted elsewhere.")
         if code == "category_exists":
             return tr("There is a category with this name already.")
         if code == "invalid_category_name":

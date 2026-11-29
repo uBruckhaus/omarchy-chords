@@ -72,6 +72,14 @@ def _load_ai_helpers(services) -> list[dict]:
     return out
 
 
+def opened(task, model, id_: str) -> bool:
+    """`model.open(id_)`'s task ended with the song open (not deleted meanwhile, not failed, no
+    other song opened since): only then a page opens or an export starts."""
+    if not task.done() or task.cancelled() or task.exception() is not None:
+        return False
+    return task.result() is True and model.current_id == id_
+
+
 def fire(fn):
     """An `async def` that starts when called (returns its Task, awaitable)."""
     @functools.wraps(fn)
@@ -578,6 +586,9 @@ class ChordsModel(ChangeNotifier):
         self._loading_id: str | None = None
         self._loading_task = None
         self._disposed = False
+        # refresh_from_outside(): the cooling timer (an asyncio handle) and a read asked meanwhile
+        self._outside_handle = None
+        self._outside_pending = False
 
         try:
             self.library.empty_trash()
@@ -757,6 +768,51 @@ class ChordsModel(ChangeNotifier):
             print(f"chords: library list failed: {e!r}", file=sys.stderr)
             self.entries = []
         self.notify_listeners()
+
+    #: how long after a read from outside (refresh_from_outside) the next one waits, in seconds
+    OUTSIDE_REFRESH_GAP = 1.0
+
+    def refresh_from_outside(self) -> None:
+        """The window came back (the focus returned, or it is shown again): songs and categories
+        changed meanwhile from outside (``chords-core``, Maprisma Chords on the same library) are
+        read again. At most once per OUTSIDE_REFRESH_GAP (a focus that comes and goes reads once
+        more at the end) and never while an import or a category delete holds the library (both
+        read it when they end). The read is the list's own scan on the GTK loop, without the
+        disk-usage walk."""
+        if self._disposed:
+            return
+        if self._outside_handle is not None:
+            self._outside_pending = True
+            return
+        self._outside_pending = False
+        if not self.busy and not self.deleting_categories:
+            self.refresh(sizes=False)
+        try:
+            self._outside_handle = _loop().call_later(self.OUTSIDE_REFRESH_GAP, self._outside_cooled)
+        except RuntimeError:        # no event loop (a closed one): no throttle needed
+            self._outside_handle = None
+
+    def _outside_cooled(self) -> None:
+        self._outside_handle = None
+        if self._outside_pending and not self._disposed:
+            self.refresh_from_outside()
+
+    def _gone(self, id_: str) -> None:
+        """The song `id_` was deleted from outside: closed when it is the open one, and the list
+        read again (its row goes)."""
+        if self.current_id == id_:
+            self.close_song()
+        self.refresh(sizes=False)
+
+    def _missing(self, id_: str) -> bool:
+        """`id_` is not in the library on disk (any more); the list is read again then."""
+        try:
+            gone = self.library.get(id_) is None
+        except Exception:  # noqa: BLE001 - an id the library refuses is not there either
+            gone = True
+        if gone:
+            self._gone(id_)
+        return gone
 
     @staticmethod
     def _youtube_id_of(e):
@@ -1406,6 +1462,8 @@ class ChordsModel(ChangeNotifier):
         `keep_sheet=True` keeps an edited one (only the timing, key and solo are found again)."""
         entry = self.library.get(id)
         if entry is None:
+            # deleted from outside meanwhile: the row goes
+            self._gone(id)
             return
         j = ImportJob(entry.title)
         if not self._start_job(j):
@@ -1614,13 +1672,18 @@ class ChordsModel(ChangeNotifier):
     def toggle_favourite(self, id: str) -> None:  # noqa: A002
         try:
             self.library.toggle_favourite(id)
-        except Exception:  # noqa: BLE001
+        except Exception as x:  # noqa: BLE001
+            # deleted from outside meanwhile: the row goes (else say why)
+            if not self._missing(id):
+                self.notice(error_text(x))
             return
         self.refresh()
 
     def delete(self, id: str) -> None:  # noqa: A002
         e = self.library.get(id)
         if e is None:
+            # deleted from outside meanwhile: the row goes
+            self._gone(id)
             return
         if self._melody_for == id:
             self._stop_melody_task()
@@ -1643,6 +1706,8 @@ class ChordsModel(ChangeNotifier):
         start, like a deleted song), so the notice can offer Undo."""
         e = self.library.get(id)
         if e is None:
+            # deleted from outside meanwhile: the row goes
+            self._gone(id)
             return
         if self._melody_for == id:
             self._stop_melody_task()
@@ -1654,7 +1719,8 @@ class ChordsModel(ChangeNotifier):
         except Exception as x:  # noqa: BLE001
             if kept is not None:
                 self._restore_audio(id, kept, e)
-            self.notice(error_text(x))
+            if not self._missing(id):
+                self.notice(error_text(x))
             return
         if self.current_id == id:
             self._reload_current()
@@ -1720,9 +1786,18 @@ class ChordsModel(ChangeNotifier):
         return list(self.analysis.beats) if self.analysis is not None else []
 
     @fire
-    async def open(self, id: str):  # noqa: A002
-        if self.library.get(id) is None:
-            return
+    async def open(self, id: str) -> bool:  # noqa: A002
+        """Opens the song `id`; True when it opened. One deleted from outside meanwhile opens
+        nothing (not the song open before): it is closed when it was the open one, its row goes
+        and a notice says why."""
+        try:
+            there = self.library.get(id) is not None
+        except Exception:  # noqa: BLE001 - an id the library refuses
+            there = False
+        if not there:
+            self._gone(id)
+            self.notice(tr("This song is no longer in the library. It may have been deleted elsewhere."))
+            return False
         if self.practice is not None:
             self.practice.dispose()
         self.practice = None
@@ -1731,6 +1806,10 @@ class ChordsModel(ChangeNotifier):
         self.current_id = id
         self.practice_state = self.library.read_practice(id)
         self._load(id)
+        # a song added from outside the list doesn't know yet: the list is read again (an import
+        # reads it when it ends)
+        if self.current is not None and not self.busy and not any(e.id == id for e in self.all_entries):
+            self.refresh(sizes=False)
         self.options = SheetOptions.of(self.practice_state)
         self.tips = None
         self.corrections = None
@@ -1760,6 +1839,7 @@ class ChordsModel(ChangeNotifier):
                 and id not in self._melody_tried:
             self._melody_tried.add(id)
             self.find_melody(silent=True)
+        return True
 
     def _load(self, id: str) -> None:  # noqa: A002
         e = self.library.get(id)
@@ -2559,6 +2639,9 @@ class ChordsModel(ChangeNotifier):
 
     def dispose(self) -> None:
         self._disposed = True
+        if self._outside_handle is not None:
+            self._outside_handle.cancel()
+            self._outside_handle = None
         if self.practice is not None:
             self.practice.dispose()
         if self._engine_events is not None:
