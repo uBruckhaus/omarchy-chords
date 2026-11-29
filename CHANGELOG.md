@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.2.0 (2026-11-29)
+
+- **Library: filter and group by artist, style and your own categories** (the same feature and on-disk format
+  as Maprisma Chords 1.4.0, so a library folder works in both apps).
+  - Three drop-downs, **Artist**, **Style** and **Category** (All, or a value with its song count), combine with
+    the search and the filter chips and are remembered; a remembered value no song has any more is cleared.
+  - **Group by** None / Artist / Style / Category: one collapsible group card per artist, style or category
+    (A–Z, categories in your order, "No …" last; a song in two categories shows in both). Folded cards are
+    remembered. A card with more than 8 songs scrolls on its own, with a visible scrollbar.
+  - Big libraries stay fast: rows are built a few at a time after the first screen, folded cards build none,
+    and a big card builds its rows as it scrolls. A song's ⋮ menu is built when it opens.
+  - **Style…** in a song's ⋮ menu: 20 built-in styles shown in your language, or your own text (up to 40
+    characters). An imported file's genre tag becomes the style ("Hard Rock" → Rock, "R&B" → Soul / R&B, an
+    unknown genre as it is); Ask AI's song look-up suggests one from the built-in list.
+  - **Categories…** in the ⋮ menu (with "New category…" right there) and **Manage categories…** in the
+    Category drop-down: add, rename, colour (11 colours), reorder and delete (asks first, says how many songs
+    lose it). Stored in `<library>/categories.json` (at most 200; 20 per song); a broken file reads as no
+    categories and is left alone until you change them.
+  - New texts in all 8 languages.
+- **Engine:** the `load` reply has an optional `genre` (a local file's genre tag, at most 80 characters).
+- **CLI:** `library list --artist/--style/--category/--group`, `library style`, `library categories` and
+  `library category list|add|rename|color|delete`.
+
 ## 1.1.0 (2026-11-29)
 
 - **Practice speed range** (Settings › Practice and export): **50–100 % (normal)**, the default as before, or

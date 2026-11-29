@@ -297,8 +297,8 @@ def menu_button(entries, *, icon_name: str = "view-more-symbolic", tooltip: str 
             b.connect("clicked", clicked)
             box.append(b)
         pop.set_child(box)
+    # filled when it opens (a Library row's menu is never built for rows nobody opens)
     pop.connect("show", lambda *_a: fill())
-    fill()
     return mb
 
 

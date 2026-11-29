@@ -82,9 +82,27 @@ class Decoded:
     sample_rate: int
     channels: int
     title: str | None = None
+    #: the file's genre tag (ID3 ``TCON``, Vorbis ``GENRE``, MP4 ``©gen`` …): trimmed, control
+    #: characters dropped, at most :data:`MAX_GENRE_CHARS` characters; None when it has none
+    genre: str | None = None
 
     def frames(self) -> int:
         return int(round(self.duration * self.sample_rate))
+
+
+#: The longest genre text a ``load`` reply carries.
+MAX_GENRE_CHARS = 80
+
+
+def clean_tag(raw, limit: int) -> str | None:
+    """A tag value fit for a reply: control characters removed, whitespace trimmed, at most
+    ``limit`` characters; None when nothing is left."""
+    if not isinstance(raw, str):
+        return None
+    cleaned = "".join(c for c in raw if not (ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f)).strip()
+    if not cleaned:
+        return None
+    return cleaned[:limit].rstrip() or None
 
 
 def check_rate(rate: int) -> None:
@@ -313,6 +331,7 @@ class _DecodeRun:
         self.duration_ns = -1
         self.last_report = 0.0
         self.title: str | None = None
+        self.genre: str | None = None
         self.sanitized_upto = 0
         self.pipeline = Gst.Pipeline.new("decode")
         src = make("filesrc")
@@ -519,7 +538,7 @@ class _DecodeRun:
         if stereo is not None and len(stereo) % 2:
             stereo.pop()
         return Decoded(self.mono, stereo, STEREO_RATE, self.frames / self.rate, self.rate,
-                       self.channels, self.title)
+                       self.channels, self.title, self.genre)
 
     def _after_preroll(self):
         Gst = self.Gst
@@ -534,6 +553,10 @@ class _DecodeRun:
         ok, title = tags.get_string(self.Gst.TAG_TITLE)
         if ok and title and title.strip():
             self.title = title
+        if self.genre is None:  # the first genre wins (ID3 may list several)
+            ok, genre = tags.get_string(self.Gst.TAG_GENRE)
+            if ok and genre:
+                self.genre = clean_tag(genre, MAX_GENRE_CHARS)
 
     def close(self):
         try:

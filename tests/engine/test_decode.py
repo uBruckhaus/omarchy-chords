@@ -82,6 +82,25 @@ class DecodeTest(unittest.TestCase):
             self.assertGreater(max(d.mono_22050), 0.1, enc)
             self.assertEqual(d.title, "Test Song", enc)
 
+    def test_genre_tag_is_read_cleaned_and_capped(self):
+        long = "x" * 200
+        for enc in ("flac", "ogg"):
+            path = self.p(f"g.{enc}")
+            if not gst_encode(path, enc, seconds=1.0, genre="Hard Rock"):
+                continue
+            self.assertEqual(decode.decode_file(path).genre, "Hard Rock", enc)
+            capped = self.p(f"long.{enc}")
+            if gst_encode(capped, enc, seconds=1.0, genre=long):
+                self.assertEqual(decode.decode_file(capped).genre, "x" * decode.MAX_GENRE_CHARS, enc)
+        write_wav(self.p("plain.wav"), sine(0.5, 8000), 1, 8000)
+        self.assertIsNone(decode.decode_file(self.p("plain.wav")).genre)
+
+    def test_clean_tag(self):
+        self.assertEqual(decode.clean_tag("\x1b[31mRock\n", 80), "[31mRock")
+        self.assertIsNone(decode.clean_tag("  \t ", 80))
+        self.assertEqual(decode.clean_tag("Singer / Songwriter", 6), "Singer")
+        self.assertIsNone(decode.clean_tag(None, 80))
+
     def test_non_finite_float_samples_are_sanitized(self):
         v = array("f", (math.sin(i * 0.05) * 0.5 for i in range(44100)))
         v[100] = float("nan")

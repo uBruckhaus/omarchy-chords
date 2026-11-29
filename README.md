@@ -63,6 +63,19 @@ once the plugin folder is gone). Your songs, settings and exports stay where the
     the loop, R or Home restarts, P / N jump to the previous / next phrase.
 - **Library:** every import is kept with its audio and analysis. It has search, favourites, tags, sort,
   rename, find the chords again, remove the audio but keep the sheet, and delete with Undo.
+  - **Artist, Style, Category:** three drop-downs (All, or one value with its number of songs) narrow the
+    list together with the search and the chips; the choice is remembered.
+  - **Group by** Artist, Style or Category puts the songs into group cards (A–Z, categories in your own
+    order, "No artist / No style / No category" last). Click a card's header to fold it; folded cards stay
+    folded. A card with more than 8 songs scrolls on its own, so a big library stays easy to move through.
+  - **Style…** (a song's ⋮ menu): one of 20 styles (Rock, Folk, Soul / R&B, Children’s songs …) or your own
+    text. An imported audio file brings its genre tag along (e.g. "Hard Rock" becomes Rock), and Ask AI
+    suggests a style for the songs it writes out.
+  - **Categories…** (⋮ menu): put a song into your own categories (campfire, wedding, to learn …; a song can
+    be in several). **Manage categories…** (last entry of the Category drop-down) adds, renames, colours,
+    reorders and deletes them; deleting asks first and says how many songs lose it.
+  - The library folder works in Maprisma Chords too: styles and categories are stored the same way
+    (`entry.json` `"style"` / `"categories"`, `categories.json` next to the songs).
 - **Settings:** language (8), appearance, corners, app skin, F12 screenshots, the app-launcher entry,
   left-handed diagrams, note names (C D E, Do Re Mi, German H), practice speed range (50–100 % or 40–120 %),
   default speed, count-in, timeline tooltips and interval, note capture, paper size, maximum import length,
@@ -138,7 +151,7 @@ entry and its icon, which launchers must be able to read (0644).
 | What | Where |
 |---|---|
 | Settings | `~/.config/omarchy/chords/settings.json` |
-| Song library (same per-song files as Maprisma Chords) | `~/.local/share/omarchy-chords/library/` |
+| Song library (same per-song files as Maprisma Chords; your categories in `categories.json`) | `~/.local/share/omarchy-chords/library/` |
 | PDF and ChordPro exports (only when you export) | `~/Documents/Chords/` |
 | F12 screenshots and notes (Settings › Window › F12 saves a screenshot) | `~/Pictures/Chords/` |
 | App-launcher entry and its icon (only after **Add** on the Library's one-time question, or Settings › Window › Show in the app launcher) | `~/.local/share/applications/org.omarchy.chords.desktop`, `~/.local/share/icons/hicolor/scalable/apps/org.omarchy.chords.svg` |
@@ -248,6 +261,22 @@ omarchy plugin validate .
 python3 tools/gen_translations.py --check       # catalogs current with Maprisma Chords + tools/plugin_strings.json
 ./chords-core library list                      # the core CLI (same commands as Maprisma Chords' core)
 ```
+
+The library part of `chords-core` (JSON on stdout; `songs` is an alias of `library`):
+
+```sh
+./chords-core library list [--search Q] [--sort added|title|last_played] [--tag T] [--source K] [--favourite]
+                           [--artist A] [--style S] [--category <id|name>] [--group artist|style|category]
+./chords-core library style <id> <style|none>              # a built-in key (rock, soul …) or your own text
+./chords-core library categories <id> <id|name>… | none    # sets the song's categories
+./chords-core library category list                        # with each one's song count ("broken": true for a broken file)
+./chords-core library category add <name> [--color #rrggbb]
+./chords-core library category rename <id|name> <new name>
+./chords-core library category color <id|name> <#rrggbb|none>
+./chords-core library category delete <id|name>            # takes it off every song
+```
+
+`list --group` adds `"group"` and `"groups": [{"key", "name", "count", "ids"}]` to the entries.
 
 The build contract is in `docs/contract.md`, the core API in `docs/core-api.md`, and the analysis notes in
 `engine/analysis/README.md`. The changes per version are in `CHANGELOG.md`.

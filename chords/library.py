@@ -31,6 +31,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 from chords.files import (FileLock, atomic_private_write, chmod_path, copy_private_file, file_type,
                           make_private_folder, read_regular_no_follow)
 from chords.settings import PRACTICE_SPEED_RANGES, clamp_practice_speed
+from chords.styles import MAX_STYLE_CHARS, normalize_style, style_key
 
 __all__ = [
     "LibraryError", "SourceKind", "SUPPORTED_AUDIO_EXTENSIONS", "supported_audio_extensions",
@@ -39,6 +40,9 @@ __all__ = [
     "PRACTICE_SPEED_MIN", "PRACTICE_SPEED_MAX", "PracticeState", "LibraryEntry",
     "LibrarySort", "ExportResult", "SongLibrary", "dart_iso", "parse_dart_time", "audio_copy_limit_bytes",
     "valid_audio_file_name", "AUDIO_COPY_BYTES_PER_SECOND", "MIN_AUDIO_COPY_BYTES",
+    "MAX_CATEGORIES", "MAX_SONG_CATEGORIES", "MAX_CATEGORY_NAME_CHARS", "valid_category_id", "normalize_category_name",
+    "normalize_category_color", "LibraryCategory", "parse_categories_json", "categories_json_text", "LibraryGroupBy",
+    "artist_key", "LibraryGroup", "group_entries", "FacetValue", "library_facets", "filter_by_facets",
 ]
 
 
@@ -489,9 +493,15 @@ class LibraryEntry:
     favourite: bool = False
     notes: str = ""
     audio_file: str | None = None  # relative file name, e.g. audio.m4a
+    #: a built-in style key (chords.styles.BUILT_IN_STYLES) or the user's own text (1–40 characters)
+    style: str | None = None
+    #: ids of the library's categories (categories.json), at most MAX_SONG_CATEGORIES; ids no category
+    #: has (any more) are ignored when shown and dropped on the entry's next write
+    categories: tuple = ()
 
     def __post_init__(self):
         object.__setattr__(self, "tags", tuple(self.tags))
+        object.__setattr__(self, "categories", tuple(self.categories))
 
     @property
     def played_key(self):
@@ -507,7 +517,8 @@ class LibraryEntry:
 
     def copy_with(self, *, title=None, artist=None, source=None, added_at=None, last_played_at=None,
                   duration_seconds=None, key=None, clear_key=False, capo=None, tags=None, favourite=None,
-                  notes=None, audio_file=None, clear_audio_file=False) -> "LibraryEntry":
+                  notes=None, audio_file=None, clear_audio_file=False, style=None, clear_style=False,
+                  categories=None) -> "LibraryEntry":
         def pick(new, old):
             return old if new is None else new
         return LibraryEntry(
@@ -524,6 +535,8 @@ class LibraryEntry:
             favourite=pick(favourite, self.favourite),
             notes=pick(notes, self.notes),
             audio_file=None if clear_audio_file else pick(audio_file, self.audio_file),
+            style=None if clear_style else pick(style, self.style),
+            categories=pick(categories, self.categories),
         )
 
     def to_json(self) -> dict:
@@ -543,6 +556,10 @@ class LibraryEntry:
         out.update({"capo": self.capo, "tags": list(self.tags), "favourite": self.favourite, "notes": self.notes})
         if self.audio_file is not None:
             out["audio_file"] = self.audio_file
+        if self.style is not None:
+            out["style"] = self.style
+        if self.categories:
+            out["categories"] = list(self.categories)
         return out
 
     @classmethod
@@ -602,7 +619,277 @@ class LibraryEntry:
             favourite=bool(fav),
             notes=notes or "",
             audio_file=audio,
+            # both optional and written by two apps: a broken value reads as none, never as a broken entry
+            style=normalize_style(data.get("style")),
+            categories=_category_ids_of(data.get("categories")),
         )
+
+
+# ---------------------------------------------------------------- categories (<library>/categories.json)
+
+#: At most this many categories per library.
+MAX_CATEGORIES = 200
+#: At most this many categories per song.
+MAX_SONG_CATEGORIES = 20
+#: The longest category name.
+MAX_CATEGORY_NAME_CHARS = 40
+_MAX_CATEGORIES_BYTES = 256 * 1024
+_CATEGORY_ID = re.compile(r"^c-[0-9a-f]{12}\Z")
+_COLOR = re.compile(r"^#[0-9a-fA-F]{6}\Z")
+_CONTROL_CHARS = re.compile("[\x00-\x1f\x7f-\x9f  ]")
+
+
+def valid_category_id(value) -> bool:
+    """A category id: ``c-`` and 12 lower-case hex digits."""
+    return isinstance(value, str) and _CATEGORY_ID.match(value) is not None
+
+
+def normalize_category_name(raw) -> str | None:
+    """``raw`` trimmed when it is a valid category name (1–40 characters, no control characters), else None."""
+    if not isinstance(raw, str):
+        return None
+    t = raw.strip()
+    if not t or len(t) > MAX_CATEGORY_NAME_CHARS or _CONTROL_CHARS.search(t):
+        return None
+    return t
+
+
+def normalize_category_color(raw) -> str | None:
+    """``raw`` as a stored colour: ``#rrggbb`` in lower case, or None (the theme's accent) for None.
+    Raises ``LibraryError("invalid_color")`` for anything else."""
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not _COLOR.match(raw.strip()):
+        raise LibraryError("invalid_color", "A category colour is #rrggbb or none")
+    return raw.strip().lower()
+
+
+def _category_ids_of(raw) -> tuple:
+    if not isinstance(raw, list):
+        return ()
+    out = []
+    for v in raw:
+        if len(out) >= MAX_SONG_CATEGORIES:
+            break
+        if valid_category_id(v) and v not in out:
+            out.append(v)
+    return tuple(out)
+
+
+@dataclass(frozen=True)
+class LibraryCategory:
+    """One user-defined category of the library (``color``: ``#rrggbb``, None = the theme's accent)."""
+
+    id: str
+    name: str
+    color: str | None = None
+
+    def to_json(self) -> dict:
+        return {"id": self.id, "name": self.name, "color": self.color}
+
+
+def parse_categories_json(text: str) -> list:
+    """Parses a ``categories.json`` text. Invalid items (bad id, name or colour, a repeated id or
+    name) are skipped; more than MAX_CATEGORIES are cut. Raises ValueError for a file that is not
+    ``{"version": 1, "categories": [...]}``."""
+    data = _loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("categories.json is not an object")
+    version = data.get("version")
+    if version is not None and (not _is_int(version) or version != 1):
+        raise ValueError(f"Unknown categories.json version {version!r}")
+    raw = data.get("categories")
+    if not isinstance(raw, list):
+        raise ValueError("categories.json has no category list")
+    out, ids, names = [], set(), set()
+    for item in raw:
+        if len(out) >= MAX_CATEGORIES:
+            break
+        if not isinstance(item, dict):
+            continue
+        cid, name, color = item.get("id"), normalize_category_name(item.get("name")), item.get("color")
+        if not valid_category_id(cid) or name is None:
+            continue
+        if color is not None and (not isinstance(color, str) or not _COLOR.match(color)):
+            continue
+        if cid in ids or name.lower() in names:
+            continue
+        ids.add(cid)
+        names.add(name.lower())
+        out.append(LibraryCategory(id=cid, name=name, color=None if color is None else color.lower()))
+    return out
+
+
+def categories_json_text(categories) -> str:
+    """The ``categories.json`` text for ``categories`` (the file's order is the display order)."""
+    return _pretty({"version": 1, "categories": [c.to_json() for c in categories]})
+
+
+# ---------------------------------------------------------------- filters and groups
+
+
+class LibraryGroupBy(enum.Enum):
+    """What the Library groups its songs by (setting ``library_group``, CLI ``--group``)."""
+
+    none = "none"
+    artist = "artist"
+    style = "style"
+    category = "category"
+
+    @classmethod
+    def parse(cls, value) -> "LibraryGroupBy":
+        """The setting / CLI value (``none|artist|style|category``); anything else is ``none``."""
+        for g in cls:
+            if g.value == value:
+                return g
+        return cls.none
+
+
+def artist_key(artist: str) -> str:
+    """The artist's grouping key: trimmed, lower case (``''`` = no artist)."""
+    return (artist or "").strip().lower()
+
+
+@dataclass(frozen=True)
+class LibraryGroup:
+    """One group of songs. ``key`` is the comparison key (artist and style in lower case, a
+    category's id; ``''`` for the "No artist / style / category" group), ``name`` what the group
+    shows (the artist as first written, the stored style, the category's name; ``''`` for the
+    "No …" group)."""
+
+    by: LibraryGroupBy
+    key: str
+    name: str
+    entries: tuple
+    category: LibraryCategory | None = None
+
+    @property
+    def is_none(self) -> bool:
+        return self.key == ""
+
+    @property
+    def collapse_key(self) -> str:
+        """The key under which a collapsed group is remembered (``library_collapsed_groups``):
+        ``<kind>:<key>``, e.g. ``artist:the beatles``, ``style:rock``, ``category:c-1a2b3c4d5e6f``, ``style:``."""
+        return f"{self.by.value}:{self.key}"
+
+    def to_json(self) -> dict:
+        return {"key": self.key, "name": self.name, "count": len(self.entries), "ids": [e.id for e in self.entries]}
+
+
+def group_entries(entries, by: LibraryGroupBy, categories=(), sort_name=None) -> list:
+    """``entries`` in groups (the entries keep their order inside each group). Artist and style
+    groups are sorted by name A–Z (``sort_name(group)`` gives a style group's shown, translated
+    name), category groups follow the categories' order; the "No …" group is last, empty groups
+    are left out. A song in several categories is in each of its category groups; ids of unknown
+    categories are ignored."""
+    entries = list(entries)
+    if by == LibraryGroupBy.none:
+        return [LibraryGroup(by=by, key="", name="", entries=tuple(entries))]
+    buckets: dict = {}
+    spellings: dict = {}
+    none = []
+    known = {c.id: c for c in categories}
+    for e in entries:
+        if by == LibraryGroupBy.artist:
+            k = artist_key(e.artist)
+            if not k:
+                none.append(e)
+            else:
+                _count(spellings, k, e.artist.strip())
+                buckets.setdefault(k, []).append(e)
+        elif by == LibraryGroupBy.style:
+            if e.style is None:
+                none.append(e)
+            else:
+                k = style_key(e.style)
+                _count(spellings, k, e.style)
+                buckets.setdefault(k, []).append(e)
+        else:
+            ids = list(dict.fromkeys(c for c in e.categories if c in known))
+            if not ids:
+                none.append(e)
+            for cid in ids:
+                buckets.setdefault(cid, []).append(e)
+    groups = []
+    if by == LibraryGroupBy.category:
+        for c in categories:
+            items = buckets.get(c.id)
+            if items:
+                groups.append(LibraryGroup(by=by, key=c.id, name=c.name, entries=tuple(items), category=c))
+    else:
+        groups = [LibraryGroup(by=by, key=k, name=_best_spelling(spellings[k]), entries=tuple(v))
+                  for k, v in buckets.items()]
+
+        def shown(g):
+            return ((sort_name(g) if sort_name is not None else None) or g.name).lower()
+        groups.sort(key=lambda g: (shown(g), g.key))
+    if none:
+        groups.append(LibraryGroup(by=by, key="", name="", entries=tuple(none)))
+    return groups
+
+
+def _count(spellings: dict, key: str, spelling: str) -> None:
+    m = spellings.setdefault(key, {})
+    m[spelling] = m.get(spelling, 0) + 1
+
+
+def _best_spelling(counts: dict) -> str:
+    """The spelling most songs use (a tie: the one sorting first, so "Oasis" before "oasis"), the
+    same whatever order the songs come in."""
+    return min(counts.items(), key=lambda kv: (-kv[1], kv[0]))[0]
+
+
+@dataclass(frozen=True)
+class FacetValue:
+    """One value of a Library drop-down: ``key`` as in LibraryGroup.key, ``name`` as first written,
+    ``count`` songs with it."""
+
+    key: str
+    name: str
+    count: int
+
+
+def library_facets(entries, categories=()) -> dict:
+    """The artists, styles and categories present in ``entries`` with their song counts:
+    ``{"artists": [...], "styles": [...], "categories": [...]}`` of FacetValue (artists and styles in
+    the spelling most of their songs use, sorted by key; categories in their order, only those with
+    songs)."""
+    artists: dict = {}
+    styles: dict = {}
+    cats: dict = {}
+    known = {c.id for c in categories}
+    for e in entries:
+        a = artist_key(e.artist)
+        if a:
+            _count(artists, a, e.artist.strip())
+        if e.style is not None:
+            _count(styles, style_key(e.style), e.style)
+        for cid in set(e.categories):
+            if cid in known:
+                cats[cid] = cats.get(cid, 0) + 1
+
+    def values(m):
+        return [FacetValue(k, _best_spelling(m[k]), sum(m[k].values())) for k in sorted(m)]
+    return {
+        "artists": values(artists),
+        "styles": values(styles),
+        "categories": [FacetValue(c.id, c.name, cats[c.id]) for c in categories if c.id in cats],
+    }
+
+
+def filter_by_facets(entries, artist=None, style=None, category=None) -> list:
+    """``entries`` with the given ``artist`` (trimmed, any case), ``style`` (a stored style, any case)
+    and ``category`` (an id); None or empty filters nothing."""
+    a = artist_key(artist) if isinstance(artist, str) else ""
+    st = style_key(normalize_style(style) or style) if isinstance(style, str) and style.strip() else ""
+    cat = category.strip() if isinstance(category, str) else ""
+    if not a and not st and not cat:
+        return list(entries)
+    return [e for e in entries
+            if (not a or artist_key(e.artist) == a)
+            and (not st or (e.style is not None and style_key(e.style) == st))
+            and (not cat or cat in e.categories)]
 
 
 class LibrarySort(enum.Enum):
@@ -840,9 +1127,179 @@ class SongLibrary:
         expected = folder_id or os.path.basename(folder)
         return parsed if parsed.id == expected else parsed._with_id(expected)
 
-    def _write_entry(self, entry: LibraryEntry) -> None:
+    def _write_entry(self, entry: LibraryEntry, known_categories=None) -> LibraryEntry:
+        """Writes ``entry.json``. Ids of categories that are gone are dropped here (not while a broken
+        ``categories.json`` reads as none: the songs keep them until the file is fixed or the user
+        changes the categories). ``known_categories`` (a set of ids) skips reading the file again."""
+        if entry.categories:
+            if known_categories is None:
+                cats, ok = self.read_categories()
+                known_categories = {c.id for c in cats} if ok else None
+            if known_categories is not None:
+                kept = tuple(c for c in entry.categories if c in known_categories)
+                if kept != entry.categories:
+                    entry = entry.copy_with(categories=kept)
         folder = self.prepare_entry_dir(entry.id)
         atomic_private_write(os.path.join(folder, "entry.json"), _pretty(entry.to_json()), private_folder=True)
+        return entry
+
+    # -- categories
+
+    @property
+    def categories_file(self) -> str:
+        """``<library>/categories.json``."""
+        return os.path.join(self.root_dir, "categories.json")
+
+    def read_categories(self) -> tuple:
+        """``(categories, ok)``: the library's categories in their order, and whether the file could be
+        read (a missing file is fine: no categories). A broken file (not JSON, wrong shape, a
+        symlink, too big) reads as no categories with ``ok`` False: nothing prunes songs' ids or
+        overwrites it until the user changes the categories. Bounded, never through a symlink."""
+        path = self.categories_file
+        if file_type(path) == "notFound":
+            return [], True
+        raw = read_regular_no_follow(path, max_bytes=_MAX_CATEGORIES_BYTES)
+        if not raw:
+            return [], False
+        try:
+            return parse_categories_json(raw), True
+        except (*_PARSE_ERRORS, RecursionError):
+            return [], False
+
+    def categories(self) -> list:
+        """The library's categories in their order (none when ``categories.json`` is broken)."""
+        return self.read_categories()[0]
+
+    def _write_categories(self, categories) -> None:
+        self._ensure_root()
+        atomic_private_write(self.categories_file, categories_json_text(categories), private_folder=True)
+
+    @staticmethod
+    def _pick_category(all_categories, id_or_name: str) -> LibraryCategory | None:
+        for c in all_categories:
+            if c.id == id_or_name:
+                return c
+        low = (id_or_name or "").strip().lower()
+        for c in all_categories:
+            if c.name.lower() == low:
+                return c
+        return None
+
+    def find_category(self, id_or_name: str) -> LibraryCategory | None:
+        """The category with id ``id_or_name``, else the one named so (any case)."""
+        return self._pick_category(self.categories(), id_or_name)
+
+    def _require_category(self, all_categories, id_or_name: str) -> LibraryCategory:
+        c = self._pick_category(all_categories, id_or_name)
+        if c is None:
+            raise LibraryError("category_not_found", f"No such category: {id_or_name}")
+        return c
+
+    @staticmethod
+    def _checked_name(all_categories, name, except_id: str | None = None) -> str:
+        clean = normalize_category_name(name)
+        if clean is None:
+            raise LibraryError("invalid_category_name",
+                               f"A category name has 1 to {MAX_CATEGORY_NAME_CHARS} characters")
+        low = clean.lower()
+        if any(c.id != except_id and c.name.lower() == low for c in all_categories):
+            raise LibraryError("category_exists", f'There is a category "{clean}" already')
+        return clean
+
+    @staticmethod
+    def _new_category_id(all_categories) -> str:
+        taken = {c.id for c in all_categories}
+        while True:
+            cid = f"c-{secrets.token_hex(6)}"
+            if cid not in taken:
+                return cid
+
+    @_locked
+    def add_category(self, name: str, color: str | None = None) -> LibraryCategory:
+        """Adds a category named ``name`` (1–40 characters, unique in any case) with ``color``
+        (``#rrggbb``, None = the theme's accent) at the end."""
+        all_categories = self.categories()
+        if len(all_categories) >= MAX_CATEGORIES:
+            raise LibraryError("too_many_categories", f"A library has at most {MAX_CATEGORIES} categories")
+        category = LibraryCategory(id=self._new_category_id(all_categories), name=self._checked_name(all_categories, name),
+                                   color=normalize_category_color(color))
+        self._write_categories([*all_categories, category])
+        return category
+
+    @_locked
+    def rename_category(self, id_or_name: str, name: str) -> LibraryCategory:
+        all_categories = self.categories()
+        old = self._require_category(all_categories, id_or_name)
+        renamed = dataclasses.replace(old, name=self._checked_name(all_categories, name, except_id=old.id))
+        self._write_categories([renamed if c.id == old.id else c for c in all_categories])
+        return renamed
+
+    @_locked
+    def set_category_color(self, id_or_name: str, color: str | None) -> LibraryCategory:
+        """Sets the colour of a category: ``#rrggbb``, or None for the theme's accent."""
+        all_categories = self.categories()
+        old = self._require_category(all_categories, id_or_name)
+        updated = dataclasses.replace(old, color=normalize_category_color(color))
+        self._write_categories([updated if c.id == old.id else c for c in all_categories])
+        return updated
+
+    @_locked
+    def move_category(self, id_or_name: str, delta: int) -> list:
+        """Moves a category ``delta`` places (−1 up, +1 down), clamped to the list."""
+        all_categories = list(self.categories())
+        c = self._require_category(all_categories, id_or_name)
+        frm = next(i for i, x in enumerate(all_categories) if x.id == c.id)
+        to = _clamp(frm + int(delta), 0, len(all_categories) - 1)
+        if to != frm:
+            all_categories.insert(to, all_categories.pop(frm))
+            self._write_categories(all_categories)
+        return all_categories
+
+    def category_song_count(self, cid: str) -> int:
+        """How many songs are in the category ``cid``."""
+        return sum(1 for e in self._all_entries(self.root_dir) if cid in e.categories)
+
+    @_locked
+    def delete_category(self, id_or_name: str) -> int:
+        """Deletes a category and takes its id off every song, in one locked pass. Returns how many
+        songs lost it."""
+        all_categories = self.categories()
+        gone = self._require_category(all_categories, id_or_name)
+        rest = [c for c in all_categories if c.id != gone.id]
+        self._write_categories(rest)
+        known = {c.id for c in rest}
+        count = 0
+        for e in self._all_entries(self.root_dir):
+            if gone.id not in e.categories:
+                continue
+            self._write_entry(e.copy_with(categories=tuple(c for c in e.categories if c != gone.id)), known)
+            count += 1
+        return count
+
+    @_locked
+    def set_style(self, eid: str, style: str | None) -> LibraryEntry:
+        """Sets the song's style (``normalize_style``; None or empty clears it)."""
+        entry = self._require(eid)
+        clean = normalize_style(style)
+        if clean is None and isinstance(style, str) and style.strip():
+            raise LibraryError("invalid_style", f"A style has 1 to {MAX_STYLE_CHARS} characters")
+        updated = entry.copy_with(clear_style=True) if clean is None else entry.copy_with(style=clean)
+        return self._write_entry(updated)
+
+    @_locked
+    def set_categories(self, eid: str, category_ids) -> LibraryEntry:
+        """Sets the song's categories (ids of existing categories, at most MAX_SONG_CATEGORIES)."""
+        entry = self._require(eid)
+        known = {c.id for c in self.categories()}
+        ids = []
+        for c in category_ids:
+            if c not in known:
+                raise LibraryError("category_not_found", f"No such category: {c}")
+            if c not in ids:
+                ids.append(c)
+        if len(ids) > MAX_SONG_CATEGORIES:
+            raise LibraryError("too_many_categories", f"A song is in at most {MAX_SONG_CATEGORIES} categories")
+        return self._write_entry(entry.copy_with(categories=tuple(ids)), known)
 
     def find_by_youtube_id(self, video_id: str) -> LibraryEntry | None:
         """The entry of a YouTube video id (a Listen recording of it counts as that video)."""
@@ -858,9 +1315,11 @@ class SongLibrary:
         return None if vid is None else self.find_by_youtube_id(vid)
 
     def list(self, search: str | None = None, sort: LibrarySort = LibrarySort.added_desc, tag: str | None = None,
-             source: SourceKind | None = None, favourite_only: bool | None = None) -> list[LibraryEntry]:
-        """Entries with optional search (title, artist, notes, tags), filters and sort order."""
-        entries = list(self._all_entries(self.root_dir))
+             source: SourceKind | None = None, favourite_only: bool | None = None, artist: str | None = None,
+             style: str | None = None, category: str | None = None) -> list[LibraryEntry]:
+        """Entries with optional search (title, artist, notes, tags), filters (``artist`` any case,
+        ``style`` a stored style any case, ``category`` an id) and sort order."""
+        entries = filter_by_facets(self._all_entries(self.root_dir), artist=artist, style=style, category=category)
         if source is not None:
             entries = [e for e in entries if e.source.kind == source]
         if favourite_only is True:
@@ -914,7 +1373,8 @@ class SongLibrary:
     def add(self, *, title: str, source: SongSource, id: str | None = None, artist: str = "",
             duration_seconds: float | None = None, key=None, capo: int = 0, tags=(), favourite: bool = False,
             notes: str = "", song=None, analysis=None, audio_source_path: str | None = None,
-            keep_audio: bool = True, max_import_minutes: int | None = None, cancel=None) -> LibraryEntry:
+            keep_audio: bool = True, max_import_minutes: int | None = None, cancel=None,
+            style: str | None = None) -> LibraryEntry:
         """Adds a song. A YouTube video already in the library (downloaded or recorded with
         Listen) gives the existing entry instead of a duplicate.
 
@@ -976,6 +1436,7 @@ class SongLibrary:
                 favourite=favourite,
                 notes=notes,
                 audio_file=audio_file,
+                style=normalize_style(style),
             )
             with self.lock():
                 if video_id is not None:

@@ -69,7 +69,7 @@ def sine(seconds: float, rate: int, freq: float = 440.0, amp: float = 0.5, chann
 
 
 def gst_encode(path: str, enc: str, seconds: float = 2.0, rate: int = 44100, channels: int = 2,
-               title: str | None = None) -> bool:
+               title: str | None = None, genre: str | None = None) -> bool:
     """Write an encoded test file with GStreamer (``flac``, ``ogg``, ``m4a``). False when an encoder is missing."""
     from engine.decode import gst
     Gst = gst()
@@ -82,7 +82,8 @@ def gst_encode(path: str, enc: str, seconds: float = 2.0, rate: int = 44100, cha
         if Gst.ElementFactory.find(f) is None:
             return False
     n = int(seconds * rate / 1024)
-    tag = (f'! taginject tags="title=\\"{title}\\"" ' if title and Gst.ElementFactory.find("taginject") else "")
+    tags = ",".join(f'{k}=\\"{v}\\"' for k, v in (("title", title), ("genre", genre)) if v)
+    tag = (f'! taginject tags="{tags}" ' if tags and Gst.ElementFactory.find("taginject") else "")
     desc = (f"audiotestsrc num-buffers={n} samplesperbuffer=1024 wave=sine freq=440 volume=0.4 "
             f"! audio/x-raw,rate={rate},channels={channels} ! audioconvert {tag}! " + " ! ".join(chains)
             + f" ! filesink location=\"{path}\"")

@@ -111,10 +111,36 @@ def error_text(e) -> str:
         return trf("The AI failed: {0}", [message])
     library_error = getattr(core, "LibraryError", None)
     if library_error is not None and isinstance(e, library_error):
+        if code == "category_exists":
+            return tr("There is a category with this name already.")
+        if code == "invalid_category_name":
+            return tr("A category name has 1 to 40 characters.")
+        if code == "too_many_categories":
+            return tr("That is more categories than a library or song can have.")
+        if code == "invalid_style":
+            return tr("A style has 1 to 40 characters.")
         return message or str(e)
     if type(e).__name__ in ("FormatError", "FormatException", "JSONDecodeError"):
         return tr("The AI’s answer could not be used.")
     return str(e)
+
+
+def style_label(style) -> str:
+    """A song's style as shown: a built-in key translated, an own text as it is ('' for none)."""
+    if not style:
+        return ""
+    names = getattr(core, "BUILT_IN_STYLE_NAMES", {})
+    if style not in names:
+        return str(style)
+    return tr("Children’s songs") if style == "children" else tr(names[style])
+
+
+def group_label(group) -> str:
+    """A Library group card's name: the artist, the style (translated), the category; "No …" for the rest."""
+    by = getattr(getattr(group, "by", None), "value", "")
+    if group.is_none:
+        return {"artist": tr("No artist"), "style": tr("No style"), "category": tr("No category")}.get(by, "")
+    return style_label(group.name) if by == "style" else group.name
 
 
 def mic_button_texts() -> list[str]:

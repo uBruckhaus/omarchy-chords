@@ -21,8 +21,8 @@ from datetime import datetime
 from ui import core_bridge as core
 from ui.core_bridge import (EngineError, EventStream, call_maybe_async, naming_of, song_has_lyrics,
                             tr, trf)
-from chords.settings import ai_effective, clamp_practice_speed, practice_speed_limits
-from ui.labels import error_text
+from chords.settings import MAX_COLLAPSED_GROUPS, ai_effective, clamp_practice_speed, practice_speed_limits
+from ui.labels import error_text, style_label
 
 # --- async plumbing ------------------------------------------------------------------------------
 
@@ -400,11 +400,12 @@ class _CancellableEngine:
         return call
 
 
-def filter_entries(entries, search=None, sort=None, tag=None, source=None, favourite_only=None) -> list:
+def filter_entries(entries, search=None, sort=None, tag=None, source=None, favourite_only=None, artist=None,
+                   style=None, category=None) -> list:
     """``SongLibrary.list``'s search, filters and sort order on entries already read (the same
-    rules: search in title, artist, notes and tags; the tag case-blind; last played first, then
-    never played by date added)."""
-    out = list(entries)
+    rules: search in title, artist, notes and tags; the tag case-blind; artist and style any case,
+    category an id; last played first, then never played by date added)."""
+    out = core.filter_by_facets(entries, artist=artist, style=style, category=category)
     if source is not None:
         out = [e for e in out if e.source.kind == source]
     if favourite_only is True:
@@ -482,6 +483,19 @@ class ChordsModel(ChangeNotifier):
         #: filter chips work on it in memory; a library change (refresh()) reads it again
         self.all_entries: list = []
         self._scanned = False
+        # Library groups (docs/library-groups.md): the drop-down filters ('' = All: an artist's or
+        # style's lower-case key, a category id), the grouping, the collapsed cards ("<kind>:<key>"),
+        # the categories and the drop-downs' values (both read at the last scan, like all_entries)
+        self.filter_artist = s.get("library_filter_artist") or ""
+        self.filter_style = s.get("library_filter_style") or ""
+        self.filter_category = s.get("library_filter_category") or ""
+        self.group_by = core.LibraryGroupBy.parse(s.get("library_group"))
+        self.collapsed_groups: list = list(s.get("library_collapsed_groups") or [])
+        self.categories: list = []
+        self.categories_ok = True
+        self.facets: dict = {"artists": [], "styles": [], "categories": []}
+        #: the shown songs in their group cards (one group with every song when not grouping)
+        self.groups: list = []
 
         # notices (Dart: a broadcast Stream<Notice>)
         self.notices = EventStream()
@@ -718,14 +732,20 @@ class ChordsModel(ChangeNotifier):
                 self._scanned = True
                 self.all_tags = {t for e in everything for t in e.tags}
                 self._youtube_ids = {y for y in (self._youtube_id_of(e) for e in everything) if y}
+                self.categories, self.categories_ok = self.library.read_categories()
+                self.facets = core.library_facets(everything, self.categories)
+                self._drop_gone_filters()
             everything = self.all_entries
             # a tag nobody has any more stops filtering first
             if self.tag is not None and self.tag not in self.all_tags:
                 self.tag = None
             importing = self.job.entry_id if self.job else None
             listed = filter_entries(everything, search=self.query, sort=self.sort, tag=self.tag,
-                                    source=self.source, favourite_only=self.favourites)
+                                    source=self.source, favourite_only=self.favourites, artist=self.filter_artist,
+                                    style=self.filter_style, category=self.filter_category)
             self.entries = [e for e in listed if e.id != importing]
+            self.groups = core.group_entries(self.entries, self.group_by, categories=self.categories,
+                                             sort_name=lambda g: style_label(g.name) if g.by.value == "style" else g.name)
             if sizes or self.disk_usage == 0:
                 self.disk_usage = self.library.total_size_bytes()
         except Exception as e:  # noqa: BLE001
@@ -770,6 +790,160 @@ class ChordsModel(ChangeNotifier):
         self.source = source if source is not None else self.source
         self.favourites = favourites if favourites is not None else self.favourites
         self.refresh(sizes=False, rescan=False)
+
+    # --- Library groups: filters, grouping, collapsed cards, styles, categories ------------------------
+    @property
+    def filtering(self) -> bool:
+        """A search, a chip or a drop-down narrows the list."""
+        return bool(self.query) or self.tag is not None or self.source is not None or self.favourites or \
+            bool(self.filter_artist or self.filter_style or self.filter_category)
+
+    def _drop_gone_filters(self) -> None:
+        """A drop-down filter whose value no longer exists in the library is cleared (and saved)."""
+        present = {
+            "library_filter_artist": ("filter_artist", {f.key for f in self.facets["artists"]}),
+            "library_filter_style": ("filter_style", {f.key for f in self.facets["styles"]}),
+            "library_filter_category": ("filter_category", {f.key for f in self.facets["categories"]}),
+        }
+        for key, (attr, values) in present.items():
+            value = getattr(self, attr)
+            if value and value not in values:
+                setattr(self, attr, "")
+                self._save_setting(key, "")
+
+    def _save_setting(self, key: str, value) -> None:
+        try:
+            self.services.settings.set(key, value)
+        except Exception:  # noqa: BLE001 - shown anyway, saved next time
+            pass
+
+    def set_library_filter(self, artist=None, style=None, category=None) -> None:
+        """The Artist / Style / Category drop-downs ('' = All): remembered in the settings."""
+        for key, attr, value in (("library_filter_artist", "filter_artist", artist),
+                                 ("library_filter_style", "filter_style", style),
+                                 ("library_filter_category", "filter_category", category)):
+            if value is None:
+                continue
+            value = str(value)
+            if attr == "filter_artist":
+                value = core.artist_key(value)
+            elif attr == "filter_style":
+                value = core.style_key(value)
+            if value != getattr(self, attr):
+                setattr(self, attr, value)
+                self._save_setting(key, value)
+        self.refresh(sizes=False, rescan=False)
+
+    def clear_library_filters(self) -> None:
+        self.set_library_filter(artist="", style="", category="")
+
+    def set_group_by(self, by) -> None:
+        """Group by None / Artist / Style / Category (setting ``library_group``)."""
+        g = by if isinstance(by, core.LibraryGroupBy) else core.LibraryGroupBy.parse(by)
+        if g != self.group_by:
+            self.group_by = g
+            self._save_setting("library_group", g.value)
+        self.refresh(sizes=False, rescan=False)
+
+    def is_group_collapsed(self, group) -> bool:
+        return group.collapse_key in self.collapsed_groups
+
+    def set_group_collapsed(self, group, collapsed: bool) -> None:
+        """A group card folded or opened: remembered per kind and name (the newest 500)."""
+        key = group if isinstance(group, str) else group.collapse_key
+        keys = [k for k in self.collapsed_groups if k != key]
+        if collapsed:
+            keys.append(key)
+        keys = keys[-MAX_COLLAPSED_GROUPS:]
+        if keys != self.collapsed_groups:
+            self.collapsed_groups = keys
+            # a very long artist or style is folded for this session only (the setting keeps 300 characters)
+            self._save_setting("library_collapsed_groups", [k for k in keys if len(k) <= 300])
+        self.notify_listeners()
+
+    def category_by_id(self, cid: str):
+        return next((c for c in self.categories if c.id == cid), None)
+
+    def set_style(self, id: str, style: str | None) -> None:  # noqa: A002
+        """Style… of a song: a built-in key, an own text, or None."""
+        try:
+            self.library.set_style(id, style)
+        except Exception as e:  # noqa: BLE001
+            self.notice(error_text(e))
+        if self.current_id == id:
+            self._reload_current()
+        self.refresh(sizes=False)
+
+    def set_categories(self, id: str, ids) -> None:  # noqa: A002
+        """Categories… of a song (ids of existing categories)."""
+        try:
+            self.library.set_categories(id, list(ids))
+        except Exception as e:  # noqa: BLE001
+            self.notice(error_text(e))
+        if self.current_id == id:
+            self._reload_current()
+        self.refresh(sizes=False)
+
+    def add_category(self, name: str, color: str | None = None):
+        """A new category (None when refused: the notice says why)."""
+        try:
+            c = self.library.add_category(name, color=color)
+        except Exception as e:  # noqa: BLE001
+            self.notice(error_text(e))
+            c = None
+        self.refresh(sizes=False)
+        return c
+
+    def rename_category(self, cid: str, name: str) -> bool:
+        try:
+            self.library.rename_category(cid, name)
+            ok = True
+        except Exception as e:  # noqa: BLE001
+            self.notice(error_text(e))
+            ok = False
+        self.refresh(sizes=False)
+        return ok
+
+    def set_category_color(self, cid: str, color: str | None) -> None:
+        try:
+            self.library.set_category_color(cid, color)
+        except Exception as e:  # noqa: BLE001
+            self.notice(error_text(e))
+        self.refresh(sizes=False)
+
+    def move_category(self, cid: str, delta: int) -> None:
+        try:
+            self.library.move_category(cid, delta)
+        except Exception as e:  # noqa: BLE001
+            self.notice(error_text(e))
+        self.refresh(sizes=False)
+
+    def category_song_count(self, cid: str) -> int:
+        """Songs in a category (from the list read at the last scan)."""
+        return sum(1 for e in self.all_entries if cid in e.categories)
+
+    def delete_category(self, cid: str) -> int:
+        """Deletes a category and takes it off every song; returns how many songs lost it."""
+        try:
+            n = self.library.delete_category(cid)
+        except Exception as e:  # noqa: BLE001
+            self.notice(error_text(e))
+            n = 0
+        self.set_group_collapsed(f"category:{cid}", False)
+        if self.current_id is not None:
+            self._reload_current()
+        self.refresh(sizes=False)
+        return n
+
+    def _style_from_genre(self, entry, genre) -> None:
+        """An imported file's genre tag becomes the song's style (never over one already set)."""
+        style = core.style_from_genre(genre)
+        if style is None or entry.style is not None:
+            return
+        try:
+            self.library.set_style(entry.id, style)
+        except Exception:  # noqa: BLE001 - the user can set it with Style…
+            pass
 
     # --- notices ----------------------------------------------------------------------------------------
     def notice(self, text: str, action: str | None = None, on_action=None) -> None:
@@ -937,6 +1111,7 @@ class ChordsModel(ChangeNotifier):
             self._loaded = entry.id
             if entry.has_audio:
                 entry = self.library.attach_audio_file(entry.id, entry.audio_file, duration_seconds=loaded.duration)
+            self._style_from_genre(entry, getattr(loaded, "genre", None))
             await self._analyse(j, entry)
         except Exception as e:  # noqa: BLE001
             if j.cancelled:
@@ -1300,7 +1475,7 @@ class ChordsModel(ChangeNotifier):
                 return
             song = result.to_song(title=title, artist=artist)
             entry = self.library.add(title=title, artist=artist, source=core.SongSource(kind=_enum("SourceKind", "ai")),
-                                     song=song)
+                                     song=song, style=getattr(result, "style", None))
             if self.suggested_videos_query == video_query:
                 self.suggested_videos_for_id = entry.id
             self._end_job()

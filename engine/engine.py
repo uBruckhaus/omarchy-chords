@@ -69,6 +69,8 @@ class Track:
     channels: int
     audio_path: str
     title: str | None = None
+    #: Local files only: the file's genre tag (at most 80 characters), for the Library's style.
+    genre: str | None = None
     #: YouTube only: True when ``audio.m4a`` already existed (no download).
     reused: bool | None = None
     #: ``"capture"`` for a Listen recording.
@@ -471,17 +473,20 @@ class Engine:
             audio_path = path
         return Track(mono=dec.mono_22050, stereo=dec.stereo, stereo_rate=dec.stereo_rate,
                      duration=dec.duration, sample_rate=dec.sample_rate, channels=dec.channels,
-                     audio_path=audio_path, title=yt_title or dec.title, reused=reused)
+                     audio_path=audio_path, title=yt_title or dec.title, reused=reused,
+                     genre=dec.genre if source[0] == "file" else None)
 
     def install_track(self, track: Track, v: dict) -> None:
         """Make ``track`` the current one and hand it to the player. Adds the
-        optional reply fields (``title``, ``reused``, ``source``) to ``v``."""
+        optional reply fields (``title``, ``genre``, ``reused``, ``source``) to ``v``."""
         with self._mix_lock:
             if self._mix_cancel is not None:
                 self._mix_cancel.set()
                 self._mix_cancel = None
         if track.title is not None:
             v["title"] = track.title
+        if track.genre is not None:
+            v["genre"] = track.genre
         if track.reused is not None:
             v["reused"] = track.reused
         if track.source is not None:

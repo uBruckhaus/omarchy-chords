@@ -127,12 +127,19 @@ class EngineLoadResult:
     sample_rate: int
     audio_path: str
     title: str | None = None
+    #: a local file's genre tag (at most MAX_GENRE_CHARS characters), None when it has none
+    genre: str | None = None
+
+    #: The longest genre a reply may carry (longer ones are cut).
+    MAX_GENRE_CHARS = 80
 
     def to_json(self) -> dict:
         out = {}
         if self.title is not None:
             out["title"] = self.title
         out.update({"duration": self.duration, "sample_rate": self.sample_rate, "audio_path": self.audio_path})
+        if self.genre is not None:
+            out["genre"] = self.genre
         return out
 
     @classmethod
@@ -150,7 +157,12 @@ class EngineLoadResult:
         rate = int(rate)
         if not math.isfinite(duration) or duration < 0 or rate <= 0:
             raise EngineError("protocol", f"Invalid load reply values: {data}")
-        return cls(title=title, duration=duration, sample_rate=rate, audio_path=audio_path)
+        # optional and additive (older engines have none): anything but a non-blank string is none
+        raw_genre = data.get("genre")
+        genre = None
+        if isinstance(raw_genre, str) and raw_genre.strip():
+            genre = raw_genre.strip()[:cls.MAX_GENRE_CHARS].strip()
+        return cls(title=title, duration=duration, sample_rate=rate, audio_path=audio_path, genre=genre)
 
 
 class EngineProgressStage(enum.Enum):

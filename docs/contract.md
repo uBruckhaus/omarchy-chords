@@ -58,7 +58,10 @@ shape, file-safety rules, process rules (exit on stdin EOF/`quit`, `PR_SET_PDEAT
 
 - `engine/decode.py`: GStreamer `uridecodebin ! audioconvert ! audioresample ! appsink`
   (F32LE). Gives `Decoded(mono_22050: array('f'), stereo: array('f') | None, stereo_rate: int,
-  duration: float, sample_rate: int, channels: int)`.
+  duration: float, sample_rate: int, channels: int, title: str | None, genre: str | None)`. `genre` is the
+  file's first `GST_TAG_GENRE` (control characters dropped, trimmed, at most 80 characters); the `load`
+  reply carries it as the optional field `genre` for local files only and only when the file has one
+  (additive, as in Maprisma Chords' engine README; the window maps it to a Library style).
 - `engine/player.py`: `playbin3` (or a pipeline) with `scaletempo` so speed 0.4…1.2 keeps the pitch
   (seek with `rate`, also above 1; `speed` takes `factor` 0.4…1.2, anything else is `bad_request`, the
   same range as Maprisma Chords' engine; Practice offers 0.5…1.0 unless Settings › Practice and export ›
@@ -102,7 +105,19 @@ formats, tab, melody, band, library, paths, i18n, cli). Paths of this plugin (no
 | F12 shots | `~/Pictures/Chords/` |
 
 `chords/cli.py` + `chords-core` launcher: the same commands as `cli.dart` (parse, simplify, shape,
-library list/show/add/rename/tag/favourite/delete/undo/trash/remove-audio/size).
+library list/show/add/rename/tag/favourite/style/categories/category/delete/undo/trash/remove-audio/size).
+
+**Library groups** (`docs/library-groups.md`, shared with Maprisma Chords; the format must stay identical):
+`entry.json` optional `"style"` (built-in key or own text, 1–40 chars) and `"categories"` (≤ 20 ids, written
+only when non-empty; a broken value reads as none, unknown ids are dropped on the entry's next write while
+`categories.json` reads fine), `<library>/categories.json` `{"version": 1, "categories": [{"id": "c-<12 hex>",
+"name", "color": "#rrggbb"|null}]}` (≤ 200, file order = display order, written atomically 0600 under the
+library lock, read bounded without symlinks; a broken file reads as none and is not overwritten until the user
+changes the categories). Settings `library_group` (`none|artist|style|category`), `library_filter_artist` /
+`_style` / `_category` (`""` = All, else the lower-case artist, the lower-case style, a category id),
+`library_collapsed_groups` (`"<kind>:<key>"`, ≤ 500, keys over 300 characters only for the session).
+Code: `chords/styles.py` (port of styles.dart), `chords/library.py` (categories, groups, facets),
+`ui/library_groups.py` (port of library_groups.dart: drop-downs, group cards, dialogs).
 
 `chords/i18n.py`: `tr(text, **args)` keyed by the **English text** like the original catalogs; 8 languages
 (en de fr es it pt nl pl); language = setting, else system (LC_ALL/LC_MESSAGES/LANG), else en. Catalogs in

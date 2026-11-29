@@ -7,6 +7,7 @@
   shape <chord> [--open on|off]
   library list [--search Q] [--sort added|added_asc|title|title_desc|last_played]
                [--tag T] [--source youtube|file|paste|ai|capture] [--favourite]
+               [--artist A] [--style S] [--category <id|name>] [--group artist|style|category]
   library show <id>
   library add --title T [--artist A] [--source paste|file|youtube|ai] [--url U]
               [--file F] [--text <sheet>] [--audio <path>] [--no-keep-audio]
@@ -14,6 +15,13 @@
   library rename <id> [--title T] [--artist A]
   library tag <id> [--add T] [--remove T] [--set T1,T2]
   library favourite <id> [on|off]
+  library style <id> <style|none>
+  library categories <id> <category id|name>...   (none clears)
+  library category list
+  library category add <name> [--color #rrggbb]
+  library category rename <id|name> <new name>
+  library category color <id|name> <#rrggbb|none>
+  library category delete <id|name>
   library delete <id>
   library undo <id>
   library trash
@@ -37,8 +45,8 @@ if not __package__:  # run as a script (``python3 -I chords/cli.py``): make ``ch
 
 from chords.files import read_regular_bytes  # noqa: E402
 from chords.formats import ChordPro, ChordsOverLyrics, SheetFormat, detect_format, parse_sheet  # noqa: E402
-from chords.library import (SUPPORTED_AUDIO_EXTENSIONS, LibraryError, LibrarySort, SongLibrary,  # noqa: E402
-                            SongSource, SourceKind)
+from chords.library import (SUPPORTED_AUDIO_EXTENSIONS, LibraryError, LibraryGroupBy, LibrarySort,  # noqa: E402
+                            SongLibrary, SongSource, SourceKind, group_entries)
 from chords.paths import ChordsPaths  # noqa: E402
 from chords.shapes import GuitarShapes  # noqa: E402
 from chords.simplifier import Simplifier  # noqa: E402
@@ -262,9 +270,23 @@ def _library_command(args: CliArgs, library: SongLibrary, paths: ChordsPaths | N
             raise UsageError(f'Unknown --sort "{sort_name}"')
         source = SourceKind.parse(args.one("source")) if args.has("source") else None
         fav_only = _parse_on_off(args.one("favourite"), "--favourite") if args.has("favourite") else None
+        category = None
+        if args.has("category"):
+            category = _require_category(library, args.one("category")).id
+        group = args.one("group")
+        by = None
+        if group is not None:
+            by = LibraryGroupBy.parse(group.lower())
+            if by == LibraryGroupBy.none:
+                raise UsageError("--group must be artist, style or category")
         entries = library.list(search=args.one("search"), sort=_SORTS[sort_name], tag=args.one("tag"),
-                               source=source, favourite_only=fav_only)
-        return {"entries": [e.to_json() for e in entries]}
+                               source=source, favourite_only=fav_only, artist=args.one("artist"),
+                               style=args.one("style"), category=category)
+        out = {"entries": [e.to_json() for e in entries]}
+        if by is not None:
+            out["group"] = by.value
+            out["groups"] = [g.to_json() for g in group_entries(entries, by, categories=library.categories())]
+        return out
 
     if sub == "show":
         eid = require_id()
@@ -341,6 +363,27 @@ def _library_command(args: CliArgs, library: SongLibrary, paths: ChordsPaths | N
             updated = library.toggle_favourite(eid)
         return {"entry": updated.to_json()}
 
+    if sub == "style":
+        eid = require_id()
+        if len(args.words) < 4:
+            raise UsageError("library style <id> <style|none>")
+        raw = " ".join(args.words[3:])
+        return {"entry": library.set_style(eid, None if raw.strip().lower() == "none" else raw).to_json()}
+
+    if sub == "categories":
+        eid = require_id()
+        if len(args.words) < 4:
+            raise UsageError("library categories <id> <category id|name>... (none clears)")
+        names = args.words[3:]
+        if len(names) == 1 and names[0].strip().lower() == "none":
+            ids = []
+        else:
+            ids = [_require_category(library, n).id for n in names]
+        return {"entry": library.set_categories(eid, ids).to_json()}
+
+    if sub == "category":
+        return _category_command(args, library)
+
     if sub == "delete":
         eid = require_id()
         library.delete(eid)
@@ -362,6 +405,52 @@ def _library_command(args: CliArgs, library: SongLibrary, paths: ChordsPaths | N
         return {"total_size_bytes": library.total_size_bytes()}
 
     raise UsageError(f'Unknown library subcommand "{sub}"')
+
+
+def _require_category(library: SongLibrary, id_or_name: str):
+    found = library.find_category(id_or_name)
+    if found is None:
+        raise LibraryError("category_not_found", f"No such category: {id_or_name}")
+    return found
+
+
+def _category_command(args: CliArgs, library: SongLibrary) -> dict:
+    sub = args.words[2] if len(args.words) > 2 else "list"
+
+    def word(index: int, usage: str) -> str:
+        if len(args.words) <= index:
+            raise UsageError(usage)
+        return args.words[index]
+
+    if sub == "list":
+        categories, ok = library.read_categories()
+        out = {"categories": [{**c.to_json(), "songs": library.category_song_count(c.id)} for c in categories]}
+        if not ok:
+            out["broken"] = True
+        return out
+    if sub == "add":
+        name = " ".join(args.words[3:])
+        if not name.strip():
+            raise UsageError("library category add <name> [--color #rrggbb]")
+        color = args.one("color")
+        return {"category": library.add_category(
+            name, color=None if color is None or color.lower() == "none" else color).to_json()}
+    if sub == "rename":
+        usage = "library category rename <id|name> <new name>"
+        which = word(3, usage)
+        name = " ".join(args.words[4:])
+        if not name.strip():
+            raise UsageError(usage)
+        return {"category": library.rename_category(which, name).to_json()}
+    if sub in ("color", "colour"):
+        usage = "library category color <id|name> <#rrggbb|none>"
+        which = word(3, usage)
+        color = word(4, usage)
+        return {"category": library.set_category_color(which, None if color.lower() == "none" else color).to_json()}
+    if sub == "delete":
+        found = _require_category(library, word(3, "library category delete <id|name>"))
+        return {"deleted": found.id, "songs": library.delete_category(found.id)}
+    raise UsageError(f'Unknown library category subcommand "{sub}" (expected list|add|rename|color|delete)')
 
 
 def main(argv=None) -> int:

@@ -246,7 +246,7 @@ class ChordsAiTest(TempState):
 
         def ask(helper_id, prompt, schema, task):
             used.append((helper_id, task))
-            self.assertEqual(schema["required"], ["key", "capo", "tempo", "sections"])
+            self.assertEqual(schema["required"], ["key", "capo", "tempo", "style", "sections"])
             return LOOKUP_ANSWER
 
         ai = ChordsAi(helper=lambda: "codex", enabled=lambda: True, ask_override=ask,

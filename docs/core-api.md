@@ -62,12 +62,29 @@ FormatException/ArgumentError/RangeError → ValueError.
   "normal" / "wide"), valid_practice_speed(v, range="wide"), PRACTICE_SPEED_MIN/MAX, LibrarySort.{added_desc,added_asc,title_asc,title_desc,
   last_played_desc}, LibraryError(code, message), SUPPORTED_AUDIO_EXTENSIONS, extract_youtube_video_id,
   normalize_youtube_url, find_youtube_url, is_youtube_host_url.
+- chords.styles: BUILT_IN_STYLES (20 keys), BUILT_IN_STYLE_NAMES, MAX_STYLE_CHARS (40), normalize_style(raw) (key, English
+  name → key, own text 1–40 chars, else None), is_built_in_style, style_key (lower case), style_from_genre(genre)
+  (known genre → key, else a word inside it, else own text; "(17)" → None).
+- chords.library groups (docs/library-groups.md): LibraryEntry.style / .categories (tuple of ids);
+  SongLibrary.read_categories() → (list, ok), categories(), categories_file, find_category(id|name),
+  add_category(name, color=None), rename_category, set_category_color(id|name, "#rrggbb"|None),
+  move_category(id|name, delta), category_song_count(id), delete_category(id|name) → songs that lost it,
+  set_style(id, style|None), set_categories(id, ids), list(..., artist, style, category), add(..., style);
+  LibraryCategory(id, name, color), parse_categories_json, categories_json_text, valid_category_id,
+  normalize_category_name, normalize_category_color (LibraryError invalid_color), MAX_CATEGORIES 200,
+  MAX_SONG_CATEGORIES 20, MAX_CATEGORY_NAME_CHARS 40; LibraryGroupBy{none,artist,style,category}.parse,
+  artist_key, LibraryGroup(by, key, name, entries, category) .is_none/.collapse_key/.to_json,
+  group_entries(entries, by, categories=(), sort_name=None), FacetValue(key, name, count),
+  library_facets(entries, categories) → {"artists", "styles", "categories"}, filter_by_facets(entries, artist,
+  style, category). Errors: category_not_found, category_exists, invalid_category_name, too_many_categories,
+  invalid_style, invalid_color.
 - chords.engine (no process): EngineProtocol(max_line_chars) request(cmd, params)→(id, line), feed(chunk)→[("event",
   ev)|("reply", id, dict|EngineError)]; load/melody/band/loop/capture_start/youtube_search params builders, check_seek,
   check_speed (SPEED_MIN 0.4 … SPEED_MAX 1.2); decode_hello/load/analysis/melody/band/videos; ProgressEvent, PositionEvent, CaptureEvent,
   CaptureStoppedEvent, EngineExitedEvent; EngineError, EngineHello, EngineLoadResult, YouTubeVideo; timeout_for,
   COMMAND_TIMEOUTS; FakeEngine (sync); constants DEFAULT_MAX_IMPORT_MINUTES, MAX_IMPORT_MINUTE_CHOICES,
-  DEFAULT_CAPTURE_SECONDS, MAX_CAPTURE_SECONDS, CAPTURE_STOP_REASONS.
+  DEFAULT_CAPTURE_SECONDS, MAX_CAPTURE_SECONDS, CAPTURE_STOP_REASONS. EngineLoadResult.genre (optional, ≤ 80
+  chars, MAX_GENRE_CHARS).
   Timeouts of long jobs (CR H1): ProgressWatchdog(cmd, idle=None, clock=time.monotonic) for load/analyse/melody/band =
   an idle timeout, "IDLE_TIMEOUTS[cmd] seconds without progress" (load 120 s, analyse/melody/band 240 s), counted
   from the request and reset by note(ProgressEvent) when the stage belongs to cmd (PROGRESS_STAGES: load =
@@ -86,7 +103,7 @@ FormatException/ArgumentError/RangeError → ValueError.
 - chords.i18n: tr(text, *values, **named) (no args → unchanged template), trf(text, values), trn(one, other, count,
   *values), configure_language(setting, env=None), set_language, language(), LANGUAGES, system_language.
 - chords.ai.ask_ai: ChordsAi(helper=lambda, enabled=lambda, runner=None, web=False) blocking .lookup_song(title,
-  artist) → SongLookupResult(.to_song(title, artist)), .check_detection(timeline, key, tempo_bpm) →
+  artist) → SongLookupResult(.to_song(title, artist), .style: a built-in style key or None), .check_detection(timeline, key, tempo_bpm) →
   CheckDetectionResult(.apply_to(timeline)), .beginner_tips(chords, key, tempo_bpm, capo) → BeginnerTipsResult,
   .guitar_coach(question, ...), .list_helpers(), .resolve_helper(), .cancel(); AskError, prompts.FormatError;
   run_in_background(func, done, *a) — done runs on the worker thread → wrap in GLib.idle_add; helper_states().

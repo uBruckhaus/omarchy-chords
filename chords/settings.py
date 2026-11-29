@@ -27,9 +27,14 @@ from .files import (FileLock, atomic_private_write, chmod_path, make_private_fol
 
 __all__ = ["SETTING_DEFAULTS", "LANGUAGES", "Settings", "SettingsStore", "default_file", "MAX_SETTINGS_BYTES",
            "ai_effective", "PRACTICE_SPEED_RANGES", "DEFAULT_SPEED_CHOICES", "practice_speed_limits",
-           "clamp_practice_speed"]
+           "clamp_practice_speed", "MAX_COLLAPSED_GROUPS"]
 
 MAX_SETTINGS_BYTES = 256 * 1024
+#: At most this many collapsed Library group cards are remembered (``library_collapsed_groups``).
+MAX_COLLAPSED_GROUPS = 500
+_MAX_FILTER_CHARS = 200
+_MAX_COLLAPSED_KEY_CHARS = 300
+_LIBRARY_FILTERS = ("library_filter_artist", "library_filter_style", "library_filter_category")
 
 SETTING_DEFAULTS: dict = {
     "language": "auto",
@@ -48,6 +53,14 @@ SETTING_DEFAULTS: dict = {
     "keep_audio": True,
     "max_import_minutes": 30,
     "library_sort": "added",
+    # Library groups (docs/library-groups.md): group by none|artist|style|category; the drop-down
+    # filters ("" = All: an artist's or style's lower-case key, a category id); collapsed group cards
+    # as "<kind>:<key>" (at most MAX_COLLAPSED_GROUPS).
+    "library_group": "none",
+    "library_filter_artist": "",
+    "library_filter_style": "",
+    "library_filter_category": "",
+    "library_collapsed_groups": [],
     "timeline_chords": True,
     "timeline_solo": True,
     "timeline_notation": True,
@@ -84,6 +97,7 @@ _CHOICES = {
     "chord_mode": {"guitar", "piano", "bass"},
     "note_capture": {"standard", "high", "max"},
     "practice_speed_range": {"normal", "wide"},
+    "library_group": {"none", "artist", "style", "category"},
 }
 #: Practice's speed range (factors): the setting ``practice_speed_range`` picks one.
 PRACTICE_SPEED_RANGES = {"normal": (0.5, 1.0), "wide": (0.4, 1.2)}
@@ -213,6 +227,11 @@ class SettingsStore:
             return _is_int(v) and 1 <= v <= 120
         if key in ("ai_enabled", "launcher_entry"):
             return v is None or isinstance(v, bool)
+        if key in _LIBRARY_FILTERS:
+            return isinstance(v, str) and len(v) <= _MAX_FILTER_CHARS and v.isprintable()
+        if key == "library_collapsed_groups":
+            return isinstance(v, list) and len(v) <= MAX_COLLAPSED_GROUPS and all(
+                isinstance(x, str) and 0 < len(x) <= _MAX_COLLAPSED_KEY_CHARS and x.isprintable() for x in v)
         if key == "ai_helper":
             return isinstance(v, str) and len(v) <= 128 and all(c.isprintable() for c in v)
         if key == "window_size":

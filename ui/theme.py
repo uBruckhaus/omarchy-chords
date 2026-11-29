@@ -386,6 +386,17 @@ separator.chords-rule {{ background: {outline}; min-height: 1px; min-width: 1px;
 .chords-root button.chords-chip:hover {{ background: alpha({ac}, 0.08); }}
 .chords-root button.chords-chip:checked:hover {{ background: {sel}; }}
 .chords-root button.chords-chip image, .chords-root button.chords-chip .chords-glyph {{ color: {at}; }}
+.chords-root menubutton.chords-filter > button {{ background: transparent; border: 1px solid {outline}; color: {fg};
+    border-radius: {s}px; min-height: 28px; padding: 0 8px; font-size: 12px; }}
+.chords-root menubutton.chords-filter > button:hover {{ background: alpha({ac}, 0.08); }}
+.chords-root menubutton.chords-filter.chords-filter-on > button {{ background: {sel}; border-color: {sel}; }}
+.chords-root menubutton.chords-filter image, .chords-root menubutton.chords-filter .chords-glyph {{ color: {dim}; }}
+.chords-group-card {{ background: {lowest}; border: 1px solid alpha({outline}, 0.8); border-radius: {r}px; }}
+.chords-root button.chords-group-head {{ background: transparent; border: none; border-radius: 0; padding: 6px 12px;
+    min-height: 36px; }}
+.chords-root button.chords-group-head:hover {{ background: alpha({fg}, 0.05); }}
+.chords-root button.chords-filled.chords-danger-filled {{ background: {red}; color: {bg}; }}
+.chords-cat-tag {{ border: 1px solid {outline}; border-radius: {s}px; padding: 1px 7px; font-size: 11px; }}
 .chords-root entry, .chords-root textview.chords-field, .chords-root spinbutton {{ background: {cont}; color: {fg}; border-radius: {c}px;
     border: 1px solid transparent; box-shadow: none; min-height: 32px; outline: none; }}
 .chords-root entry:focus-within {{ border-color: {ac}; }}

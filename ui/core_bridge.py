@@ -37,7 +37,7 @@ if str(PLUGIN_DIR) not in sys.path:
 # --- the core, re-exported -------------------------------------------------------------------
 _CORE_MODULES = (
     "chords.files", "chords.theory", "chords.song", "chords.shapes", "chords.simplifier", "chords.formats",
-    "chords.tab", "chords.melody", "chords.band", "chords.library", "chords.paths", "chords.engine",
+    "chords.tab", "chords.melody", "chords.band", "chords.styles", "chords.library", "chords.paths", "chords.engine",
     "chords.line_splitter", "chords.i18n", "chords.ai.sanitize", "chords.ai.prompts", "chords.ai.ask_ai",
     "chords.ai",
 )

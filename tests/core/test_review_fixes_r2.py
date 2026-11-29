@@ -51,6 +51,10 @@ def _other_value(key, default):
         return 45
     if key == "ai_helper":
         return "codex"
+    if key.startswith("library_filter_"):
+        return "c-1a2b3c4d5e6f" if key.endswith("category") else "rock"
+    if key == "library_collapsed_groups":
+        return ["artist:the beatles", "style:"]
     raise AssertionError(f"no test value for {key}")
 
 

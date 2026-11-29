@@ -54,6 +54,8 @@ class FakeEngine:
         self.duration = 12.0
         self.videos = []
         self.analysis = None
+        #: the genre tag a loaded file reports (the engine's optional ``genre``)
+        self.genre = None
 
     def _check(self, cmd, **params):
         self.calls.append((cmd, params))
@@ -65,7 +67,7 @@ class FakeEngine:
         from ui.core_bridge import EngineLoadResult
         self._check("load", path=path, dest_dir=dest_dir)
         await asyncio.sleep(0)
-        return EngineLoadResult(duration=self.duration, sample_rate=22050, audio_path=path)
+        return EngineLoadResult(duration=self.duration, sample_rate=22050, audio_path=path, genre=self.genre)
 
     async def load_url(self, url, *, dest_dir, max_seconds=None):
         from ui.core_bridge import EngineLoadResult
@@ -148,6 +150,8 @@ class FakeAi:
     def __init__(self):
         self.cancelled = False
         self.calls = []
+        #: the style the look-up answers (SongLookupResult.style)
+        self.style = None
 
     def cancel(self):
         self.cancelled = True
@@ -157,6 +161,8 @@ class FakeAi:
         from chords.formats import parse_sheet
 
         class R:
+            style = self.style
+
             def to_song(self, title, artist):
                 return parse_sheet("{title: %s}\n[G]One [D]two [Em]three [C]four" % title).copy_with(artist=artist)
         return R()

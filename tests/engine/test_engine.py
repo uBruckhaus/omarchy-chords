@@ -183,6 +183,21 @@ class DispatchTest(EngineBase):
         h.send({"id": 9, "cmd": "pause"})
         self.assertTrue(h.reply(9)["ok"])
 
+    def test_load_reply_has_the_genre_of_a_tagged_file_only(self):
+        from .helpers import gst_encode
+        p = os.path.join(self.dir, "tagged.flac")
+        if not gst_encode(p, "flac", seconds=1.0, genre="Bossa Nova"):
+            self.skipTest("flacenc is missing")
+        h = self.harness()
+        h.send({"id": 1, "cmd": "load", "path": p, "dest_dir": self.dir})
+        r = h.reply(1)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["genre"], "Bossa Nova")
+        h.send({"id": 2, "cmd": "load", "path": self.song(), "dest_dir": self.dir})
+        r = h.reply(2)
+        self.assertTrue(r["ok"], r)
+        self.assertNotIn("genre", r)
+
     def test_busy_and_cancel(self):
         h = self.harness()
         p = os.path.join(self.dir, "long.wav")

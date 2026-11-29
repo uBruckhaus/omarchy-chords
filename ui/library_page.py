@@ -16,10 +16,14 @@ from ui import core_bridge as core  # noqa: E402
 from ui.app_look import (AppSpace, guard_text_field, button, chip, clear, css, flow, flow_add, icon, label, menu_button,  # noqa: E402
                          rule, scrolled, set_button_label, spinner, window_footer)
 from ui.core_bridge import naming_of, tr, trf  # noqa: E402
-from ui.labels import SPARKLE, duration_label, key_name, size_label, source_icon, source_label, stage_label  # noqa: E402
+from ui.labels import (SPARKLE, duration_label, key_name, size_label, source_icon, source_label, stage_label,  # noqa: E402
+                       style_label)
+from ui import library_groups as groups_ui  # noqa: E402
 
 #: The search waits this long after the last key before the list filters (in memory).
 SEARCH_DELAY_MS = 200
+#: Song rows built at once; the rest follow in idle steps of this size (big libraries stay fast).
+LAZY_ROWS = 40
 
 def dictation_command() -> str | None:
     """The dictation program the mic button drives (Superwhisper: `start` / `stop`; it types the text
@@ -69,6 +73,10 @@ class LibraryPage:
         self.model = model
         self.home = home
         self._sig = None
+        self._lazy: list = []
+        self._lazy_source = 0
+        self.cards: list = []
+        self._naming = None
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         root.add_css_class("chords-page")
 
@@ -409,6 +417,10 @@ class LibraryPage:
         head.append(self.search)
         head.append(menu_button(self._sort_entries, icon_name="view-sort-descending-symbolic", tooltip=tr("Sort")))
         box.append(head)
+        # Artist / Style / Category / Group by (docs/library-groups.md)
+        self.filters = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.append(self.filters)
+        self.filter_bar = None
         self.chips = flow(AppSpace.xs)
         box.append(self.chips)
         self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.sm, margin_top=AppSpace.xs)
@@ -447,11 +459,56 @@ class LibraryPage:
             flow_add(self.chips, chip(t, "nf:\U000F04FC", active=m.tag == t,
                                       on_toggled=lambda on, t=t: m.set_filter(tag=t) if on else m.set_filter(clear_tag=True)))
 
+    def _fill_filters(self):
+        """The drop-downs, shown while the library has songs (or one of them still filters)."""
+        m = self.model
+        clear(self.filters)
+        self.filter_bar = None
+        if not (m.all_entries or m.filter_artist or m.filter_style or m.filter_category):
+            self.filters.set_visible(False)
+            return
+        self.filter_bar = groups_ui.filter_bar(m, self.manage_categories)
+        self.filters.append(self.filter_bar)
+        self.filters.set_visible(True)
+
+    def manage_categories(self):
+        return groups_ui.manage_categories_dialog(self.home, self.model)
+
+    def _make_row(self, e):
+        return SongRow(self, e, self._naming).widget
+
+    def _cancel_lazy(self):
+        if getattr(self, "_lazy_source", 0):
+            GLib.source_remove(self._lazy_source)
+        self._lazy_source = 0
+        self._lazy = []
+
+    def _run_lazy(self, budget: int = LAZY_ROWS) -> bool:
+        """Builds the next waiting rows (or group cards' rows) up to ``budget``; True while more wait."""
+        spent = 0
+        while self._lazy and spent < budget:
+            spent += self._lazy.pop(0)() or 0
+        return bool(self._lazy)
+
+    def _lazy_tick(self):
+        if self._run_lazy():
+            return GLib.SOURCE_CONTINUE
+        self._lazy_source = 0
+        return GLib.SOURCE_REMOVE
+
+    def finish_lazy(self) -> None:
+        """Builds every waiting row now (tests, screenshots)."""
+        while self._run_lazy(10 ** 9):
+            pass
+        self._cancel_lazy()
+
     def _fill_list(self):
         m = self.model
+        self._cancel_lazy()
         clear(self.list)
+        self.cards = []
         entries = m.entries
-        filtering = bool(m.query) or m.tag is not None or m.source is not None or m.favourites
+        filtering = m.filtering
         if not entries:
             empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.sm)
             empty.add_css_class("chords-card-empty")
@@ -471,9 +528,21 @@ class LibraryPage:
                 empty.append(choose)
             self.list.append(empty)
             return
-        naming = naming_of(m.settings.get("note_names"))
-        for e in entries:
-            self.list.append(SongRow(self, e, naming).widget)
+        self._naming = naming_of(m.settings.get("note_names"))
+        if m.group_by == core.LibraryGroupBy.none:
+            def add_row(e):
+                self.list.append(self._make_row(e))
+                return 1
+            self._lazy = [lambda e=e: add_row(e) for e in entries]
+        else:
+            # every card's header at once (cheap); the rows of the open cards top first, lazily
+            for g in m.groups:
+                card = groups_ui.GroupCard(self, g, self._make_row, collapsed=m.is_group_collapsed(g))
+                self.cards.append(card)
+                self.list.append(card.widget)
+            self._lazy = [card.build_body for card in self.cards if not card.collapsed]
+        if self._run_lazy():
+            self._lazy_source = GLib.idle_add(self._lazy_tick, priority=GLib.PRIORITY_LOW)
 
     def refresh(self):
         m = self.model
@@ -501,10 +570,15 @@ class LibraryPage:
             self.open_btn.set_sensitive(not m.busy)
         # the list only when it changed (progress ticks don't rebuild the rows)
         sig = (tuple((e.id, e.title, e.artist, e.favourite, tuple(e.tags), e.has_audio, e.duration_seconds, e.capo,
-                      str(e.key)) for e in m.entries), m.query, m.tag, m.source, m.favourites, tuple(sorted(m.all_tags)),
-               m.settings.get("note_names"), m.busy)
+                      str(e.key), e.style, tuple(e.categories)) for e in m.entries), m.query, m.tag, m.source,
+               m.favourites, tuple(sorted(m.all_tags)), m.settings.get("note_names"), m.busy,
+               m.filter_artist, m.filter_style, m.filter_category, m.group_by,
+               tuple((c.id, c.name, c.color) for c in m.categories),
+               tuple((g.key, tuple(e.id for e in g.entries)) for g in m.groups),
+               tuple((k, tuple((f.key, f.name, f.count) for f in v)) for k, v in sorted(m.facets.items())))
         if sig != self._sig:
             self._sig = sig
+            self._fill_filters()
             self._fill_chips()
             self._fill_list()
             n = len(m.entries)
@@ -518,6 +592,7 @@ class LibraryPage:
 
     def dispose(self):
         self._stop_pulse()
+        self._cancel_lazy()
         self.model.remove_listener(self.refresh)
 
     # --- row actions -------------------------------------------------------------------------------------
@@ -545,6 +620,10 @@ class LibraryPage:
             from ui.home import ask_text
             ask_text(self.home, title=tr("Tags"), label_text=tr("Tags, separated by commas"), initial=", ".join(e.tags),
                      hint=tr("For example: campfire, easy, to learn"), on_done=lambda t: m.set_tags(e.id, t.split(",")))
+        elif action == "style":
+            groups_ui.style_dialog(self.home, e.style, lambda st: m.set_style(e.id, st))
+        elif action == "categories":
+            groups_ui.categories_dialog(self.home, m, e.categories, lambda ids: m.set_categories(e.id, ids))
         elif action == "favourite":
             m.toggle_favourite(e.id)
         elif action == "reanalyse":
@@ -652,6 +731,8 @@ class SongRow:
         facts = []
         if e.artist:
             facts.append(e.artist)
+        if e.style:
+            facts.append(style_label(e.style))
         if e.duration_seconds is not None:
             facts.append(duration_label(e.duration_seconds))
         if e.key is not None:
@@ -683,8 +764,17 @@ class SongRow:
         words.set_tooltip_text(" — ".join(x for x in ((e.title or tr("Untitled")), e.artist) if x))
         if facts:
             words.append(label(" · ".join(facts), "chords-dim chords-small", ellipsize=True))
-        if e.tags:
+        # the song's categories that exist (unknown ids are not shown), then its tags
+        cats = [c for c in (page.model.category_by_id(cid) for cid in e.categories) if c is not None] \
+            if page.model is not None else []
+        if e.tags or cats:
             tags = flow(AppSpace.xs)
+            for c in cats:
+                tag = Gtk.Box(spacing=4)
+                tag.add_css_class("chords-cat-tag")
+                tag.append(groups_ui.CategoryDot(c.color, 7))
+                tag.append(label(c.name))
+                flow_add(tags, tag)
             for t in e.tags:
                 flow_add(tags, label(t, "chords-tag"))
             words.append(tags)
@@ -715,6 +805,8 @@ class SongRow:
             out.append(None)
             out += [(tr("Rename…"), "document-edit-symbolic", lambda: a(e, "rename")),
                     (tr("Tags…"), "nf:\U000F04FC", lambda: a(e, "tags")),
+                    (tr("Style…"), "audio-x-generic-symbolic", lambda: a(e, "style")),
+                    (tr("Categories…"), "nf:\U000F0316", lambda: a(e, "categories")),
                     (tr("Remove from favourites") if e.favourite else tr("Add to favourites"),
                      "starred-symbolic" if e.favourite else "non-starred-symbolic", lambda: a(e, "favourite"))]
             if e.has_audio:
