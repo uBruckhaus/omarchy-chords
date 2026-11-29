@@ -38,7 +38,7 @@ __all__ = [
     "CAPTURE_STOP_REASONS", "DEFAULT_MAX_IMPORT_MINUTES", "MAX_IMPORT_MINUTE_CHOICES",
     "DEFAULT_CAPTURE_SECONDS", "MAX_CAPTURE_SECONDS", "YouTubeVideo", "EngineProtocol", "FakeEngine",
     "parse_event", "parse_reply", "encode_request", "load_params", "melody_params", "band_params",
-    "check_seek", "check_speed", "loop_params", "capture_start_params", "youtube_search_params",
+    "check_seek", "check_speed", "SPEED_MIN", "SPEED_MAX", "loop_params", "capture_start_params", "youtube_search_params",
     "decode_hello", "decode_load", "decode_analysis", "decode_melody", "decode_band", "decode_videos",
     "DEFAULT_TIMEOUT", "LOAD_TIMEOUT", "ANALYSE_TIMEOUT", "COMMAND_TIMEOUTS", "timeout_for",
     "IDLE_TIMEOUTS", "PROGRESS_STAGES", "idle_timeout_for", "request_timeout", "ProgressWatchdog",
@@ -217,6 +217,10 @@ DEFAULT_MAX_IMPORT_MINUTES = 30
 MAX_IMPORT_MINUTE_CHOICES = (15, 30, 60, 120)
 DEFAULT_CAPTURE_SECONDS = DEFAULT_MAX_IMPORT_MINUTES * 60
 MAX_CAPTURE_SECONDS = 120 * 60
+#: The engine's ``speed`` factor range (pitch kept). Practice offers 0.5…1.0 ("normal") or all of
+#: it ("wide", Settings › Practice › Practice speed range); the protocol is shared with Maprisma Chords.
+SPEED_MIN = 0.4
+SPEED_MAX = 1.2
 
 # snake_case aliases (the 1:1 rule's spelling of the Dart constants)
 capture_stop_reasons = CAPTURE_STOP_REASONS
@@ -524,8 +528,8 @@ def check_seek(position: float) -> dict:
 
 
 def check_speed(factor: float) -> dict:
-    if not _is_num(factor) or math.isnan(factor) or factor < 0.5 or factor > 1.0:
-        raise ValueError(f"speed factor must be in 0.5..1.0, got {factor}")
+    if not _is_num(factor) or math.isnan(factor) or factor < SPEED_MIN - 1e-9 or factor > SPEED_MAX + 1e-9:
+        raise ValueError(f"speed factor must be in {SPEED_MIN}..{SPEED_MAX}, got {factor}")
     return {"factor": factor}
 
 

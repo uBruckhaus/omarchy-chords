@@ -157,6 +157,73 @@ class WindowTest(unittest.TestCase):
             await asyncio.sleep(0.05)
         self.run_app(check)
 
+    def test_settings_practice_speed_range(self):
+        """Settings › Practice and export: the range choice (normal / wide, with its hint), Default speed
+        offering 40 and 120 % only under wide; back to normal the open player's speed and the shown
+        Default speed come into 50–100 % while the files keep theirs."""
+        async def check(app):
+            from gi.repository import Gtk
+            app.home.take_text("{title: Range}\n{tempo: 100}\n[G]a [C]b [D]c")
+            for _ in range(50):
+                await asyncio.sleep(0.02)
+                if app.model.has_song:
+                    break
+            p = app.model.open_practice()
+            app.home.open("settings")
+            await asyncio.sleep(0.05)
+            page = app.home.pages["settings"]
+            rng, speed = page.speed_range_dd, page.default_speed_dd
+            self.assertEqual(rng.get_name(), "settings-practice-speed-range")
+            self.assertEqual((rng.values, rng.values[rng.get_selected()]), (["normal", "wide"], "normal"))
+            items = rng.get_model()
+            self.assertEqual([items.get_string(i) for i in range(items.get_n_items())],
+                             ["50–100 % (normal)", "40–120 % (wide)"])
+            self.assertEqual(rng.get_tooltip_text(), "Wider range: slower for hard passages, faster to push "
+                                                     "yourself. The pitch stays the same.")
+            self.assertEqual((speed.values, speed.values[speed.get_selected()]), ([50, 75, 100], 100))
+            labels = []
+
+            def walk(w):
+                if isinstance(w, Gtk.Label):
+                    labels.append(w.get_label())
+                c = w.get_first_child()
+                while c is not None:
+                    walk(c)
+                    c = c.get_next_sibling()
+            walk(page.widget)
+            self.assertIn("Practice speed range", labels)
+            rng.set_selected(1)
+            await asyncio.sleep(0.1)
+            self.assertEqual(app.services.settings.read()["practice_speed_range"], "wide")
+            speed = page.default_speed_dd
+            self.assertIsNot(speed, None)
+            self.assertEqual(speed.values, [40, 50, 75, 100, 120])
+            speed.set_selected(4)
+            await asyncio.sleep(0.05)
+            self.assertEqual(app.services.settings.read()["default_speed"], 120)
+            await p.set_speed(1.2)
+            self.assertEqual(p.speed, 1.2)
+            page.speed_range_dd.set_selected(0)
+            for _ in range(20):
+                await asyncio.sleep(0.02)
+                if p.speed == 1.0:
+                    break
+            self.assertEqual(p.speed, 1.0, "the open song plays within 50–100 %")
+            s = app.services.settings.read()
+            self.assertEqual((s["practice_speed_range"], s["default_speed"]), ("normal", 120))
+            speed = page.default_speed_dd
+            self.assertEqual((speed.values, speed.values[speed.get_selected()]), ([50, 75, 100], 100),
+                             "a wide default shows clamped")
+            self.assertEqual(app.services.library.read_practice(app.model.current_id).speed, 1.2,
+                             "practice.json keeps the song's own speed")
+            page.speed_range_dd.set_selected(1)
+            for _ in range(20):
+                await asyncio.sleep(0.02)
+                if p.speed == 1.2:
+                    break
+            self.assertEqual(p.speed, 1.2, "wide again: the song's speed comes back")
+        self.run_app(check)
+
     def test_tasks_started_from_plain_gtk_callbacks(self):
         async def check(app):
             from gi.repository import GLib

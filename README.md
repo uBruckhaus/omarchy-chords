@@ -53,7 +53,10 @@ once the plugin folder is gone). Your songs, settings and exports stay where the
     or as one **Big chord** view.
   - The current chord shows as a big diagram, and the next one shows the beats left until the change.
   - Beat dots and the strumming pattern show under the chord.
-  - Speed from 50 to 100 % in 5 % steps (presets 50, 75 and 100 %); slower keeps the pitch.
+  - Speed from 50 to 100 % in 5 % steps (presets 50, 75 and 100 %); the pitch stays the same. With
+    **Settings › Practice and export › Practice speed range** set to **40–120 % (wide)** it goes from 40
+    to 120 % (presets 40, 50, 75, 100 and 120 %): slower for hard passages, faster to push yourself. Back
+    on 50–100 %, a speed outside it plays at 50 or 100 %; the song keeps its own speed for the wide range.
   - **A–B loop** (button, **L**, or Shift+drag across the lanes), previous / next phrase, an optional
     count-in, and per-instrument mutes.
   - Keys: Space plays and pauses, ← / → go a chord back or on, [ / ] (or − / +) slower and faster, L sets
@@ -61,8 +64,9 @@ once the plugin folder is gone). Your songs, settings and exports stay where the
 - **Library:** every import is kept with its audio and analysis. It has search, favourites, tags, sort,
   rename, find the chords again, remove the audio but keep the sheet, and delete with Undo.
 - **Settings:** language (8), appearance, corners, app skin, F12 screenshots, the app-launcher entry,
-  left-handed diagrams, note names (C D E, Do Re Mi, German H), default speed, count-in, timeline tooltips
-  and interval, note capture, paper size, maximum import length, keep a copy of dropped audio, and AI.
+  left-handed diagrams, note names (C D E, Do Re Mi, German H), practice speed range (50–100 % or 40–120 %),
+  default speed, count-in, timeline tooltips and interval, note capture, paper size, maximum import length,
+  keep a copy of dropped audio, and AI.
 - **Keys:** Ctrl+1 … Ctrl+6 open the pages, Ctrl+O opens a file, Ctrl+? shows every shortcut, Ctrl+W hides
   the window, Esc goes back. The sidebar can be reached with Tab and turns into an icon rail in a narrow
   window.

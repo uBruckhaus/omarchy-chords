@@ -59,8 +59,10 @@ shape, file-safety rules, process rules (exit on stdin EOF/`quit`, `PR_SET_PDEAT
 - `engine/decode.py`: GStreamer `uridecodebin ! audioconvert ! audioresample ! appsink`
   (F32LE). Gives `Decoded(mono_22050: array('f'), stereo: array('f') | None, stereo_rate: int,
   duration: float, sample_rate: int, channels: int)`.
-- `engine/player.py`: `playbin3` (or a pipeline) with `scaletempo` so speed 0.5…1.0 keeps the pitch
-  (seek with `rate`), A–B loop, `position` events every ~30 ms, `ended`, `playback_error`.
+- `engine/player.py`: `playbin3` (or a pipeline) with `scaletempo` so speed 0.4…1.2 keeps the pitch
+  (seek with `rate`, also above 1; `speed` takes `factor` 0.4…1.2, anything else is `bad_request`, the
+  same range as Maprisma Chords' engine; Practice offers 0.5…1.0 unless Settings › Practice and export ›
+  Practice speed range is "wide"), A–B loop, `position` events every ~30 ms, `ended`, `playback_error`.
 - `engine/capture.py`: Listen = record the default sink's monitor (`pipewiresrc` with
   `stream.capture.sink=true` / target the default sink, fallback `pulsesrc device=<default>.monitor`),
   48 kHz stereo WAV, `level` for RMS, silence-before-the-song skipped, stop on silence / max_seconds.

@@ -133,6 +133,47 @@ class PlayerTest(unittest.TestCase):
         self.assertLess(ts[-1], 0.6, f"half speed: {ts[-1]}")
         self.assertGreater(ts[-1], 0.2)
 
+    def test_fast_speed_runs_ahead_of_the_clock_and_loops(self):
+        """Speed 1.2 (the wide practice range): the position runs ~1.2× the wall clock, the A–B loop
+        still jumps from B back to A, and the slowest 0.4 is taken too."""
+        stamped = []
+        write = self.log.write
+
+        def stamp(s):
+            write(s)
+            stamped.append((time.monotonic(), json.loads(s)))
+        self.p.out = Out(stamp)
+        wav = os.path.join(self.dir, "long.wav")
+        if not os.path.exists(wav):
+            write_wav(wav, sine(4.0, 22050, 440.0, 0.3, channels=2), 2, 22050)
+        self.p.send("set_track", 1, wav, 4.0)
+        self.p.send("speed", 1, 1.2)
+        self.assertEqual(self.log.reply(1)["factor"], 1.2)
+        self.p.send("play", 2)
+        self.log.reply(2)
+        time.sleep(2.0)
+        pos = [(w, v["t"]) for w, v in stamped if v.get("event") == "position" and v["playing"]]
+        moving = [(w, t) for w, t in pos if 0.3 <= t <= 2.2]
+        self.assertGreater(len(moving), 10, pos)
+        (w1, t1), (w2, t2) = moving[0], moving[-1]
+        self.assertGreater(w2 - w1, 1.0)
+        rate = (t2 - t1) / (w2 - w1)
+        self.assertTrue(1.1 <= rate <= 1.32, f"position per second at 1.2×: {rate:.3f}")
+        # the A–B loop at 1.2×: back from B to A, never past B, no end
+        self.p.send("loop", 3, (0.2, 0.6))
+        self.log.reply(3)
+        n = len(stamped)
+        time.sleep(1.5)
+        ts = [v["t"] for _w, v in stamped[n:] if v.get("event") == "position" and v["playing"]]
+        self.assertTrue(ts)
+        self.assertTrue(all(0.2 - 1e-3 <= t <= 0.6 + 0.06 for t in ts), ts)
+        wraps = sum(1 for a, b in zip(ts, ts[1:]) if b < a - 0.1)
+        self.assertGreaterEqual(wraps, 2, ts)
+        self.assertFalse(self.log.events("ended"))
+        self.p.send("speed", 4, 0.4)
+        self.assertEqual(self.log.reply(4)["factor"], 0.4)
+        self.assertFalse(self.log.events("playback_error"))
+
     def test_bad_loop_is_refused(self):
         self.p.send("set_track", 1, self.wav, 2.0)
         self.p.send("loop", 1, (1.98, 5.0))

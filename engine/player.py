@@ -4,9 +4,10 @@
 ``playbin3`` plays the track's file; its audio filter is
 ``audioconvert ! equalizer-nbands ! audiopanorama ! audioconvert ! scaletempo``:
 the equalizer and the panorama carry the per-instrument mutes of ``set_mix``
-(see :mod:`engine.mixer`), ``scaletempo`` keeps the pitch at speeds 0.5…1.0
-(the speed is the seek rate). The A–B loop uses segment seeks, so the jump
-from B back to A needs no flush. The output is opened on the first ``play``
+(see :mod:`engine.mixer`), ``scaletempo`` keeps the pitch at speeds 0.4…1.2
+(the speed is the seek rate, also above 1). The A–B loop uses segment seeks,
+so the jump from B back to A needs no flush; the reported position is the
+stream time, so it runs ahead of the clock at a rate above 1. The output is opened on the first ``play``
 of a track (like the Rust engine); seeks before that only move the position.
 
 The output sink is ``autoaudiosink`` unless ``CHORDS_ENGINE_AUDIO_SINK`` names
@@ -23,8 +24,9 @@ import time
 from .protocol import BAD_REQUEST, NO_AUDIO_DEVICE, NO_TRACK, EngineError, Out, event, round3
 
 POSITION_INTERVAL = 0.030
-MIN_SPEED = 0.5
-MAX_SPEED = 1.0
+#: The ``speed`` factor range (the protocol's, shared with Maprisma Chords).
+MIN_SPEED = 0.4
+MAX_SPEED = 1.2
 #: Number of equalizer bands (band 0 low shelf, last band high shelf, peaks in between).
 EQ_BANDS = 32
 SINK_ENV = "CHORDS_ENGINE_AUDIO_SINK"

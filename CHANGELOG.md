@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.0 (2026-11-29)
+
+- **Practice speed range** (Settings › Practice and export): **50–100 % (normal)**, the default as before, or
+  **40–120 % (wide)**: slower for hard passages, faster to push yourself, the pitch stays the same. The wide
+  range has the presets 40, 50, 75, 100 and 120 %; the 5 % steps, [ / ] and − / + keys and the BPM label
+  follow the chosen range, and Default speed offers 40 and 120 % with it. Back on normal, every speed plays
+  within 50–100 % (a song saved at 45 % plays at 50 %, a Default speed of 120 % starts at 100 %) while the
+  song's practice file and the setting keep their own value, so switching to wide again brings it back.
+- **Engine:** the `speed` command takes a factor from 0.4 to 1.2 (was 0.5 to 1.0), the same range as Maprisma
+  Chords' engine; the A–B loop and the position events work above 100 % too.
+
 ## 1.0.0 (2026-11-29)
 
 First public release on the Omarchy Plugin Marketplace: a Python, GTK 4 and GStreamer port of

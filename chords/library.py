@@ -30,11 +30,13 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 
 from chords.files import (FileLock, atomic_private_write, chmod_path, copy_private_file, file_type,
                           make_private_folder, read_regular_no_follow)
+from chords.settings import PRACTICE_SPEED_RANGES, clamp_practice_speed
 
 __all__ = [
     "LibraryError", "SourceKind", "SUPPORTED_AUDIO_EXTENSIONS", "supported_audio_extensions",
     "extract_youtube_video_id", "normalize_youtube_url", "find_youtube_url", "is_youtube_host_url",
-    "SongSource", "PracticeView", "valid_strum", "valid_tempo_factor", "PracticeState", "LibraryEntry",
+    "SongSource", "PracticeView", "valid_strum", "valid_tempo_factor", "valid_practice_speed",
+    "PRACTICE_SPEED_MIN", "PRACTICE_SPEED_MAX", "PracticeState", "LibraryEntry",
     "LibrarySort", "ExportResult", "SongLibrary", "dart_iso", "parse_dart_time", "audio_copy_limit_bytes",
     "valid_audio_file_name", "AUDIO_COPY_BYTES_PER_SECOND", "MIN_AUDIO_COPY_BYTES",
 ]
@@ -337,6 +339,19 @@ def valid_strum(v) -> bool:
     return isinstance(v, str) and _STRUM.match(v) is not None and re.search("[DUdu]", v) is not None
 
 
+#: A saved practice speed is kept in 40–120 % (what Practice offers with the "wide" speed range);
+#: under "normal" it plays clamped into 50–100 % (``PracticeState.speed_for``), the file unchanged.
+PRACTICE_SPEED_MIN, PRACTICE_SPEED_MAX = PRACTICE_SPEED_RANGES["wide"]
+
+
+def valid_practice_speed(v, speed_range: str = "wide") -> bool:
+    """A practice speed (factor) Practice can set in ``speed_range`` ("normal" 0.5–1.0, "wide" 0.4–1.2)."""
+    if not _is_num(v) or not math.isfinite(v):
+        return False
+    lo, hi = PRACTICE_SPEED_RANGES.get(speed_range, PRACTICE_SPEED_RANGES["normal"])
+    return lo - 1e-9 <= v <= hi + 1e-9
+
+
 def valid_tempo_factor(v) -> bool:
     """Half time, as detected, double time."""
     return _is_num(v) and v in (0.5, 1, 2)
@@ -364,7 +379,7 @@ class PracticeState:
                   clear_strum=False, tempo_factor=None, main_chords=None, view=None) -> "PracticeState":
         next_capo = None if clear_capo else (capo if capo is not None else self.capo)
         return PracticeState(
-            speed=float(_clamp(speed if speed is not None else self.speed, 0.5, 1.0)),
+            speed=float(_clamp(speed if speed is not None else self.speed, PRACTICE_SPEED_MIN, PRACTICE_SPEED_MAX)),
             loop_start=None if clear_loop else (loop_start if loop_start is not None else self.loop_start),
             loop_end=None if clear_loop else (loop_end if loop_end is not None else self.loop_end),
             progress=float(_clamp(progress if progress is not None else self.progress, 0.0, 1.0)),
@@ -377,6 +392,11 @@ class PracticeState:
             main_chords=self.main_chords if main_chords is None else main_chords,
             view=self.view if view is None else view,
         )
+
+    def speed_for(self, speed_range) -> float:
+        """The saved speed as Practice plays it in ``speed_range`` (a 0.45 saved under "wide" plays at
+        0.5 under "normal"; the state itself keeps 0.45)."""
+        return clamp_practice_speed(self.speed, speed_range)
 
     def to_json(self) -> dict:
         out = {"speed": self.speed}
@@ -428,7 +448,7 @@ class PracticeState:
         tempo = data.get("tempo_factor")
         main = data.get("main_chords")
         return cls(
-            speed=float(_clamp(speed, 0.5, 1.0)),
+            speed=float(_clamp(speed, PRACTICE_SPEED_MIN, PRACTICE_SPEED_MAX)),
             loop_start=loop_start,
             loop_end=loop_end,
             progress=float(_clamp(progress, 0.0, 1.0)),

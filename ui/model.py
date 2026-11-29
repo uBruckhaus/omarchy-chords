@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import inspect
+import math
 import functools
 import os
 import re
@@ -20,7 +21,7 @@ from datetime import datetime
 from ui import core_bridge as core
 from ui.core_bridge import (EngineError, EventStream, call_maybe_async, naming_of, song_has_lyrics,
                             tr, trf)
-from chords.settings import ai_effective
+from chords.settings import ai_effective, clamp_practice_speed, practice_speed_limits
 from ui.labels import error_text
 
 # --- async plumbing ------------------------------------------------------------------------------
@@ -1676,9 +1677,26 @@ class ChordsModel(ChangeNotifier):
     def set_practice_view(self, v) -> None:
         if v == self.practice_state.view:
             return
-        # the open player's speed goes with it (a first practice.json keeps the default speed)
-        self._save_practice(self.practice_state.copy_with(view=v, speed=self.practice.speed if self.practice else None))
+        # the open player's speed goes with it (a first practice.json keeps the default speed); a saved
+        # speed only clamped into the range for playback stays as it was
+        self._save_practice(self.practice_state.copy_with(view=v, speed=self.practice.saved_speed if self.practice else None))
         self.notify_listeners()
+
+    # --- Settings › Practice and export › Practice speed range ---------------------------------------
+    @property
+    def practice_speed_range(self) -> str:
+        """"normal" (50–100 %) or "wide" (40–120 %)."""
+        v = self.settings.get("practice_speed_range")
+        return v if v in ("normal", "wide") else "normal"
+
+    def on_practice_speed_range_changed(self, value: str):
+        """Settings › Practice speed range changed: the open player's speed comes into the new range
+        (back to "normal", 120 % plays at 100 %; practice.json keeps 120 % and widening again brings
+        it back). Returns the player's task (None without a player)."""
+        p = self.practice
+        if p is None or self._disposed:
+            return None
+        return p.set_speed_range(value)
 
     def _needs_melody_refresh(self, a) -> bool:
         if a is None:
@@ -2213,8 +2231,11 @@ class ChordsModel(ChangeNotifier):
             return self.practice
         st = self.practice_state
         has_file = os.path.exists(os.path.join(self.library.entry_dir(self.current_id), "practice.json"))
-        speed = st.speed if has_file else self.settings.get("default_speed", 100) / 100
-        c = PracticeController(model=self, speed=speed, strum=self.strum)
+        settings = self.settings
+        speed = st.speed if has_file else (settings.get("default_speed") or 100) / 100
+        # a saved speed outside Settings › Practice speed range (0.45 set under "wide") plays clamped
+        # (0.5 under "normal"); practice.json keeps it
+        c = PracticeController(model=self, speed=speed, strum=self.strum, speed_range=self.practice_speed_range)
         if st.loop_start is not None and st.loop_end is not None:
             c.loop_a = st.loop_start
             c.loop_b = st.loop_end
@@ -2353,12 +2374,19 @@ class PracticeController(ChangeNotifier):
     BEATS_PER_BAR = 4
     beats_per_bar = BEATS_PER_BAR
 
-    def __init__(self, *, model: ChordsModel, speed: float, strum: str):
+    def __init__(self, *, model: ChordsModel, speed: float, strum: str, speed_range: str = "normal"):
         super().__init__()
         self.model = model
         self.position = ValueNotifier(0.0)
         self.playing = False
-        self.speed = speed
+        #: Settings › Practice speed range ("normal" 50–100 %, "wide" 40–120 %).
+        self.speed_range = speed_range if speed_range in ("normal", "wide") else "normal"
+        #: The speed played, always within the range.
+        self.speed = clamp_practice_speed(speed, self.speed_range)
+        # the song's saved speed while it lies outside the range: played clamped, the file keeps it
+        # (until the speed is changed here)
+        finite = isinstance(speed, (int, float)) and not isinstance(speed, bool) and math.isfinite(speed)
+        self._kept: float | None = float(speed) if finite and abs(self.speed - speed) > 1e-9 else None
         self.loop_a: float | None = None
         self.loop_b: float | None = None
         self.strum = strum
@@ -2817,11 +2845,49 @@ class PracticeController(ChangeNotifier):
     def restart(self):
         return self.seek(self.loop_a if self.loop_a is not None else 0.0)
 
+    @property
+    def saved_speed(self) -> float:
+        """The speed practice.json keeps for this song (a clamped one stays as saved)."""
+        return self._kept if self._kept is not None else self.speed
+
+    @property
+    def speed_limits(self) -> tuple[float, float]:
+        return practice_speed_limits(self.speed_range)
+
+    def speed_on_grid(self, f) -> float:
+        """``f`` on the 5 % grid within the range."""
+        lo, hi = self.speed_limits
+        f = f if isinstance(f, (int, float)) and not isinstance(f, bool) and math.isfinite(f) else 1.0
+        return min(max(round(f * 20) * 5, round(lo * 100)), round(hi * 100)) / 100
+
+    @fire
+    async def set_speed_range(self, r: str):
+        """Settings › Practice speed range changed: a speed outside the new range is clamped into it
+        (played, not saved); a song's saved speed that fits again comes back."""
+        if self._disposed:
+            return
+        self.speed_range = r if r in ("normal", "wide") else "normal"
+        want = self._kept if self._kept is not None else self.speed
+        nxt = clamp_practice_speed(want, self.speed_range)
+        self._kept = None if abs(nxt - want) < 1e-9 else want
+        if abs(nxt - self.speed) > 1e-9:
+            self.speed = nxt
+            if not self.has_audio:
+                if self.playing:
+                    self._start_clock()
+            elif self._engine_holds:
+                await self._guard(lambda: self.model.engine.set_speed(nxt))
+        if not self._disposed:
+            self.notify_listeners()
+
     @fire
     async def set_speed(self, f: float):
         if self._disposed:
             return
+        # on the 5 % grid, never past Settings › Practice speed range (50–100 % or 40–120 %)
+        f = self.speed_on_grid(f)
         self.speed = f
+        self._kept = None
         self.model._save_practice_timing(speed=f)
         if not self.has_audio:
             if self.playing:

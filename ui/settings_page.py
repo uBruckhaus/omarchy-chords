@@ -1,6 +1,6 @@
 """Settings: the family's Window section (Language, Appearance, Corners, App skin, F12), then chords
-(left-handed diagrams with a preview, note names), practice and export (default speed, timeline,
-note capture, paper, maximum import length, keep a copy), AI (on/off and the agent, through
+(left-handed diagrams with a preview, note names), practice and export (practice speed range, default
+speed, timeline, note capture, paper, maximum import length, keep a copy), AI (on/off and the agent, through
 plugin_ai) and About (Your data). Port of settings_page.dart. Explanations go into tooltips and a
 dim line under the title, as the original's descriptions."""
 from __future__ import annotations
@@ -17,6 +17,7 @@ from ui import core_bridge as core  # noqa: E402
 from ui import theme  # noqa: E402
 from ui.app_look import AppSpace, button, clear, dropdown, label, scrolled, section_card, spinner, window_header  # noqa: E402
 from ui.core_bridge import tr, trf  # noqa: E402
+from chords.settings import DEFAULT_SPEED_CHOICES  # noqa: E402
 from ui.skin import APP_SKINS, SKIN_KEY, normalize_skin, skin_label  # noqa: E402
 from ui.theme import ROUNDED_RADIUS, SLIGHT_RADIUS  # noqa: E402
 
@@ -116,7 +117,8 @@ class ChordsSettingsPage:
         self.home.app.set_setting(key, value)
         if key == "ai_token_hint" and value:
             self.model.token_hint_closed = False
-        if key in ("ai_enabled", "left_handed", "ai_token_hint"):
+        # the speed range changes the Default speed choices (a wide one shows clamped under normal)
+        if key in ("ai_enabled", "left_handed", "ai_token_hint", "practice_speed_range"):
             GLib.idle_add(lambda: (not self._disposed and self.refresh(), GLib.SOURCE_REMOVE)[1])
 
     def refresh(self) -> None:
@@ -191,9 +193,19 @@ class ChordsSettingsPage:
 
     def _practice(self, s) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        box.append(_row(tr("Default speed"), self._choice(
-            "default_speed", [(50, "50 %"), (75, "75 %"), (100, "100 %")], s.get("default_speed") or 100),
-            tr("Where Practice starts for a song you haven’t practised yet; slower keeps the pitch.")))
+        rng = s.get("practice_speed_range") if s.get("practice_speed_range") in ("normal", "wide") else "normal"
+        self.speed_range_dd = self._choice(
+            "practice_speed_range", [("normal", tr("50–100 % (normal)")), ("wide", tr("40–120 % (wide)"))], rng)
+        self.speed_range_dd.set_name("settings-practice-speed-range")
+        box.append(_row(tr("Practice speed range"), self.speed_range_dd,
+                        tr("Wider range: slower for hard passages, faster to push yourself. The pitch stays the same.")))
+        speeds = DEFAULT_SPEED_CHOICES[rng]
+        speed = s.get("default_speed") if s.get("default_speed") in DEFAULT_SPEED_CHOICES["wide"] else 100
+        speed = min(max(speed, speeds[0]), speeds[-1])  # a 120 % set under "wide" shows 100 % under "normal"
+        self.default_speed_dd = self._choice("default_speed", [(n, f"{n} %") for n in speeds], speed)
+        self.default_speed_dd.set_name("settings-default-speed")
+        box.append(_row(tr("Default speed"), self.default_speed_dd,
+                        tr("Where Practice starts for a song you haven’t practised yet; slower keeps the pitch.")))
         box.append(_row(tr("Count-in"), self._switch("practice_count_in", s.get("practice_count_in") is True),
                         tr("Count one bar in before playing")))
         box.append(_row(tr("Timeline tooltips"), self._switch("timeline_tooltips", s.get("timeline_tooltips") is not False),

@@ -364,6 +364,40 @@ class WindowAdditionsLibraryTest(LibraryTestCase):
         old = PracticeState.from_json(json.loads('{"speed": 0.5, "loop": {"a": 1, "b": 2}}'))
         self.assertEqual([old.speed, old.loop_start, old.transpose, old.capo], [0.5, 1.0, 0, None])
 
+    def test_practice_speed_keeps_the_wide_range_and_plays_clamped(self):
+        """A speed set under the wide range (40–120 %) is kept as saved; under normal it plays clamped
+        into 50–100 % (speed_for) and reading it never rewrites practice.json."""
+        from chords.library import PRACTICE_SPEED_MAX, PRACTICE_SPEED_MIN, valid_practice_speed
+        self.assertEqual((PRACTICE_SPEED_MIN, PRACTICE_SPEED_MAX), (0.4, 1.2))
+        for raw, kept in ((0.45, 0.45), (1.15, 1.15), (0.3, 0.4), (1.5, 1.2), (0.4, 0.4), (1.2, 1.2)):
+            with self.subTest(raw=raw):
+                st = PracticeState.from_json({"speed": raw})
+                self.assertAlmostEqual(st.speed, kept)
+                self.assertAlmostEqual(PracticeState().copy_with(speed=raw).speed, kept)
+        st = PracticeState.from_json({"speed": 0.45})
+        self.assertEqual(st.speed_for("normal"), 0.5)
+        self.assertEqual(st.speed_for("wide"), 0.45)
+        self.assertEqual(PracticeState(speed=1.2).speed_for("normal"), 1.0)
+        self.assertEqual(PracticeState(speed=0.75).speed_for("bogus"), 0.75)
+        self.assertTrue(valid_practice_speed(0.4) and valid_practice_speed(1.2))
+        self.assertFalse(valid_practice_speed(0.39) or valid_practice_speed(1.21))
+        self.assertTrue(valid_practice_speed(0.5, "normal") and valid_practice_speed(1.0, "normal"))
+        self.assertFalse(valid_practice_speed(0.45, "normal") or valid_practice_speed(1.05, "normal"))
+        for bad in (True, None, "0.5", float("nan"), float("inf")):
+            self.assertFalse(valid_practice_speed(bad), bad)
+        lib = self.library
+        e = lib.add(title="Wide", source=SongSource(SourceKind.paste))
+        lib.write_practice(e.id, PracticeState(speed=0.45))
+        path = os.path.join(lib.entry_dir(e.id), "practice.json")
+        before = (os.stat(path).st_ino, os.stat(path).st_mtime_ns)
+        with open(path, "rb") as f:
+            raw = f.read()
+        self.assertEqual(lib.read_practice(e.id).speed, 0.45)
+        self.assertEqual(lib.read_practice(e.id).speed_for("normal"), 0.5)
+        self.assertEqual((os.stat(path).st_ino, os.stat(path).st_mtime_ns), before)
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), raw)
+
     def test_practice_view_per_song(self):
         lib = self.library
         e = lib.add(title="V", source=SongSource(SourceKind.paste))

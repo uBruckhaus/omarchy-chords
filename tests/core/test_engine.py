@@ -41,6 +41,17 @@ class FakeEngineTest(unittest.TestCase):
         self.assertIsNone(engine.loop_range)
         with self.assertRaises(ValueError):
             engine.set_speed(0.25)
+        # the wide practice range 0.4…1.2 (the protocol's, shared with Maprisma Chords)
+        from chords.engine import SPEED_MAX, SPEED_MIN, check_speed
+        self.assertEqual((SPEED_MIN, SPEED_MAX), (0.4, 1.2))
+        for f in (0.4, 0.5, 1.0, 1.2):
+            self.assertEqual(check_speed(f), {"factor": f})
+        for f in (0.39, 1.21, float("nan"), float("inf"), True, None):
+            with self.assertRaises(ValueError, msg=f):
+                check_speed(f)
+        engine.set_speed(1.2)
+        self.assertEqual(engine.speed, 1.2)
+        engine.set_speed(0.75)
         with self.assertRaises(ValueError):
             engine.set_loop(10.0, 5.0)
         engine.next_error = EngineError("youtube_unavailable", "Video private")

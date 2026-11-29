@@ -731,8 +731,9 @@ class EngineClient:
         await self._request("seek", {"position": position_seconds})
 
     async def set_speed(self, factor: float):
-        if math.isnan(factor) or factor < 0.5 or factor > 1.0:
-            raise ValueError(f"speed factor must be in 0.5..1.0, got {factor}")
+        lo, hi = globals().get("SPEED_MIN", 0.4), globals().get("SPEED_MAX", 1.2)
+        if math.isnan(factor) or factor < lo - 1e-9 or factor > hi + 1e-9:
+            raise ValueError(f"speed factor must be in {lo}..{hi}, got {factor}")
         await self._request("speed", {"factor": factor})
 
     async def set_loop(self, a, b):

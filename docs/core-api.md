@@ -58,12 +58,13 @@ FormatException/ArgumentError/RangeError → ValueError.
   (valid_audio_file_name). undo_delete refuses an unreadable trash folder (not_found, folder stays in the trash).
   LibraryEntry, SongSource(kind: SourceKind{youtube,file,paste,ai,capture}, url, video_id, original_path),
   PracticeState(speed, loop_start, loop_end, progress, transpose, capo, easy, reduce, strum, tempo_factor,
-  main_chords, view: PracticeView{timeline,big}), LibrarySort.{added_desc,added_asc,title_asc,title_desc,
+  main_chords, view: PracticeView{timeline,big}; speed kept in 0.4…1.2, .speed_for(range) = as played in
+  "normal" / "wide"), valid_practice_speed(v, range="wide"), PRACTICE_SPEED_MIN/MAX, LibrarySort.{added_desc,added_asc,title_asc,title_desc,
   last_played_desc}, LibraryError(code, message), SUPPORTED_AUDIO_EXTENSIONS, extract_youtube_video_id,
   normalize_youtube_url, find_youtube_url, is_youtube_host_url.
 - chords.engine (no process): EngineProtocol(max_line_chars) request(cmd, params)→(id, line), feed(chunk)→[("event",
   ev)|("reply", id, dict|EngineError)]; load/melody/band/loop/capture_start/youtube_search params builders, check_seek,
-  check_speed; decode_hello/load/analysis/melody/band/videos; ProgressEvent, PositionEvent, CaptureEvent,
+  check_speed (SPEED_MIN 0.4 … SPEED_MAX 1.2); decode_hello/load/analysis/melody/band/videos; ProgressEvent, PositionEvent, CaptureEvent,
   CaptureStoppedEvent, EngineExitedEvent; EngineError, EngineHello, EngineLoadResult, YouTubeVideo; timeout_for,
   COMMAND_TIMEOUTS; FakeEngine (sync); constants DEFAULT_MAX_IMPORT_MINUTES, MAX_IMPORT_MINUTE_CHOICES,
   DEFAULT_CAPTURE_SECONDS, MAX_CAPTURE_SECONDS, CAPTURE_STOP_REASONS.
@@ -79,6 +80,9 @@ FormatException/ArgumentError/RangeError → ValueError.
   (Dart keys + ai_enabled False, ai_helper ''). set/save hold SettingsStore.lock() (`.settings.json.lock` next to the
   file, folder must be a real private 0700 folder); save() raises ValueError on an invalid known value and drops an
   optional list removed from extra; NaN/Infinity in the file = unreadable file (defaults), as Dart's jsonDecode.
+  practice_speed_range "normal" (50–100 %) | "wide" (40–120 %): PRACTICE_SPEED_RANGES, practice_speed_limits(range),
+  clamp_practice_speed(f, range), DEFAULT_SPEED_CHOICES; default_speed 40 | 50 | 75 | 100 | 120 (the file keeps
+  it; under "normal" it shows and plays clamped into 50–100).
 - chords.i18n: tr(text, *values, **named) (no args → unchanged template), trf(text, values), trn(one, other, count,
   *values), configure_language(setting, env=None), set_language, language(), LANGUAGES, system_language.
 - chords.ai.ask_ai: ChordsAi(helper=lambda, enabled=lambda, runner=None, web=False) blocking .lookup_song(title,

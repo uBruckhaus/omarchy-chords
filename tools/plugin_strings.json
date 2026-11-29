@@ -115,7 +115,11 @@
   "Show Chords in the app launcher?": "Chords im App-Starter anzeigen?",
   "Adds Chords to the app launcher and to “Open with” for audio files. You can remove it in Settings › Window.": "Fügt Chords dem App-Starter und „Öffnen mit“ für Audiodateien hinzu. Du kannst es unter Einstellungen › Fenster wieder entfernen.",
   "Add": "Hinzufügen",
-  "Not now": "Jetzt nicht"
+  "Not now": "Jetzt nicht",
+  "Practice speed range": "Tempobereich beim Üben",
+  "50–100 % (normal)": "50–100 % (normal)",
+  "40–120 % (wide)": "40–120 % (weit)",
+  "Wider range: slower for hard passages, faster to push yourself. The pitch stays the same.": "Größerer Bereich: langsamer für schwierige Stellen, schneller, um dich zu fordern. Die Tonhöhe bleibt gleich."
  },
  "fr": {
   "Open folder": "Ouvrir le dossier",
@@ -233,7 +237,11 @@
   "Show Chords in the app launcher?": "Afficher Chords dans le lanceur d’applications ?",
   "Adds Chords to the app launcher and to “Open with” for audio files. You can remove it in Settings › Window.": "Ajoute Chords au lanceur d’applications et à « Ouvrir avec » pour les fichiers audio. Tu peux le retirer dans Réglages › Fenêtre.",
   "Add": "Ajouter",
-  "Not now": "Pas maintenant"
+  "Not now": "Pas maintenant",
+  "Practice speed range": "Plage de vitesse d’entraînement",
+  "50–100 % (normal)": "50–100 % (normale)",
+  "40–120 % (wide)": "40–120 % (large)",
+  "Wider range: slower for hard passages, faster to push yourself. The pitch stays the same.": "Plage plus large : plus lent pour les passages difficiles, plus rapide pour te dépasser. La hauteur reste la même."
  },
  "es": {
   "Open folder": "Abrir carpeta",
@@ -351,7 +359,11 @@
   "Show Chords in the app launcher?": "¿Mostrar Chords en el lanzador de aplicaciones?",
   "Adds Chords to the app launcher and to “Open with” for audio files. You can remove it in Settings › Window.": "Añade Chords al lanzador de aplicaciones y a «Abrir con» para archivos de audio. Puedes quitarlo en Ajustes › Ventana.",
   "Add": "Añadir",
-  "Not now": "Ahora no"
+  "Not now": "Ahora no",
+  "Practice speed range": "Rango de velocidad de práctica",
+  "50–100 % (normal)": "50–100 % (normal)",
+  "40–120 % (wide)": "40–120 % (amplio)",
+  "Wider range: slower for hard passages, faster to push yourself. The pitch stays the same.": "Rango más amplio: más lento para los pasajes difíciles, más rápido para superarte. El tono se mantiene."
  },
  "it": {
   "Open folder": "Apri cartella",
@@ -469,7 +481,11 @@
   "Show Chords in the app launcher?": "Mostrare Chords nel launcher delle app?",
   "Adds Chords to the app launcher and to “Open with” for audio files. You can remove it in Settings › Window.": "Aggiunge Chords al launcher delle app e ad «Apri con» per i file audio. Puoi rimuoverlo in Impostazioni › Finestra.",
   "Add": "Aggiungi",
-  "Not now": "Non ora"
+  "Not now": "Non ora",
+  "Practice speed range": "Intervallo di velocità dell’esercizio",
+  "50–100 % (normal)": "50–100 % (normale)",
+  "40–120 % (wide)": "40–120 % (ampio)",
+  "Wider range: slower for hard passages, faster to push yourself. The pitch stays the same.": "Intervallo più ampio: più lento per i passaggi difficili, più veloce per metterti alla prova. L’intonazione resta la stessa."
  },
  "pt": {
   "Open folder": "Abrir pasta",
@@ -587,7 +603,11 @@
   "Show Chords in the app launcher?": "Mostrar o Chords no lançador de aplicações?",
   "Adds Chords to the app launcher and to “Open with” for audio files. You can remove it in Settings › Window.": "Adiciona o Chords ao lançador de aplicações e a «Abrir com» para ficheiros de áudio. Podes removê-lo em Definições › Janela.",
   "Add": "Adicionar",
-  "Not now": "Agora não"
+  "Not now": "Agora não",
+  "Practice speed range": "Intervalo de velocidade da prática",
+  "50–100 % (normal)": "50–100 % (normal)",
+  "40–120 % (wide)": "40–120 % (amplo)",
+  "Wider range: slower for hard passages, faster to push yourself. The pitch stays the same.": "Intervalo mais amplo: mais lento para passagens difíceis, mais rápido para te desafiares. O tom mantém-se."
  },
  "nl": {
   "Open folder": "Map openen",
@@ -705,7 +725,11 @@
   "Show Chords in the app launcher?": "Chords in de app-starter tonen?",
   "Adds Chords to the app launcher and to “Open with” for audio files. You can remove it in Settings › Window.": "Voegt Chords toe aan de app-starter en aan ‘Openen met’ voor audiobestanden. Je kunt het verwijderen via Instellingen › Venster.",
   "Add": "Toevoegen",
-  "Not now": "Nu niet"
+  "Not now": "Nu niet",
+  "Practice speed range": "Bereik van de oefensnelheid",
+  "50–100 % (normal)": "50–100 % (normaal)",
+  "40–120 % (wide)": "40–120 % (breed)",
+  "Wider range: slower for hard passages, faster to push yourself. The pitch stays the same.": "Groter bereik: langzamer voor lastige passages, sneller om jezelf uit te dagen. De toonhoogte blijft gelijk."
  },
  "pl": {
   "Open folder": "Otwórz folder",
@@ -823,7 +847,11 @@
   "Show Chords in the app launcher?": "Pokazywać Chords w programie uruchamiającym aplikacje?",
   "Adds Chords to the app launcher and to “Open with” for audio files. You can remove it in Settings › Window.": "Dodaje Chords do programu uruchamiającego aplikacje i do „Otwórz za pomocą” dla plików audio. Możesz to usunąć w Ustawienia › Okno.",
   "Add": "Dodaj",
-  "Not now": "Nie teraz"
+  "Not now": "Nie teraz",
+  "Practice speed range": "Zakres tempa ćwiczenia",
+  "50–100 % (normal)": "50–100 % (normalny)",
+  "40–120 % (wide)": "40–120 % (szeroki)",
+  "Wider range: slower for hard passages, faster to push yourself. The pitch stays the same.": "Szerszy zakres: wolniej przy trudnych fragmentach, szybciej, by rzucić sobie wyzwanie. Wysokość dźwięku się nie zmienia."
  },
  "en": {
   "Open folder": "Open folder",
@@ -842,6 +870,10 @@
   "Show Chords in the app launcher?": "Show Chords in the app launcher?",
   "Adds Chords to the app launcher and to “Open with” for audio files. You can remove it in Settings › Window.": "Adds Chords to the app launcher and to “Open with” for audio files. You can remove it in Settings › Window.",
   "Add": "Add",
-  "Not now": "Not now"
+  "Not now": "Not now",
+  "Practice speed range": "Practice speed range",
+  "50–100 % (normal)": "50–100 % (normal)",
+  "40–120 % (wide)": "40–120 % (wide)",
+  "Wider range: slower for hard passages, faster to push yourself. The pitch stays the same.": "Wider range: slower for hard passages, faster to push yourself. The pitch stays the same."
  }
 }

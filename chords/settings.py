@@ -26,7 +26,8 @@ from .files import (FileLock, atomic_private_write, chmod_path, make_private_fol
                     xdg_config_home)
 
 __all__ = ["SETTING_DEFAULTS", "LANGUAGES", "Settings", "SettingsStore", "default_file", "MAX_SETTINGS_BYTES",
-           "ai_effective"]
+           "ai_effective", "PRACTICE_SPEED_RANGES", "DEFAULT_SPEED_CHOICES", "practice_speed_limits",
+           "clamp_practice_speed"]
 
 MAX_SETTINGS_BYTES = 256 * 1024
 
@@ -40,6 +41,8 @@ SETTING_DEFAULTS: dict = {
     "left_handed": False,
     # letters (C D E), solfege (Do Re Mi), german (H for B)
     "note_names": "letters",
+    # Practice's speed range: "normal" = 50–100 %, "wide" = 40–120 % (PRACTICE_SPEED_RANGES).
+    "practice_speed_range": "normal",
     "default_speed": 100,
     "paper": "a4",
     "keep_audio": True,
@@ -80,9 +83,16 @@ _CHOICES = {
     "library_sort": {"added", "title", "lastPlayed"},
     "chord_mode": {"guitar", "piano", "bass"},
     "note_capture": {"standard", "high", "max"},
+    "practice_speed_range": {"normal", "wide"},
 }
+#: Practice's speed range (factors): the setting ``practice_speed_range`` picks one.
+PRACTICE_SPEED_RANGES = {"normal": (0.5, 1.0), "wide": (0.4, 1.2)}
+#: Settings › Practice and export › Default speed (percent) offered in each range.
+DEFAULT_SPEED_CHOICES = {"normal": (50, 75, 100), "wide": (40, 50, 75, 100, 120)}
 _INT_CHOICES = {
-    "default_speed": {50, 75, 100},
+    # every range's choices (the page offers 40 and 120 only under "wide"; under "normal" a 40 or 120
+    # shows and plays clamped into 50–100 %, the file keeps it)
+    "default_speed": set(DEFAULT_SPEED_CHOICES["wide"]),
     "timeline_seconds": {0, 2, 4, 8, 16},
 }
 # Every key whose default is a bool is a bool switch: derived, so a new switch can't miss its check.
@@ -294,6 +304,22 @@ class SettingsStore:
 
 def _reject_constant(name: str):
     raise ValueError(f"Non-standard JSON number: {name}")
+
+
+def practice_speed_limits(speed_range) -> tuple[float, float]:
+    """The speeds (factors) Practice offers for a ``practice_speed_range`` value: (0.5, 1.0) for
+    "normal" and anything unknown, (0.4, 1.2) for "wide"."""
+    return PRACTICE_SPEED_RANGES.get(speed_range if isinstance(speed_range, str) else "normal",
+                                     PRACTICE_SPEED_RANGES["normal"])
+
+
+def clamp_practice_speed(factor, speed_range) -> float:
+    """``factor`` brought into the range (a saved 0.45 plays at 0.5 under "normal"); 1.0 when it is not
+    a finite number."""
+    lo, hi = practice_speed_limits(speed_range)
+    if isinstance(factor, bool) or not isinstance(factor, (int, float)) or not math.isfinite(factor):
+        return 1.0
+    return float(min(max(float(factor), lo), hi))
 
 
 def ai_effective(setting, ready_helpers) -> bool:

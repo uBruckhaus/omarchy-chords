@@ -9,7 +9,8 @@ under a play line) or Big chord, synced to the player's position:
   on every change;
 - the next chord small inside a countdown ring (beats until the change);
 - the bar's beat dots (downbeat bigger) and the strum arrows of the pattern;
-- speed in 5 % steps (presets 50 / 75 / 100 %) with the tempo it plays at, half/double time,
+- speed in 5 % steps (presets 50 / 75 / 100 %, or 40 / 50 / 75 / 100 / 120 % with the Practice speed
+  range "wide" in Settings) with the tempo it plays at, half/double time,
   A–B loop (button, L, or a drag across the chord lane), restart, an optional count-in (one bar
   counted before playing); Space = play/pause, ← / → = chord back / on, [ / ] (or − / +) =
   slower / faster, L = set A, set B, clear the loop (Shift+L clears it), Home or R = restart,
@@ -38,10 +39,12 @@ from ui.timeline_view import (SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XL, SPACE_XS, 
                               fit_in_ring, index_at, listen, paint_countdown_ring, paint_loop_preview, segmented,
                               set_player_loop, snap_loop, unlisten, visible_range)
 
-#: The speed presets (buttons); [ / ] step between them in SPEED_STEP.
+#: The speed presets (buttons) of the "normal" range (50–100 %) and of the "wide" one (40–120 %,
+#: Settings › Practice and export › Practice speed range); [ / ] step in SPEED_STEP between the range's ends.
 SPEEDS = (.5, .75, 1.0)
+WIDE_SPEEDS = (.4, .5, .75, 1.0, 1.2)
 SPEED_STEP = .05
-#: The fine range the page offers; the engine's own range narrows it (see speed_limits).
+#: The widest range the page offers; the setting and the engine's own range narrow it (see speed_limits).
 SPEED_MIN, SPEED_MAX = .4, 1.2
 #: A held key repeats after the desktop's repeat delay (~0.6 s), then every ~40 ms. A key "down"
 #: is a repeat within REPEAT_IDLE of its press, or while events keep coming closer than
@@ -53,19 +56,34 @@ REPEAT_STREAM = .15
 _KEY_NAMES = {Gdk.KEY_space: "space", Gdk.KEY_l: "l", Gdk.KEY_L: "l"}
 
 
+def _range_of(p) -> str:
+    """The player's practice speed range ("normal" / "wide", Settings › Practice speed range);
+    "normal" without one."""
+    v = getattr(p, "speed_range", None)
+    return v if v in ("normal", "wide") else "normal"
+
+
 def speed_limits(p=None) -> tuple[float, float]:
-    """The speeds that can be played: 40–120 % where the engine allows it (it tells its range as
-    ``chords.engine.SPEED_MIN`` / ``SPEED_MAX``; 50–100 % until it does). The same for a song
-    without audio: the saved practice state keeps 50–100 % too (the song folder's format)."""
-    lo, hi = .5, 1.0
+    """The speeds that can be played: Settings › Practice speed range (50–100 %, or 40–120 % for
+    "wide"), as far as the engine plays (``chords.engine.SPEED_MIN`` / ``SPEED_MAX``). The same for a
+    song without audio (the model's clock)."""
+    lo, hi = (.4, 1.2) if _range_of(p) == "wide" else (.5, 1.0)
     try:
         from chords import engine as core_engine
-        lo = float(getattr(core_engine, "SPEED_MIN", lo))
-        hi = float(getattr(core_engine, "SPEED_MAX", hi))
+        lo = max(lo, float(getattr(core_engine, "SPEED_MIN", .5)))
+        hi = min(hi, float(getattr(core_engine, "SPEED_MAX", 1.0)))
     except Exception:  # noqa: BLE001
-        pass
+        lo, hi = max(lo, .5), min(hi, 1.0)
     lo, hi = max(SPEED_MIN, lo), min(SPEED_MAX, hi)
     return (lo, hi) if lo < hi else (.5, 1.0)
+
+
+def speed_presets(p=None) -> tuple[float, ...]:
+    """The preset buttons: 50 / 75 / 100 %, with the wide range 40 / 50 / 75 / 100 / 120 % (as far as
+    the limits go)."""
+    lo, hi = speed_limits(p)
+    presets = WIDE_SPEEDS if _range_of(p) == "wide" else SPEEDS
+    return tuple(f for f in presets if lo - 1e-6 <= f <= hi + 1e-6) or SPEEDS
 
 
 def step_speed(speed: float, by: int, limits: tuple[float, float] | None = None) -> float:
@@ -658,7 +676,7 @@ class PracticePage:
     # --- speed, loop, count-in ------------------------------------------------------------------
 
     def change_speed(self, by: int) -> None:
-        """[ / ]: 5 % slower / faster (40–120 %, as far as the engine plays)."""
+        """[ / ]: 5 % slower / faster (50–100 %, or 40–120 % with the wide range)."""
         p = self.c
         if p is None:
             return
@@ -1234,7 +1252,8 @@ class PracticePage:
         return play
 
     def _speed_controls(self, p) -> list:
-        """Slower · "75 % · 72 BPM" · faster, then the presets 50 / 75 / 100 %."""
+        """Slower · "75 % · 72 BPM" · faster, then the presets 50 / 75 / 100 % (wide range:
+        40 / 50 / 75 / 100 / 120 %)."""
         m = self.model
         lo, hi = speed_limits(p)
         sp = float(getattr(p, "speed", 1.0) or 1.0)
@@ -1256,8 +1275,9 @@ class PracticePage:
         box.append(down)
         box.append(lab)
         box.append(up)
-        presets = segmented([(f, f"{round(f * 100)} %", None, None) for f in SPEEDS],
-                            next((f for f in SPEEDS if abs(f - sp) < 1e-6), None),
+        speeds = speed_presets(p)
+        presets = segmented([(f, f"{round(f * 100)} %", None, None) for f in speeds],
+                            next((f for f in speeds if abs(f - sp) < 1e-6), None),
                             lambda v: call(p.set_speed, v), name="practice-speed")
         return [box, presets]
 

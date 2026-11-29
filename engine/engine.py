@@ -317,7 +317,7 @@ class Engine:
         elif cmd == "speed":
             f = req.f64_param("factor")
             if f is None or not (MIN_SPEED - 1e-9 <= f <= MAX_SPEED + 1e-9):
-                raise EngineError(BAD_REQUEST, "speed needs `factor` between 0.5 and 1.0")
+                raise EngineError(BAD_REQUEST, f"speed needs `factor` between {MIN_SPEED} and {MAX_SPEED}")
             self.player.send("speed", rid, min(max(f, MIN_SPEED), MAX_SPEED))
         elif cmd == "loop":
             self.player.send("loop", rid, self.loop_params(req))

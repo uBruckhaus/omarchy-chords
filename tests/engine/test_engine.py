@@ -76,6 +76,13 @@ class DispatchTest(EngineBase):
         self.assertTrue(h.reply(4)["ok"])
         h.send({"id": 5, "cmd": "speed", "factor": 1.5})
         self.assertEqual(self.code(5), "bad_request")
+        # the wide practice range 0.4…1.2 (shared with Maprisma Chords' engine), nothing beyond it
+        for rid, f in ((51, 0.4), (52, 1.2)):
+            h.send({"id": rid, "cmd": "speed", "factor": f})
+            self.assertTrue(h.reply(rid)["ok"], f)
+        for rid, f in ((53, 0.39), (54, 1.21)):
+            h.send({"id": rid, "cmd": "speed", "factor": f})
+            self.assertEqual(self.code(rid), "bad_request", f)
         h.send({"id": 6, "cmd": "cancel"})
         self.assertIs(h.reply(6)["cancelled"], False)
         h.send({"id": 7, "cmd": "seek"})

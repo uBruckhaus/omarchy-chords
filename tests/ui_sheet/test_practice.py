@@ -148,6 +148,120 @@ class PracticePageTest(unittest.TestCase):
         self.loop.pump(.1)
         self.assertIsNone(p.loop_a)
 
+    def test_speed_range_normal_presets_steps_and_keys(self):
+        """The normal range (default): presets 50 / 75 / 100 %, 5 % steps kept in 50–100 %."""
+        from gi.repository import Gdk
+        from ui.practice_page import speed_limits, speed_presets
+        page = self.open(add_sheet(self.services.library, CLOCK_SONG), big=True)
+        p = self.model.practice
+        self.assertEqual(self.model.practice_speed_range, "normal")
+        self.assertEqual(speed_limits(p), (.5, 1.0))
+        self.assertEqual(sorted(find(page.widget, "practice-speed").buttons), [.5, .75, 1.0])
+        self.key(Gdk.KEY_plus)
+        self.loop.pump(.05)
+        self.assertEqual(p.speed, 1.0)
+        self.assertFalse(find(page.widget, "practice-faster").get_sensitive())
+        find(page.widget, "practice-speed").buttons[.5].set_active(True)
+        self.loop.pump(.1)
+        self.key(Gdk.KEY_minus)
+        self.loop.pump(.05)
+        self.assertEqual(p.speed, .5)
+        self.assertFalse(find(page.widget, "practice-slower").get_sensitive())
+        self.assertEqual(speed_presets(p), (.5, .75, 1.0))
+
+    def test_speed_range_wide_presets_steps_label_and_back_to_normal(self):
+        """Wide: presets 40 / 50 / 75 / 100 / 120 %, steps up to 120 % and down to 40 % (also the
+        model's clock), the BPM label at 120 %; back to normal the open speed comes into 50–100 %."""
+        from gi.repository import Gdk
+        from ui.practice_page import speed_limits, speed_presets
+        self.services.settings.set("practice_speed_range", "wide")
+        page = self.open(add_sheet(self.services.library, CLOCK_SONG), big=True)
+        p = self.model.practice
+        self.assertEqual(speed_limits(p), (.4, 1.2))
+        self.assertEqual(speed_presets(p), (.4, .5, .75, 1.0, 1.2))
+        self.assertEqual(sorted(find(page.widget, "practice-speed").buttons), [.4, .5, .75, 1.0, 1.2])
+        for _ in range(3):
+            self.key(Gdk.KEY_bracketright)
+            self.loop.pump(.05)
+        self.assertAlmostEqual(p.speed, 1.15)
+        self.key(Gdk.KEY_bracketright)
+        self.key(Gdk.KEY_bracketright)
+        self.loop.pump(.1)
+        self.assertAlmostEqual(p.speed, 1.2, msg="never past 120 %")
+        self.assertIn("120 % · 144 BPM", find(page.widget, "practice-speed-label").get_text())
+        self.assertFalse(find(page.widget, "practice-faster").get_sensitive())
+        self.assertTrue(find(page.widget, "practice-speed").buttons[1.2].get_active())
+        self.assertEqual(self.services.library.read_practice(self.model.current_id).speed, 1.2)
+        find(page.widget, "practice-speed").buttons[.4].set_active(True)
+        self.loop.pump(.1)
+        self.assertEqual(p.speed, .4)
+        self.key(Gdk.KEY_bracketleft)
+        self.loop.pump(.05)
+        self.assertEqual(p.speed, .4, "never below 40 %")
+        self.assertAlmostEqual(page.count_in_interval(), .5 / .4)
+        # back to normal: 40 % plays at 50 %, practice.json keeps 40 %; presets and limits follow
+        self.services.settings.set("practice_speed_range", "normal")
+        self.loop.run(self.model.on_practice_speed_range_changed("normal"))
+        self.loop.pump(.2)
+        self.assertEqual(p.speed, .5)
+        self.assertEqual(p.saved_speed, .4)
+        self.assertEqual(self.services.library.read_practice(self.model.current_id).speed, .4)
+        self.assertEqual(sorted(find(page.widget, "practice-speed").buttons), [.5, .75, 1.0])
+        self.assertIn("50 %", find(page.widget, "practice-speed-label").get_text())
+        self.assertFalse(find(page.widget, "practice-slower").get_sensitive())
+        # wide again: the song's 40 % comes back
+        self.loop.run(self.model.on_practice_speed_range_changed("wide"))
+        self.loop.pump(.1)
+        self.assertEqual((p.speed, p.saved_speed), (.4, .4))
+        # the controller never takes more than the range, and only 5 % steps
+        self.loop.run(p.set_speed_range("normal"))
+        self.loop.run(p.set_speed(1.2))
+        self.assertEqual((p.speed, p.saved_speed), (1.0, 1.0))
+        self.loop.run(p.set_speed(.731))
+        self.assertEqual(p.speed, .75)
+
+    def test_saved_wide_speed_plays_clamped_under_normal_without_rewriting(self):
+        import os
+        from chords.library import PracticeState, PracticeView
+        e = add_sheet(self.services.library, CLOCK_SONG)
+        self.services.library.write_practice(e.id, PracticeState(speed=.45, view=PracticeView.big))
+        path = os.path.join(self.services.library.entry_dir(e.id), "practice.json")
+        with open(path, "rb") as f:
+            before = f.read()
+        mtime = os.stat(path).st_mtime_ns
+        self.open(e, big=True)
+        self.assertEqual(self.model.practice.speed, .5)
+        self.loop.pump(.2)
+        with open(path, "rb") as f:
+            self.assertEqual(f.read(), before, "only clamped for playback")
+        self.assertEqual(os.stat(path).st_mtime_ns, mtime)
+        # switching the view keeps the saved 0.45 (the player's 0.5 is only the clamp)
+        self.model.set_practice_view(PracticeView.timeline)
+        self.assertEqual(self.services.library.read_practice(e.id).speed, .45)
+        # under wide the same song plays at 45 %
+        self.model.dispose()
+        self.win.destroy()
+        self.win = None
+        self.model, self.services = make_model()
+        self.services.settings.set("practice_speed_range", "wide")
+        self.open(e)
+        self.assertEqual(self.model.practice.speed, .45)
+
+    def test_default_speed_follows_the_range(self):
+        self.services.settings.set("practice_speed_range", "wide")
+        self.services.settings.set("default_speed", 120)
+        self.open(add_sheet(self.services.library, CLOCK_SONG, title="A"))
+        self.assertEqual(self.model.practice.speed, 1.2)
+        # a 120 % from the wide range starts at 100 % under normal (the setting keeps 120)
+        self.services.settings.set("practice_speed_range", "normal")
+        self.assertEqual(self.services.settings.read()["default_speed"], 120)
+        self.model.dispose()
+        self.win.destroy()
+        self.win = None
+        self.model, self.services = make_model()
+        self.open(add_sheet(self.services.library, "{title: B}\n{tempo: 120}\n[G]a [C]b\n"))
+        self.assertEqual(self.model.practice.speed, 1.0)
+
     def test_with_audio_the_engine_plays_and_hiding_pauses(self):
         page = self.open(add_audio_song(self.services.library), big=True)
         p = self.model.practice

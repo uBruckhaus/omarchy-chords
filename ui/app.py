@@ -305,6 +305,8 @@ class ChordsApp(Gtk.Application):
             self.model.set_timeline_seconds(float(value), persist=False)
         if key == "note_capture" and isinstance(value, str):
             self.model.on_note_capture_changed(value)
+        if key == "practice_speed_range" and isinstance(value, str):
+            self.model.on_practice_speed_range_changed(value)
         if key == "sidebar_collapsed":
             self.home.sidebar.rebuild()
         if key == "launcher_entry":
