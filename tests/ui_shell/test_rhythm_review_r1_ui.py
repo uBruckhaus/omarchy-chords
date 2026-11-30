@@ -255,6 +255,8 @@ class TunerStopTests(unittest.TestCase):
             m = self.model(eng)
             await m.start_tuner()
             self.assertTrue(m.tuner_listening)
+            await m.play_tuner_string(0, duration=2.0)     # a tone plays: its stop goes out (and hangs)
+            self.assertIsNotNone(m.tuner_playing_string)
             task = asyncio.ensure_future(m.stop_tuner_session())
             for _ in range(20):
                 await asyncio.sleep(0)

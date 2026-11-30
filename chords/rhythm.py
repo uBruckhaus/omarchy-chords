@@ -3142,6 +3142,8 @@ def _open_pinned(scheme: str, host: str, port: int, pinned_ip: str, remaining: C
     except BaseException as err:
         for s_ in (sock, raw):               # a failed handshake must not leak the TCP socket
             if s_ is not None:
+                if watchdog is not None:
+                    watchdog.unwatch(s_)
                 try:
                     s_.close()
                 except OSError:
@@ -3173,16 +3175,22 @@ class _DeadlineWatchdog:
     def watch(self, sock) -> None:
         with self._lock:
             self._sock = sock
-            fired = self.fired
-        if fired:
-            self._kill(sock)
+            if self.fired:
+                self._kill(sock)
+
+    def unwatch(self, sock) -> None:
+        """Called right before ``sock`` is closed: from here on the timer never touches its number,
+        which the system may hand to another socket after the close."""
+        with self._lock:
+            if self._sock is sock:
+                self._sock = None
 
     def _fire(self) -> None:
+        # shutdown inside the lock (it never blocks): a close waits in unwatch() until it is done
         with self._lock:
             self.fired = True
-            sock = self._sock
-        if sock is not None:
-            self._kill(sock)
+            if self._sock is not None:
+                self._kill(self._sock)
 
     @staticmethod
     def _kill(sock) -> None:
@@ -3194,6 +3202,8 @@ class _DeadlineWatchdog:
 
     def cancel(self) -> None:
         self._timer.cancel()
+        with self._lock:
+            self._sock = None
 
 
 def _host_header(host: str, port: int, scheme: str) -> str:
@@ -3318,6 +3328,7 @@ def _fetch_hops(current_url: str, *, allow_loopback_for_test: bool, max_bytes: i
             except ValueError as err:
                 raise RhythmError("invalid_payload", f"Invalid rhythm JSON: {err}") from err
         finally:
+            watchdog.unwatch(sock)
             try:
                 sock.close()
             except OSError:

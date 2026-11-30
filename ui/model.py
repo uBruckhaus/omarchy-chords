@@ -1080,6 +1080,17 @@ class ChordsModel(ChangeNotifier):
         self._engine_events = made.events.listen(self._engine_event)
         return made
 
+    def _live_engine(self):
+        """The engine when its process runs, else None. Stops, cancels and pauses use this: the
+        ``engine`` property would start a new engine process just to stop something in it."""
+        e = self._engine
+        if e is None:
+            return None
+        running = getattr(e, "is_running", None)
+        if running is None:            # a stand-in without the attribute (tests) counts as running
+            return e
+        return e if (running() if callable(running) else running) else None
+
     def _engine_event(self, e) -> None:
         kind = type(e).__name__
         if kind == "ProgressEvent":
@@ -1189,8 +1200,10 @@ class ChordsModel(ChangeNotifier):
         if j.stage == "ai":
             self.services.ai.cancel()
         else:
+            eng = self._live_engine()       # an engine that is gone has nothing left to cancel
             try:
-                await (self.engine.capture_cancel() if j.listening else self.engine.cancel())
+                if eng is not None:
+                    await (eng.capture_cancel() if j.listening else eng.cancel())
             except Exception:  # noqa: BLE001 - the import ends anyway
                 pass
         # Wait (bounded) for the import itself to unwind: the engine has then answered "cancelled",
@@ -2472,9 +2485,10 @@ class ChordsModel(ChangeNotifier):
         if task is None:
             return
         self._melody_cancelled = True
-        if self._engine is not None:
+        eng = self._live_engine()
+        if eng is not None:
             try:
-                await self._engine.cancel()
+                await eng.cancel()
             except Exception:  # noqa: BLE001 - already finished
                 pass
         try:
@@ -2950,7 +2964,7 @@ class ChordsModel(ChangeNotifier):
         if not self._tuner_mic_maybe_open:
             return
         self._tuner_mic_maybe_open = False
-        eng = self._engine
+        eng = self._live_engine()
         if eng is None:
             return
 
@@ -2972,8 +2986,8 @@ class ChordsModel(ChangeNotifier):
         self.tuner_event = None
         if not self._disposed:
             self.notify_listeners()
-        if self._engine is not None:
-            eng = self._engine
+        eng = self._live_engine()
+        if eng is not None:
 
             async def _do_stop():
                 try:
@@ -3058,9 +3072,11 @@ class ChordsModel(ChangeNotifier):
             self._start_tuner_mic_tail()
         if was_playing and not self._disposed:
             self.notify_listeners()
-        if self._engine is not None:
+        # only a tone that plays is stopped, and only in an engine that runs (a stop never starts one)
+        eng = self._live_engine() if was_playing else None
+        if eng is not None:
             try:
-                await self._engine.stop_tone()
+                await eng.stop_tone()
             except Exception:  # noqa: BLE001
                 pass
 
@@ -3282,9 +3298,10 @@ class ChordsModel(ChangeNotifier):
                 volume=self.rhythm_volume, kit=getattr(p, "kit", "acoustic"))
             if self._disposed or seq != self._rhythm_seq:
                 # a stale start stops what it started, never a newer session starting or playing
-                if (self._engine is not None and not self._disposed
+                eng = self._live_engine()
+                if (eng is not None and not self._disposed
                         and not self.rhythm_playing and not self.rhythm_busy):
-                    spawn(self._quiet_rhythm_stop(self._engine))
+                    spawn(self._quiet_rhythm_stop(eng))
                 return
             self.rhythm_playing = True
             tick_cls = getattr(core, "RhythmTickEvent", None)
@@ -3327,8 +3344,9 @@ class ChordsModel(ChangeNotifier):
         self._set_rhythm_tick(None)
         if was_active:
             self._rhythm_changed()
-            if self._engine is not None and not self._disposed:
-                await self._quiet_rhythm_stop(self._engine)
+            eng = self._live_engine()
+            if eng is not None and not self._disposed:
+                await self._quiet_rhythm_stop(eng)
 
     async def toggle_rhythm(self) -> None:
         if self.rhythm_playing:
@@ -4401,8 +4419,10 @@ class PracticeController(ChangeNotifier):
         self._stop_clock()
         if self.playing and self.has_audio:
             async def quiet():
+                eng = self.model._live_engine()
                 try:
-                    await self.model.engine.pause()
+                    if eng is not None:
+                        await eng.pause()
                 except Exception:  # noqa: BLE001
                     pass
             try:

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.1 (2026-11-30)
+
+- **Rhythm-pack download:** the deadline watchdog forgets a connection right before it is closed and
+  shuts a connection down only under its lock, so at the deadline it can never touch a socket number
+  that was closed meanwhile and handed to another connection (`chords/rhythm.py` → `_DeadlineWatchdog`).
+- **No engine restart for a stop:** stopping the reference tone, the tuner's microphone or the rhythm,
+  cancelling a melody job or an import and pausing on close go only to an engine whose process runs; an
+  engine that ended (crash, PipeWire restart) is no longer started again just to be told to stop. The
+  reference tone is stopped only while one plays (`ui/model.py` → `_live_engine()`).
+
 ## 1.3.0 (2026-11-30)
 
 Brings Maprisma Chords 1.5.0–1.6.2 over: time signatures, the Beat lane, a **Tuner** and **Rhythm** practice.
