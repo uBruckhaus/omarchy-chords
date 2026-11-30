@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.3.2 (2026-11-30)
+
+- **The last stop paths go through the live engine** (`ui/model.py` → `_live_engine()`): cancelling a
+  recording right after it started, stopping a recording (Listen) and Practice's pause (also the one
+  that stops a start that came too late) no longer start a new engine process when the engine has ended.
+  A recording whose engine ended says "The audio engine stopped" instead of asking a fresh engine for it.
+
 ## 1.3.1 (2026-11-30)
 
 - **Rhythm-pack download:** the deadline watchdog forgets a connection right before it is closed and

@@ -1393,8 +1393,10 @@ class ChordsModel(ChangeNotifier):
                                             stop_on_silence=True)
             if j.cancelled:
                 # Cancel came while the recording was starting: make sure it stops
+                eng = self._live_engine()       # an engine that ended has no recording to cancel
                 try:
-                    await self.engine.capture_cancel()
+                    if eng is not None:
+                        await eng.capture_cancel()
                 except Exception:  # noqa: BLE001
                     pass
                 return
@@ -1424,7 +1426,12 @@ class ChordsModel(ChangeNotifier):
             await self._stop_melody()
             if j.cancelled:
                 return
-            loaded = await self.engine.capture_stop()
+            eng = self._live_engine()
+            if eng is None:
+                # the engine ended while recording: the recording is gone with it (never start a
+                # new engine just to ask it for a recording it never had)
+                raise EngineError("process_exited", "The audio engine stopped during the recording.")
+            loaded = await eng.capture_stop()
             if j.cancelled:
                 return
             self._loaded = id_
@@ -4237,7 +4244,9 @@ class PracticeController(ChangeNotifier):
             if stop():
                 # too late to keep it from starting: stop it again
                 self.playing = False
-                await m.engine.pause()
+                eng = m._live_engine()
+                if eng is not None:
+                    await eng.pause()
                 # a "playing" report that was on its way meanwhile doesn't count
                 self.playing = False
                 return
@@ -4261,7 +4270,12 @@ class PracticeController(ChangeNotifier):
             self._stop_clock()
             self.notify_listeners()
             return
-        await self._guard(lambda: self.model.engine.pause())
+        eng = self.model._live_engine()        # an engine that ended plays nothing: no new one to pause
+        if eng is None:
+            if not self._disposed:
+                self.notify_listeners()
+            return
+        await self._guard(lambda: eng.pause())
 
     def toggle(self):
         return self.pause() if (self.playing or self.loading) else self.play()
