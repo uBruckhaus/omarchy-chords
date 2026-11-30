@@ -548,8 +548,9 @@ def sections(
     beats: Sequence[float],
     duration: float,
     key: ScaleKey | None,
+    beats_per_bar: int = 4,
 ) -> list[Section]:
-    """Contiguous sections over 0..duration."""
+    """Contiguous sections over 0..duration (bars of ``beats_per_bar`` beats)."""
     music = [n for n in notes if not n.speech]
     tones = key.tones() if key is not None else None
     if len(beats) >= 2:
@@ -557,7 +558,7 @@ def sections(
         beat = _median(d)
     else:
         beat = 0.5
-    bar = 4.0 * beat
+    bar = max(1, int(beats_per_bar)) * beat
     gap = max(beat, 0.5)
 
     def _talk_between(a: float, b: float) -> bool:
@@ -2384,9 +2385,9 @@ class Transcription:
     duration: float
     capture: CaptureLevel
 
-    def with_sections(self, beats: Sequence[float], key: ScaleKey | None) -> Melody:
+    def with_sections(self, beats: Sequence[float], key: ScaleKey | None, beats_per_bar: int = 4) -> Melody:
         resolved_key = key if key is not None else _key_from_notes(self.notes)
-        secs = sections(self.notes, self.speech, beats, self.duration, resolved_key)
+        secs = sections(self.notes, self.speech, beats, self.duration, resolved_key, beats_per_bar)
         for s in secs:
             if s.kind == "solo":
                 s.instrument = _dominant_instrument(self.notes, s.start, s.end)
@@ -2680,6 +2681,7 @@ def melody_in_key_with_capture(
     stereo_pcm: tuple[Sequence[float], int, int] | None,
     capture: CaptureLevel,
     cancel: threading.Event | None,
+    beats_per_bar: int = 4,
 ) -> Melody:
     t = transcribe_with_capture(x, rate, tag, stereo_pcm, capture, cancel)
-    return t.with_sections(beats, key)
+    return t.with_sections(beats, key, beats_per_bar)

@@ -14,7 +14,7 @@ import math
 import re
 from decimal import ROUND_HALF_UP, Decimal
 
-from chords.song import ChordPlacement, SectionKind, Song, SongLine, SongSection
+from chords.song import ChordPlacement, SectionKind, Song, SongLine, SongSection, TimeSignature
 from chords.theory import Chord, MusicalKey, NoteNaming
 
 __all__ = ["SheetFormat", "detect_format", "parse_sheet", "ChordPro", "ChordsOverLyrics", "split_graphemes",
@@ -41,7 +41,8 @@ _label_attr_double = re.compile(r'(?:^|\s)label\s*=\s*"([^"]*)"', re.IGNORECASE)
 _label_attr_single = re.compile(r"(?:^|\s)label\s*=\s*'([^']*)'", re.IGNORECASE)
 
 _known_chord_pro_directives = frozenset({
-    "title", "t", "artist", "a", "subtitle", "st", "key", "capo", "tempo", "comment", "c", "comment_italic",
+    "title", "t", "artist", "a", "subtitle", "st", "key", "capo", "tempo", "time", "time_signature",
+    "comment", "c", "comment_italic",
     "ci", "comment_box", "cb", "start_of_verse", "sov", "end_of_verse", "eov", "start_of_chorus", "soc",
     "end_of_chorus", "eoc", "start_of_bridge", "sob", "end_of_bridge", "eob", "start_of_tab", "sot",
     "end_of_tab", "eot", "start_of_grid", "sog", "end_of_grid", "eog", "start_of_part", "sop", "end_of_part",
@@ -229,6 +230,7 @@ class ChordPro:
         key = None
         capo = 0
         tempo = None
+        time_signature = None
 
         sections: list = []
         state = {"name": None, "kind": None, "lines": [], "explicit": False}
@@ -273,6 +275,10 @@ class ChordPro:
                     parsed_tempo = _try_double(value)
                     if parsed_tempo is not None and parsed_tempo > 0:
                         tempo = parsed_tempo
+                elif name in ("time", "time_signature"):
+                    parsed_time = TimeSignature.try_parse(value)
+                    if parsed_time is not None:
+                        time_signature = parsed_time
                 elif name in _START_TAGS:
                     flush_section()
                     kind, fallback = _START_TAGS[name]
@@ -304,7 +310,8 @@ class ChordPro:
         flush_section()
         if not artist and subtitle_fallback is not None:
             artist = subtitle_fallback
-        return Song(title=title, artist=artist, key=key, capo=capo, tempo=tempo, sections=sections)
+        return Song(title=title, artist=artist, key=key, capo=capo, tempo=tempo, sections=sections,
+                    time_signature=time_signature)
 
     @staticmethod
     def _parse_chord_pro_line(raw: str, naming: NoteNaming = NoteNaming.standard) -> SongLine:
@@ -433,6 +440,8 @@ class ChordPro:
         if song.tempo is not None and math.isfinite(song.tempo):
             t = song.tempo
             header("tempo", f"{int(t)}" if t == round(t) else _dart_fixed1(t))
+        if song.time_signature is not None:
+            header("time", song.time_signature.label)
 
         for s_idx, section in enumerate(all_sections):
             if wrote_header or s_idx > 0:
@@ -585,7 +594,10 @@ class ChordPro:
 class ChordsOverLyrics:
     """Parser for the "chords line above lyrics line" format found on chord websites."""
 
-    _meta_line = re.compile(r"^\s*(Title|Artist|Key|Capo|Tempo|BPM)\s*:\s*(.+?)\s*$", re.IGNORECASE)
+    _meta_line = re.compile(
+        r"^\s*(Title|Artist|Key|Capo|Tempo|BPM|Time(?:[_\s]?Signature)?)\s*:\s*(.+?)\s*$",
+        re.IGNORECASE,
+    )
 
     @staticmethod
     def parse(text: str, naming: NoteNaming = NoteNaming.standard) -> Song:
@@ -596,6 +608,7 @@ class ChordsOverLyrics:
         key = None
         capo = 0
         tempo = None
+        time_signature = None
 
         # Optional top metadata lines until the first non-metadata content.
         start_index = 0
@@ -625,6 +638,8 @@ class ChordsOverLyrics:
                 t = _try_double(found.group(0)) if found else None
                 if t is not None and t > 0:
                     tempo = t
+            elif field in ("time", "time_signature", "time signature"):
+                time_signature = TimeSignature.try_parse(value) or time_signature
             start_index += 1
 
         sections: list = []
@@ -689,7 +704,8 @@ class ChordsOverLyrics:
             i += 1
 
         flush_section()
-        return Song(title=title, artist=artist, key=key, capo=capo, tempo=tempo, sections=sections)
+        return Song(title=title, artist=artist, key=key, capo=capo, tempo=tempo, sections=sections,
+                    time_signature=time_signature)
 
 
 def _expand_tabs(line: str) -> str:

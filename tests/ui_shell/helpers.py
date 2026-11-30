@@ -130,6 +130,34 @@ class FakeEngine:
     async def capture_cancel(self):
         self._check("capture_cancel")
 
+    async def tuner_start(self, *, a4_hz: float = 440.0):
+        self._check("tuner_start", a4_hz=a4_hz)
+        self.tuning = True
+        self.tuner_a4_hz = a4_hz
+
+    async def tuner_stop(self):
+        self._check("tuner_stop")
+        self.tuning = False
+
+    async def play_tone(self, *, hz: float, instrument: str = "guitar", duration: float = 2.2):
+        self._check("play_tone", hz=hz, instrument=instrument, duration=duration)
+        self.playing_tone_hz = hz
+        self.playing_tone_instrument = instrument
+
+    async def stop_tone(self):
+        self._check("stop_tone")
+        self.playing_tone_hz = None
+        self.playing_tone_instrument = None
+
+    def emit_tuner(self, *, hz=None, midi=None, cents=None, clarity=0.94, rms=0.14):
+        from ui.core_bridge import TunerEvent
+        self.events.add(TunerEvent(hz=hz, midi=midi, cents=cents, clarity=clarity, rms=rms))
+
+    def emit_tuner_stopped(self, reason="source_ended"):
+        from ui.core_bridge import TunerStoppedEvent
+        self.tuning = False
+        self.events.add(TunerStoppedEvent(reason=reason))
+
     def dispose_sync(self):
         self.calls.append(("dispose", {}))
 

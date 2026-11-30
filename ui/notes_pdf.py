@@ -15,7 +15,8 @@ What the page shows (the plan for Maprisma Chords too; the rhythm logic is in
 - **Staff**: the clef Practice's notation lane uses (:func:`ui.notation_lane.clef_for_instrument`:
   guitar treble 8vb, bass F clef 8vb, the others treble; the lead line treble 8vb when it lies
   mostly below middle C), the key signature of the sounding key, the time signature
-  ``beats_per_bar``/4 on the first system, bar lines from the downbeats, ledger lines, bar-wise
+  ``beats_per_bar``/``beat_unit`` (the song's effective meter: its override, else the detected
+  one) on the first system, bar lines from the downbeats, ledger lines, bar-wise
   accidentals (a tied-over note prints none), stems, flags, beams inside a beat, dots, ties,
   rests; a tab staff (6 strings guitar with ``TabMapper``, 4 strings bass with
   ``map_bass_tab``) under the staff of a guitar or bass.
@@ -126,6 +127,8 @@ class NotesSource:
     tempo: float | None
     key: object
     beats_per_bar: int = 4
+    #: the time signature's lower number (4 or 8): the meter is ``beats_per_bar/beat_unit``
+    beat_unit: int = 4
     timeline: list = field(default_factory=list)
     chord_shift: int = 0
     transpose: int = 0
@@ -137,6 +140,18 @@ class NotesSource:
 
 def _clamp(v, lo, hi):
     return max(lo, min(hi, v))
+
+
+def _meter_of(model) -> tuple[int, int]:
+    """(beats per bar, beat unit) of the open song: `effective_time_signature`, else the player's
+    `BEATS_PER_BAR` over 4."""
+    ts = getattr(model, "effective_time_signature", None)
+    if ts is not None and hasattr(ts, "beats_per_bar"):
+        try:
+            return int(ts.beats_per_bar), int(ts.beat_unit) if int(ts.beat_unit) in (4, 8) else 4
+        except (TypeError, ValueError):
+            pass
+    return int(getattr(getattr(model, "practice", None), "BEATS_PER_BAR", 4) or 4), 4
 
 
 def notes_source(model, instrument: str, naming=None) -> NotesSource | None:
@@ -204,13 +219,24 @@ def notes_source(model, instrument: str, naming=None) -> NotesSource | None:
              or tr("Untitled"))
     played = getattr(sheet, "played", None)
     tab = "guitar" if instrument in GUITARS else ("bass" if instrument == "bass" else None)
+    # the meter as practised (the song's override, else the detected one) and its Beat 1
+    bpb, unit = _meter_of(model)
+    first_down = downs[0] if downs else None
+    eff = getattr(model, "effective_downbeats", None)
+    if callable(eff) and beats:
+        try:
+            bars = eff(beats)
+            if bars:
+                first_down = float(bars[0])
+        except Exception:  # noqa: BLE001 - the detected downbeats then
+            pass
     return NotesSource(
         title=title, artist=getattr(played, "artist", None), instrument=instrument,
         instrument_name=instrument_label(instrument), notes=notes, beats=beats,
-        first_downbeat=downs[0] if downs else None,
+        first_downbeat=first_down,
         tempo=getattr(model, "shown_tempo", None) or getattr(a, "tempo_bpm", None),
         key=getattr(sheet, "sounding_key", None),
-        beats_per_bar=int(getattr(getattr(model, "practice", None), "BEATS_PER_BAR", 4) or 4),
+        beats_per_bar=bpb, beat_unit=unit,
         timeline=timeline, chord_shift=0 if tab == "guitar" else capo, transpose=transpose, capo=capo, tab=tab,
         naming=naming, duration=_duration(getattr(current, "duration_seconds", 0)))
 
@@ -323,6 +349,8 @@ class NotesLayout:
 
     def __init__(self, source: NotesSource, paper: str = "a4"):
         self.source = source
+        unit = getattr(source, "beat_unit", 4)
+        self.beat_unit = unit if isinstance(unit, int) and not isinstance(unit, bool) and unit in (4, 8) else 4
         self.width, self.height = PAPER.get(paper, PAPER["a4"])
         self.content_w = self.width - 2 * MARGIN_X
         # only finite times within the grid's reach (a NotesSource made by hand may hold any)
@@ -483,7 +511,7 @@ class _Painter:
                                                     g.step_y(steps[k]), GAP * .95, INK)
             hx += abs(sig.fifths) * GAP * .9 + GAP * .6
         if s.first:
-            for n, st in ((lay.grid.beats_per_bar, 6), (4, 2)):
+            for n, st in ((lay.grid.beats_per_bar, 6), (lay.beat_unit, 2)):
                 _text(cr, f"{n}", hx + GAP * .9, g.step_y(st) - GAP * 1.05, GAP * 1.9, INK, weight=800, center=True,
                       family="serif")
         cr.restore()
@@ -804,7 +832,7 @@ def _draw_page(cr, lay: NotesLayout, pages: list, n: int, painter: "_Painter") -
             facts.append(trf("Key {0}", [key_name(source.key, source.naming)]))
         if source.tempo:
             facts.append(trf("{0} BPM", [int(round(source.tempo))]))
-        facts.append(f"{lay.grid.beats_per_bar}/4")
+        facts.append(f"{lay.grid.beats_per_bar}/{lay.beat_unit}")
         _text(cr, " · ".join(facts), MARGIN_X, yy, 10.5, INK, weight=600, max_width=lay.content_w)
         yy += 16
         _text(cr, _as_played_note(source), MARGIN_X, yy, 8.5, SOFT, italic=True, max_width=lay.content_w)

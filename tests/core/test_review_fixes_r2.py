@@ -49,6 +49,8 @@ def _other_value(key, default):
         return sorted(v for v in _INT_CHOICES[key] if v != default)[0]
     if key == "max_import_minutes":
         return 45
+    if key == "tuner_a4_hz":
+        return 442
     if key == "ai_helper":
         return "codex"
     if key.startswith("library_filter_"):

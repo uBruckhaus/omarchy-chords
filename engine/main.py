@@ -94,8 +94,9 @@ def main(argv=None) -> int:
             break
     # Remove half-written downloads / recordings before leaving.
     fsutil.cleanup_all()
+    # Microphone (tuner), reference tone and playback stop cleanly.
     try:
-        engine.player.shutdown(1.0)
+        engine.close(1.0)
     except Exception:  # noqa: BLE001
         pass
     os._exit(0)

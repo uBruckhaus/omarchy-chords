@@ -262,7 +262,8 @@ def with_capo(s, capo: int):
         return s
     played_key = s.key.transpose(-capo) if s.key is not None else None
     return core.Song(title=s.title, artist=s.artist, key=s.key, capo=capo, tempo=s.tempo,
-                     sections=[x.transpose(shift, key=played_key) for x in s.sections])
+                     sections=[x.transpose(shift, key=played_key) for x in s.sections],
+                     time_signature=getattr(s, "time_signature", None))
 
 
 class SoloTab:
@@ -456,10 +457,11 @@ class ChordsModel(ChangeNotifier):
     current_melody_version = CURRENT_MELODY_VERSION
     default_strum = DEFAULT_STRUM
 
-    def __init__(self, services):
+    def __init__(self, services, *, rhythm_library=None):
         super().__init__()
         self.services = services
         s = services.settings.read()
+        self._init_rhythm(rhythm_library)
         sort_setting = s.get("library_sort")
         self.sort = _enum("LibrarySort", "title_asc") if sort_setting == "title" else \
             _enum("LibrarySort", "last_played_desc") if sort_setting == "lastPlayed" else _enum("LibrarySort", "added_desc")
@@ -468,7 +470,29 @@ class ChordsModel(ChangeNotifier):
         self.show_notation_lane = s.get("timeline_notation") is not False
         self.show_bass_lane = s.get("timeline_bass") is not False
         self.show_drums_lane = s.get("timeline_drums") is not False
+        self.show_beat_lane = s.get("timeline_beat") is not False
+        self.tuner_instrument = core.TunerInstrument.parse(s.get("tuner_instrument"))
+        saved_preset = core.preset_by_id(s.get("tuner_preset"), fallback_instrument=self.tuner_instrument)
+        self.tuner_preset = saved_preset if saved_preset.instrument == self.tuner_instrument else core.default_preset_for(self.tuner_instrument)
+        raw_a4 = s.get("tuner_a4_hz")
+        self.tuner_a4_hz = raw_a4 if isinstance(raw_a4, int) and not isinstance(raw_a4, bool) and 430 <= raw_a4 <= 450 else 440
+        self.tuner_listening = False
+        self.tuner_busy = False
+        self.tuner_event = None
+        self.tuner_error: str | None = None
+        self.tuner_locked_string: int | None = None
+        self.tuner_tuned_strings: set[int] = set()
+        self.tuner_playing_string: int | None = None
+        self.tuner_repeat_tone = False
+        self._tuner_tone_handle = None
+        self._tuner_tail_handle = None
+        self._tuner_mic_tail = False
+        self._tuner_tone_seq = 0
+        self._tuner_session_seq = 0
+        self._tuner_stop_task = None
+        self._tuner_listeners: list = []
         self.timeline_split = s.get("timeline_split") is True
+        self.timeline_sidebar = s.get("timeline_sidebar") is not False
         raw_zoom = s.get("timeline_seconds")
         raw_zoom = float(raw_zoom) if isinstance(raw_zoom, (int, float)) and not isinstance(raw_zoom, bool) else 8.0
         self.timeline_seconds = raw_zoom if raw_zoom in self.TIMELINE_ZOOMS else 8.0
@@ -1073,6 +1097,20 @@ class ChordsModel(ChangeNotifier):
         elif kind == "CaptureStoppedEvent":
             if self.job is not None and self.job.listening:
                 self.stop_listening()
+        elif kind == "TunerEvent":
+            if self.tuner_listening:
+                self.tuner_event = e
+                self._notify_tuner()
+        elif kind == "TunerStoppedEvent":
+            if self.tuner_listening:
+                self.tuner_listening = False
+                self.tuner_event = None
+                self.tuner_error = tr("Microphone stopped responding.")
+                self._notify_tuner()
+        elif kind == "RhythmTickEvent":
+            self._on_rhythm_tick(e)
+        elif kind == "RhythmStoppedEvent":
+            self._on_rhythm_stopped(e)
         elif kind == "PlaybackErrorEvent":
             # the sound output failed while playing (device unplugged, PipeWire restarted)
             text = tr("Playback stopped: the sound output failed or was disconnected.")
@@ -1088,6 +1126,20 @@ class ChordsModel(ChangeNotifier):
             self._loaded = None
             if self.practice is not None:
                 self.practice.engine_position(self.practice.position.value, False)
+            if self.tuner_listening or self.tuner_playing_string is not None:
+                self.tuner_listening = False
+                self.tuner_event = None
+                self.tuner_playing_string = None
+                if self._tuner_tone_handle is not None:
+                    self._tuner_tone_handle.cancel()
+                    self._tuner_tone_handle = None
+                self.notify_listeners()
+            if self.rhythm_playing or self.rhythm_busy:
+                self._rhythm_seq += 1
+                self.rhythm_playing = False
+                self.rhythm_busy = False
+                self._set_rhythm_tick(None)
+                self.notify_listeners()
             j = self.job
             if j is not None and j.listening and not j.cancelled:
                 j.cancelled = True
@@ -1960,6 +2012,72 @@ class ChordsModel(ChangeNotifier):
             self.practice.retime(self)
         self.notify_listeners()
 
+    # --- meter (time signature) of the open song --------------------------------------------------------
+    @property
+    def detected_time_signature(self):
+        """The detected (or sheet-declared) meter of the open song, defaulting to 4/4."""
+        a = self.analysis
+        if a is not None and hasattr(a, "effective_time_signature"):
+            return a.effective_time_signature
+        declared = getattr(self.base, "time_signature", None) if self.base is not None else None
+        return declared if declared is not None else core.TimeSignature.COMMON
+
+    @property
+    def time_signature_override(self):
+        """The per-song meter override saved in practice.json (None: Auto)."""
+        st = self.practice_state
+        return getattr(st, "parsed_time_signature", None) if st is not None else None
+
+    @property
+    def effective_time_signature(self):
+        """The meter played and drawn: the per-song override, else the detected one."""
+        o = self.time_signature_override
+        return o if o is not None else self.detected_time_signature
+
+    def set_time_signature(self, ts) -> None:
+        """Sets a per-song meter override (`TimeSignature`, `"5/4"`; None reverts to Auto)."""
+        parsed = None if ts is None else core.TimeSignature.try_parse(ts)
+        if (ts is not None and parsed is None) or self.practice_state is None:
+            return
+        if parsed == self.time_signature_override:
+            return
+        self._save_practice(self.practice_state.copy_with(clear_time_signature=True) if parsed is None
+                            else self.practice_state.copy_with(time_signature=parsed.label))
+        if self.practice is not None:
+            self.practice.retime(self)
+        self.notify_listeners()
+
+    def beat_phase_for(self, scaled_beats, chords=None) -> int:
+        """Beat-index of Beat 1 in `scaled_beats` for the effective meter: from the detected downbeats
+        when the meter is the detected one, else from the chord changes (`downbeat_phase_from_chords`)."""
+        beats = list(scaled_beats or ())
+        if not beats:
+            return 0
+        bpb = self.effective_time_signature.beats_per_bar
+        a = self.analysis
+        det = a.effective_time_signature if a is not None and hasattr(a, "effective_time_signature") \
+            else core.TimeSignature.COMMON
+        raw = list(a.downbeats) if a is not None else []
+        if raw and bpb == det.beats_per_bar:
+            return core.downbeat_phase(beats, raw, beats_per_bar=bpb)
+        if chords is None:
+            chords = (self.base.timeline if self.base is not None else None) or (a.chords if a is not None else ())
+        key = None
+        s = self.sheet
+        if s is not None:
+            key = getattr(s, "sounding_key", None)
+        if key is None and a is not None and a.key is not None:
+            key = getattr(a.key, "key", None)
+        return core.downbeat_phase_from_chords(beats, list(chords or ()), bpb, key=key)
+
+    def effective_downbeats(self, scaled_beats) -> list[float]:
+        """Bar starts in `scaled_beats` honouring `effective_time_signature`."""
+        beats = list(scaled_beats or ())
+        if not beats:
+            return []
+        bpb = self.effective_time_signature.beats_per_bar
+        return beats[self.beat_phase_for(beats)::bpb]
+
     @property
     def practice_view(self):
         """Practice's view of the open song (Timeline or Big chord), kept per song."""
@@ -2048,7 +2166,15 @@ class ChordsModel(ChangeNotifier):
         self.notify_listeners()
 
     _LANES = {"chords": "show_chords_lane", "solo": "show_solo_lane", "notation": "show_notation_lane",
-              "bass": "show_bass_lane", "drums": "show_drums_lane"}
+              "bass": "show_bass_lane", "drums": "show_drums_lane", "beat": "show_beat_lane"}
+
+    def set_beat_lane(self, value: bool, *, persist: bool = True) -> None:
+        if self.show_beat_lane == value:
+            return
+        self.show_beat_lane = value
+        if persist:
+            self._save_setting("timeline_beat", value)
+        self.notify_listeners()
 
     def toggle_lane(self, lane: str) -> None:
         attr = self._LANES.get(lane)
@@ -2077,6 +2203,20 @@ class ChordsModel(ChangeNotifier):
         except Exception:  # noqa: BLE001
             pass
         self.notify_listeners()
+
+    def set_timeline_sidebar(self, show: bool) -> None:
+        show = bool(show)
+        if show == self.timeline_sidebar:
+            return
+        self.timeline_sidebar = show
+        try:
+            self.services.settings.set("timeline_sidebar", show)
+        except Exception:  # noqa: BLE001
+            pass
+        self.notify_listeners()
+
+    def toggle_timeline_sidebar(self) -> None:
+        self.set_timeline_sidebar(not self.timeline_sidebar)
 
     def reorder_lanes(self, from_id: str, to_id: str, visible_ids: list[str]) -> None:
         """Moves `from_id` to `to_id`'s position among `visible_ids` and persists the lane order."""
@@ -2637,11 +2777,900 @@ class ChordsModel(ChangeNotifier):
             t = t[:-1]
         return t.rstrip() or "song"
 
+    # --- tuner (Stimmung / Tone Tuning) ------------------------------------------------------------------
+    @property
+    def tuner_suppress_mic(self) -> bool:
+        return self.tuner_playing_string is not None or self._tuner_mic_tail
+
+    def _start_tuner_mic_tail(self) -> None:
+        if self._tuner_tail_handle is not None:
+            self._tuner_tail_handle.cancel()
+        self._tuner_mic_tail = True
+
+        def _done():
+            self._tuner_mic_tail = False
+            self._tuner_tail_handle = None
+            if not self._disposed:
+                self.notify_listeners()
+
+        try:
+            self._tuner_tail_handle = _loop().call_later(0.35, _done)
+        except RuntimeError:
+            self._tuner_mic_tail = False
+            self._tuner_tail_handle = None
+
+    def set_tuner_instrument(self, inst) -> None:
+        parsed = core.TunerInstrument.parse(inst)
+        if self.tuner_instrument == parsed:
+            return
+        self.tuner_instrument = parsed
+        self.tuner_preset = core.default_preset_for(parsed)
+        self.tuner_locked_string = None
+        self.tuner_tuned_strings.clear()
+        spawn(self.stop_tuner_tone())
+        self._save_setting("tuner_instrument", parsed.id)
+        self._save_setting("tuner_preset", self.tuner_preset.id)
+        self.notify_listeners()
+
+    def set_tuner_preset(self, preset) -> None:
+        if self.tuner_preset.id == preset.id:
+            return
+        self.tuner_instrument = preset.instrument
+        self.tuner_preset = preset
+        if self.tuner_locked_string is not None and self.tuner_locked_string >= len(preset.strings):
+            self.tuner_locked_string = None
+        self.tuner_tuned_strings.clear()
+        spawn(self.stop_tuner_tone())
+        self._save_setting("tuner_instrument", preset.instrument.id)
+        self._save_setting("tuner_preset", preset.id)
+        self.notify_listeners()
+
+    def add_tuner_listener(self, cb) -> None:
+        if cb not in self._tuner_listeners:
+            self._tuner_listeners.append(cb)
+
+    def remove_tuner_listener(self, cb) -> None:
+        try:
+            self._tuner_listeners.remove(cb)
+        except ValueError:
+            pass
+
+    def _notify_tuner(self) -> None:
+        for cb in list(self._tuner_listeners):
+            try:
+                cb()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def set_tuner_a4_hz(self, hz: int) -> None:
+        clamped = max(430, min(450, int(hz)))
+        if self.tuner_a4_hz == clamped:
+            return
+        self.tuner_a4_hz = clamped
+        self._save_setting("tuner_a4_hz", clamped)
+        self.notify_listeners()
+
+    def set_tuner_locked_string(self, index: int | None) -> None:
+        nxt = index if (index is not None and 0 <= index < len(self.tuner_preset.strings)) else None
+        if self.tuner_locked_string == nxt:
+            return
+        self.tuner_locked_string = nxt
+        self.notify_listeners()
+
+    def set_tuner_repeat_tone(self, repeat: bool) -> None:
+        if self.tuner_repeat_tone == repeat:
+            return
+        self.tuner_repeat_tone = repeat
+        # Keep any active tone timer running so it still clears tuner_playing_string on completion.
+        self.notify_listeners()
+
+    def mark_tuner_string_tuned(self, index: int) -> None:
+        if 0 <= index < len(self.tuner_preset.strings) and index not in self.tuner_tuned_strings:
+            self.tuner_tuned_strings.add(index)
+            self.notify_listeners()
+
+    def reset_tuner_progress(self) -> None:
+        if not self.tuner_tuned_strings:
+            return
+        self.tuner_tuned_strings.clear()
+        self.notify_listeners()
+
+    async def start_tuner(self) -> None:
+        if self.tuner_listening or self.tuner_busy or self._disposed:
+            return
+        self._tuner_session_seq += 1
+        seq = self._tuner_session_seq
+        self.tuner_busy = True
+        self.tuner_error = None
+        self.notify_listeners()
+        try:
+            if self._tuner_stop_task is not None and not self._tuner_stop_task.done():
+                try:
+                    await self._tuner_stop_task
+                except Exception:  # noqa: BLE001
+                    pass
+            if self._disposed or seq != self._tuner_session_seq:
+                return
+            if self.practice is not None:
+                await self.practice.pause()
+            if self._disposed or seq != self._tuner_session_seq:
+                return
+            await self.engine.tuner_start(a4_hz=float(self.tuner_a4_hz))
+            if self._disposed or seq != self._tuner_session_seq:
+                if not self.tuner_listening and not self.tuner_busy and self._engine is not None:
+                    spawn(self._engine.tuner_stop())
+                return
+            self.tuner_listening = True
+            self.tuner_event = None
+        except EngineError as e:
+            if self._disposed or seq != self._tuner_session_seq:
+                return
+            self.tuner_listening = False
+            if e.code == "no_audio_device":
+                self.tuner_error = tr("No microphone was found (PipeWire is needed). You can still tune by ear with the reference tones.")
+            elif e.code == "busy":
+                self.tuner_error = tr("Another audio recording is running right now.")
+            else:
+                self.tuner_error = e.message or tr("Could not start the microphone tuner.")
+        except Exception:  # noqa: BLE001
+            if self._disposed or seq != self._tuner_session_seq:
+                return
+            self.tuner_listening = False
+            self.tuner_error = tr("Could not start the microphone tuner.")
+        finally:
+            if seq == self._tuner_session_seq:
+                self.tuner_busy = False
+            if not self._disposed:
+                self.notify_listeners()
+
+    async def stop_tuner(self) -> None:
+        was_active = self.tuner_listening or self.tuner_busy
+        self._tuner_session_seq += 1
+        if not was_active:
+            return
+        self.tuner_listening = False
+        self.tuner_busy = False
+        self.tuner_event = None
+        if not self._disposed:
+            self.notify_listeners()
+        if self._engine is not None:
+            eng = self._engine
+
+            async def _do_stop():
+                try:
+                    await eng.tuner_stop()
+                except Exception:  # noqa: BLE001
+                    pass
+
+            task = asyncio.ensure_future(_do_stop())
+            self._tuner_stop_task = task
+            await task
+            if self._tuner_stop_task is task:
+                self._tuner_stop_task = None
+
+    async def toggle_tuner(self) -> None:
+        if self.tuner_listening:
+            await self.stop_tuner()
+        else:
+            await self.start_tuner()
+
+    async def play_tuner_string(self, index: int, *, duration: float = 2.2) -> None:
+        if self._disposed or not (0 <= index < len(self.tuner_preset.strings)):
+            return
+        s = self.tuner_preset.strings[index]
+        hz = s.hz(a4_hz=float(self.tuner_a4_hz))
+        self._tuner_tone_seq += 1
+        seq = self._tuner_tone_seq
+        if self._tuner_tone_handle is not None:
+            self._tuner_tone_handle.cancel()
+            self._tuner_tone_handle = None
+        self.tuner_playing_string = index
+        self.tuner_error = None
+        self.notify_listeners()
+        try:
+            if self.practice is not None:
+                await self.practice.pause()
+            if self._disposed or seq != self._tuner_tone_seq:
+                return
+            await self.engine.play_tone(hz=hz, instrument=self.tuner_instrument.id, duration=duration)
+            if self._disposed or seq != self._tuner_tone_seq:
+                return
+
+            def _after():
+                self._tuner_tone_handle = None
+                if self._disposed or seq != self._tuner_tone_seq:
+                    return
+                if self.tuner_repeat_tone and self.tuner_playing_string == index:
+                    spawn(self.play_tuner_string(index, duration=duration))
+                else:
+                    self.tuner_playing_string = None
+                    self._start_tuner_mic_tail()
+                    self.notify_listeners()
+
+            try:
+                self._tuner_tone_handle = _loop().call_later(duration + 0.12, _after)
+            except RuntimeError:
+                self.tuner_playing_string = None
+                self.notify_listeners()
+        except EngineError as e:
+            if self._disposed or seq != self._tuner_tone_seq:
+                return
+            self.tuner_playing_string = None
+            self.tuner_error = (
+                tr("No audio output device is available.")
+                if e.code == "no_audio_device"
+                else (e.message or tr("Could not play the reference tone."))
+            )
+            self.notify_listeners()
+        except Exception:  # noqa: BLE001
+            if self._disposed or seq != self._tuner_tone_seq:
+                return
+            self.tuner_playing_string = None
+            self.notify_listeners()
+
+    async def stop_tuner_tone(self) -> None:
+        self._tuner_tone_seq += 1
+        if self._tuner_tone_handle is not None:
+            self._tuner_tone_handle.cancel()
+            self._tuner_tone_handle = None
+        was_playing = self.tuner_playing_string is not None
+        self.tuner_playing_string = None
+        if was_playing:
+            self._start_tuner_mic_tail()
+        if was_playing and not self._disposed:
+            self.notify_listeners()
+        if self._engine is not None:
+            try:
+                await self._engine.stop_tone()
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def stop_tuner_session(self) -> None:
+        await self.stop_tuner_tone()
+        await self.stop_tuner()
+
+    # --- Rhythm Practice & rhythm presets (port of model.dart) ---------------------------------------
+    RHYTHM_LANES = ("strum", "kick", "snare", "hat", "click")
+    #: chords offered for the strum sound on the Rhythm page
+    RHYTHM_CHORD_CHOICES = ("G", "Em", "Am", "C", "D", "A", "E", "Dm", "Ebm")
+    _OPEN_STRING_MIDI = (40, 45, 50, 55, 59, 64)   # E2 A2 D3 G3 B3 E4
+    _OPEN_EM_FREQS = (82.41, 123.47, 164.81, 196.0, 246.94, 329.63)
+
+    def _init_rhythm(self, rhythm_library) -> None:
+        self._rhythm_library = rhythm_library
+        self._rhythms: list | None = None
+        built_ins = list(getattr(core, "BUILT_IN_RHYTHM_PRESETS", ()) or ())
+        #: the preset on the Rhythm page (may carry unsaved edits: `rhythm_dirty`)
+        self.active_rhythm = built_ins[0] if built_ins else None
+        self.rhythm_dirty = False
+        self.rhythm_playing = False
+        self.rhythm_busy = False
+        self.rhythm_error: str | None = None
+        #: the sequencer's last position (30-60 Hz); only `rhythm_listeners` hear about it
+        self.rhythm_tick = None
+        self.rhythm_count_in_bars = 0
+        self.rhythm_volume = 0.9
+        self.rhythm_volumes = {"strum": 0.85, "kick": 0.90, "snare": 0.85, "hat": 0.65, "click": 0.55}
+        #: tempo ramp: +`rhythm_ramp_step_bpm` every `rhythm_ramp_bars` bars up to `rhythm_ramp_max_bpm`
+        #: (`rhythm_ramp_bars == 0`: off)
+        self.rhythm_ramp_bars = 0
+        self.rhythm_ramp_step_bpm = 5
+        self.rhythm_ramp_max_bpm = 140
+        self.rhythm_chord = "G"
+        self.rhythm_mutes = dict.fromkeys(self.RHYTHM_LANES, False)
+        #: the name of the preset just deleted (the Undo banner), None when there is nothing to undo
+        self.last_deleted_rhythm_name: str | None = None
+        self._last_deleted_rhythm_id: str | None = None
+        self._rhythm_seq = 0
+        self._rhythm_listeners: list = []
+
+    # listeners of the sequencer position only (the Rhythm stage), so ticks never redraw the window
+    @property
+    def rhythm_listeners(self) -> tuple:
+        return tuple(self._rhythm_listeners)
+
+    def add_rhythm_listener(self, cb) -> None:
+        if cb not in self._rhythm_listeners:
+            self._rhythm_listeners.append(cb)
+
+    def remove_rhythm_listener(self, cb) -> None:
+        try:
+            self._rhythm_listeners.remove(cb)
+        except ValueError:
+            pass
+
+    def _notify_rhythm(self) -> None:
+        for cb in list(self._rhythm_listeners):
+            try:
+                cb()
+            except Exception as e:  # noqa: BLE001 - one listener must not stop the others
+                print(f"chords: rhythm listener failed: {e!r}", file=sys.stderr)
+
+    def _set_rhythm_tick(self, tick) -> None:
+        if tick is None and self.rhythm_tick is None:
+            return
+        self.rhythm_tick = tick
+        self._notify_rhythm()
+
+    def _rhythm_changed(self) -> None:
+        """A state change the whole window shows (play state, preset, settings)."""
+        if self._disposed:
+            return
+        self.notify_listeners()
+        self._notify_rhythm()
+
+    @property
+    def rhythm_library(self):
+        """The presets folder (`~/.local/share/omarchy-chords/rhythms`), made on first use."""
+        lib = self._rhythm_library
+        if lib is None:
+            env = getattr(self.services, "environment", None) or None
+            folder = core.ChordsPaths.from_environment(env).rhythms_dir
+            lib = self._rhythm_library = core.RhythmLibrary(folder)
+        return lib
+
+    @property
+    def rhythms(self) -> list:
+        """Every preset: the built-in examples, then the saved ones (read on first use)."""
+        if self._rhythms is None:
+            self._read_rhythms()
+        return list(self._rhythms or ())
+
+    @property
+    def rhythm_bpm(self) -> float:
+        return float(self.active_rhythm.bpm) if self.active_rhythm is not None else 0.0
+
+    @property
+    def rhythm_swing(self) -> float:
+        return float(self.active_rhythm.swing) if self.active_rhythm is not None else 0.0
+
+    @property
+    def rhythm_ramp_enabled(self) -> bool:
+        return self.rhythm_ramp_bars > 0 and self.rhythm_ramp_step_bpm > 0
+
+    @property
+    def rhythm_chord_freqs(self) -> list[float]:
+        """`rhythm_chord` as played on a standard-tuned guitar (its usual shape), in Hz."""
+        chord = core.Chord.try_parse(self.rhythm_chord) if hasattr(core, "Chord") else None
+        shapes = getattr(core, "GuitarShapes", None)
+        shape = shapes.shape_for(chord) if (chord is not None and shapes is not None) else None
+        if shape is None:
+            return list(self._OPEN_EM_FREQS)
+        freqs = []
+        for i, fret in enumerate(list(shape.frets)[:6]):
+            if fret < 0:
+                continue
+            midi = self._OPEN_STRING_MIDI[i] + fret
+            freqs.append(round(440.0 * 2.0 ** ((midi - 69) / 12.0), 3))
+        return freqs or list(self._OPEN_EM_FREQS)
+
+    def _rhythm_ramp_payload(self) -> dict | None:
+        if not self.rhythm_ramp_enabled or self.active_rhythm is None:
+            return None
+        return {"bars": int(self.rhythm_ramp_bars), "step_bpm": float(self.rhythm_ramp_step_bpm),
+                "max_bpm": float(self.rhythm_ramp_max_bpm)}
+
+    def _read_rhythms(self) -> None:
+        try:
+            self._rhythms = list(self.rhythm_library.list())
+        except Exception:  # noqa: BLE001 - an unreadable folder still has the examples
+            self._rhythms = list(getattr(core, "BUILT_IN_RHYTHM_PRESETS", ()) or ())
+        # an unchanged active preset follows the library (favourite star, last played)
+        if not self.rhythm_dirty and self.active_rhythm is not None:
+            match = next((p for p in self._rhythms if p.id == self.active_rhythm.id), None)
+            if match is not None:
+                self.active_rhythm = match
+
+    def reload_rhythms(self) -> None:
+        """Reads the presets again (built-ins + the rhythms folder)."""
+        self._read_rhythms()
+        self._rhythm_changed()
+
+    def _find_rhythm(self, preset_id: str):
+        return next((p for p in self.rhythms if p.id == preset_id), None)
+
+    def select_rhythm(self, preset, *, open_page: bool = False) -> None:
+        """Loads a preset (a `RhythmPreset` or its id) on the Rhythm page; a playing groove follows."""
+        p = self._find_rhythm(preset) if isinstance(preset, str) else preset
+        if p is None:
+            return
+        self.active_rhythm = p
+        self.rhythm_dirty = False
+        self.rhythm_error = None
+        try:
+            self.rhythm_library.touch_played(p.id)
+        except Exception:  # noqa: BLE001 - an unsaved (Ask AI) preset has no file yet
+            pass
+        if self.rhythm_playing:
+            spawn(self._push_rhythm_update(full=True))
+        self._rhythm_changed()
+        if open_page and self.on_open_page is not None:
+            self.on_open_page("rhythm")
+
+    def _on_rhythm_tick(self, e) -> None:
+        if not e.playing:
+            if self.rhythm_playing and not self.rhythm_busy:
+                self.rhythm_playing = False
+                self._set_rhythm_tick(None)
+                self._rhythm_changed()
+            return
+        if not self.rhythm_playing:
+            return
+        self._set_rhythm_tick(e)
+        # a running tempo ramp changes the tempo on the engine: the slider follows it
+        a = self.active_rhythm
+        if (self.rhythm_ramp_enabled and a is not None and abs(e.bpm - a.bpm) >= 0.4
+                and core.MIN_RHYTHM_BPM <= e.bpm <= core.MAX_RHYTHM_BPM):
+            self.active_rhythm = a.copy_with(bpm=e.bpm)
+            self._rhythm_changed()
+
+    def _on_rhythm_stopped(self, e) -> None:
+        if not self.rhythm_playing:
+            return
+        self._rhythm_seq += 1
+        self.rhythm_playing = False
+        self.rhythm_busy = False
+        # "replaced" (a song or a tone took the output) / "stopped" are no failure
+        if getattr(e, "reason", "audio_error") in ("audio_error", "error"):
+            self.rhythm_error = tr("Audio output stopped responding.")
+        self._set_rhythm_tick(None)
+        self._rhythm_changed()
+
+    async def start_rhythm(self) -> None:
+        """Plays `active_rhythm` (pauses the song and the tuner first)."""
+        if self.rhythm_playing or self.rhythm_busy or self._disposed or self.active_rhythm is None:
+            return
+        self._rhythm_seq += 1
+        seq = self._rhythm_seq
+        self.rhythm_busy = True
+        self.rhythm_error = None
+        self._rhythm_changed()
+        try:
+            if self.practice is not None and self.practice.playing:
+                await self.practice.pause()
+            if self.tuner_listening or self.tuner_playing_string is not None:
+                await self.stop_tuner_session()
+            if self._disposed or seq != self._rhythm_seq:
+                return
+            p = self.active_rhythm
+            await self.engine.rhythm_start(
+                bpm=p.bpm, beats_per_bar=p.beats_per_bar, beat_unit=p.beat_unit, subdivision=p.subdivision,
+                swing=p.swing, count_in_bars=self.rhythm_count_in_bars, steps=p.to_engine_steps_json(),
+                mutes=dict(self.rhythm_mutes), volumes=dict(self.rhythm_volumes),
+                chord_freqs=self.rhythm_chord_freqs, ramp=self._rhythm_ramp_payload(),
+                volume=self.rhythm_volume, kit=getattr(p, "kit", "acoustic"))
+            if self._disposed or seq != self._rhythm_seq:
+                if self._engine is not None and not self._disposed:
+                    spawn(self._quiet_rhythm_stop(self._engine))
+                return
+            self.rhythm_playing = True
+            tick_cls = getattr(core, "RhythmTickEvent", None)
+            if tick_cls is not None:
+                counting = self.rhythm_count_in_bars > 0
+                self._set_rhythm_tick(tick_cls(playing=True, counting_in=counting, bar=0 if counting else 1,
+                                               beat=1, step=0, step_progress=0.0, bpm=p.bpm))
+        except EngineError as e:
+            if self._disposed or seq != self._rhythm_seq:
+                return
+            self.rhythm_playing = False
+            if e.code == "no_audio_device":
+                self.rhythm_error = tr("No audio output device is available.")
+            elif e.code == "busy":
+                self.rhythm_error = tr("Another audio recording is running right now.")
+            else:
+                self.rhythm_error = getattr(e, "message", "") or tr("Could not start rhythm playback.")
+        except Exception:  # noqa: BLE001
+            if self._disposed or seq != self._rhythm_seq:
+                return
+            self.rhythm_playing = False
+            self.rhythm_error = tr("Could not start rhythm playback.")
+        finally:
+            if seq == self._rhythm_seq:
+                self.rhythm_busy = False
+            self._rhythm_changed()
+
+    @staticmethod
+    async def _quiet_rhythm_stop(engine) -> None:
+        try:
+            await engine.rhythm_stop()
+        except Exception:  # noqa: BLE001 - the engine may be gone or not started
+            pass
+
+    async def stop_rhythm(self) -> None:
+        was_active = self.rhythm_playing or self.rhythm_busy
+        self._rhythm_seq += 1
+        self.rhythm_playing = False
+        self.rhythm_busy = False
+        self._set_rhythm_tick(None)
+        if was_active:
+            self._rhythm_changed()
+            if self._engine is not None and not self._disposed:
+                await self._quiet_rhythm_stop(self._engine)
+
+    async def toggle_rhythm(self) -> None:
+        if self.rhythm_playing:
+            await self.stop_rhythm()
+        else:
+            await self.start_rhythm()
+
+    async def stop_rhythm_session(self) -> None:
+        """Leaving the Rhythm page or hiding the window: the groove stops."""
+        await self.stop_rhythm()
+
+    async def _push_rhythm_update(self, *, full: bool = False, bpm: bool = False, swing: bool = False,
+                                  steps: bool = False, mutes: bool = False, chord: bool = False,
+                                  ramp: bool = False, volume: bool = False, kit: bool = False) -> None:
+        if not self.rhythm_playing or self._disposed or self.active_rhythm is None:
+            return
+        p = self.active_rhythm
+        seq = self._rhythm_seq
+        try:
+            payload = self._rhythm_ramp_payload()
+            ok = await self.engine.rhythm_update(
+                bpm=p.bpm if (full or bpm) else None,
+                beats_per_bar=p.beats_per_bar if full else None,
+                beat_unit=p.beat_unit if full else None,
+                subdivision=p.subdivision if full else None,
+                swing=p.swing if (full or swing) else None,
+                steps=p.to_engine_steps_json() if (full or steps) else None,
+                mutes=dict(self.rhythm_mutes) if (full or mutes) else None,
+                volumes=dict(self.rhythm_volumes) if full else None,
+                chord_freqs=self.rhythm_chord_freqs if (full or chord) else None,
+                ramp=payload if (full or ramp) else None,
+                clear_ramp=(full or ramp) and payload is None,
+                volume=self.rhythm_volume if (full or volume) else None,
+                kit=getattr(p, "kit", "acoustic") if (full or kit) else None)
+            # nothing was running on the engine (it stopped by itself): say so instead of a frozen stage
+            if ok is False and self.rhythm_playing and not self.rhythm_busy and not self._disposed \
+                    and seq == self._rhythm_seq:
+                self.rhythm_playing = False
+                self._set_rhythm_tick(None)
+                self._rhythm_changed()
+        except Exception:  # noqa: BLE001 - a transient failure keeps the groove as it was
+            pass
+
+    def _edit_rhythm(self, preset, **push) -> None:
+        self.active_rhythm = preset
+        self.rhythm_dirty = True
+        self._rhythm_changed()
+        if self.rhythm_playing and push:
+            spawn(self._push_rhythm_update(**push))
+
+    def set_rhythm_bpm(self, bpm: float) -> None:
+        a = self.active_rhythm
+        if a is None or not isinstance(bpm, (int, float)) or isinstance(bpm, bool) or not math.isfinite(bpm):
+            return
+        v = float(_clamp(bpm, core.MIN_RHYTHM_BPM, core.MAX_RHYTHM_BPM))
+        if abs(a.bpm - v) < 0.05:
+            return
+        self._edit_rhythm(a.copy_with(bpm=v), bpm=True)
+
+    def set_rhythm_swing(self, swing: float) -> None:
+        a = self.active_rhythm
+        if a is None or not isinstance(swing, (int, float)) or isinstance(swing, bool) or not math.isfinite(swing):
+            return
+        v = float(_clamp(swing, core.MIN_RHYTHM_SWING, core.MAX_RHYTHM_SWING))
+        if abs(a.swing - v) < 0.005:
+            return
+        self._edit_rhythm(a.copy_with(swing=v), swing=True)
+
+    def set_rhythm_count_in_bars(self, bars: int) -> None:
+        v = int(_clamp(int(bars), 0, 2))
+        if v == self.rhythm_count_in_bars:
+            return
+        self.rhythm_count_in_bars = v     # used by the next start
+        self._rhythm_changed()
+
+    def set_rhythm_volume(self, vol: float) -> None:
+        if not isinstance(vol, (int, float)) or isinstance(vol, bool) or not math.isfinite(vol):
+            return
+        v = float(_clamp(vol, 0.0, 1.0))
+        if abs(v - self.rhythm_volume) < 0.005:
+            return
+        self.rhythm_volume = v
+        self._rhythm_changed()
+        if self.rhythm_playing:
+            spawn(self._push_rhythm_update(volume=True))
+
+    def set_rhythm_ramp(self, bars: int, step_bpm: int, max_bpm: int) -> None:
+        """Speed trainer: +`step_bpm` every `bars` bars up to `max_bpm` (`bars` 0 or `step_bpm` 0: off)."""
+        b = int(_clamp(int(bars), 0, 16))
+        st = int(_clamp(int(step_bpm), 0, 20))
+        top = int(_clamp(int(max_bpm), int(core.MIN_RHYTHM_BPM), int(core.MAX_RHYTHM_BPM)))
+        if (b, st, top) == (self.rhythm_ramp_bars, self.rhythm_ramp_step_bpm, self.rhythm_ramp_max_bpm):
+            return
+        self.rhythm_ramp_bars, self.rhythm_ramp_step_bpm, self.rhythm_ramp_max_bpm = b, st, top
+        self._rhythm_changed()
+        if self.rhythm_playing:
+            spawn(self._push_rhythm_update(ramp=True))
+
+    def set_rhythm_chord(self, chord: str) -> None:
+        if not isinstance(chord, str) or not chord.strip() or chord.strip() == self.rhythm_chord:
+            return
+        if hasattr(core, "Chord") and core.Chord.try_parse(chord.strip()) is None:
+            return
+        self.rhythm_chord = chord.strip()
+        self._rhythm_changed()
+        if self.rhythm_playing:
+            spawn(self._push_rhythm_update(chord=True))
+
+    @property
+    def rhythm_kit(self) -> str:
+        a = self.active_rhythm
+        return getattr(a, "kit", "acoustic") if a is not None else "acoustic"
+
+    def set_rhythm_kit(self, kit: str) -> None:
+        a = self.active_rhythm
+        if a is None or not isinstance(kit, str):
+            return
+        rk = getattr(core, "RhythmKit", None)
+        nxt = rk.parse(kit).value if rk is not None else kit.strip().lower()
+        if nxt == getattr(a, "kit", "acoustic"):
+            return
+        self._edit_rhythm(a.copy_with(kit=nxt), kit=True)
+        if not self.rhythm_playing:
+            spawn(self.preview_rhythm_hit("snare", kit=nxt))
+
+    def toggle_rhythm_mute(self, lane: str) -> None:
+        if lane not in self.rhythm_mutes:
+            return
+        self.rhythm_mutes[lane] = not self.rhythm_mutes[lane]
+        self._rhythm_changed()
+        if self.rhythm_playing:
+            spawn(self._push_rhythm_update(mutes=True))
+
+    def set_rhythm_time_signature(self, ts) -> None:
+        """Changes the groove's meter. Each bar keeps its own steps (bar by bar, never shifted into the
+        next bar); new beats get a down strum / kick / click on 1, hat and click on the beats and an
+        accent on the meter's secondary beat (e.g. 4 in 5/4). x/8 meters count in eighths (sub 1)."""
+        a = self.active_rhythm
+        t = core.TimeSignature.try_parse(ts)
+        if a is None or t is None or (a.beats_per_bar, a.beat_unit) == (t.beats_per_bar, t.beat_unit):
+            return
+        sub = 1 if t.beat_unit == 8 else (2 if a.beat_unit == 8 else a.subdivision)
+        old_per_bar = a.steps_per_bar
+        new_per_bar = t.beats_per_bar * sub
+        old = a.steps
+        second = t.secondary_accent_beat
+        nxt = []
+        for bar in range(a.bars):
+            for in_bar in range(new_per_bar):
+                src = bar * old_per_bar + in_bar
+                if in_bar < old_per_bar and src < len(old):
+                    nxt.append(old[src])
+                    continue
+                down = in_bar == 0
+                on_beat = in_bar % sub == 0
+                secondary = on_beat and (in_bar // sub) + 1 == second
+                nxt.append(core.RhythmStep(
+                    strum=core.StrumStroke.DOWN if down else core.StrumStroke.REST,
+                    kick=0.9 if down else 0.0, hat=0.6 if on_beat else 0.0,
+                    click=1.0 if down else ((0.8 if secondary else 0.65) if on_beat else 0.0),
+                    accent=down or secondary))
+        self._edit_rhythm(a.copy_with(beats_per_bar=t.beats_per_bar, beat_unit=t.beat_unit, subdivision=sub,
+                                      steps=nxt), full=True)
+
+    def set_rhythm_subdivision(self, sub: int) -> None:
+        """Steps per beat (1-4). Steps that keep their place in the beat stay (the `&` of 2 stays the
+        `&` going 2 -> 4 or 4 -> 2); the new in-between steps start empty."""
+        a = self.active_rhythm
+        if a is None:
+            return
+        c = int(_clamp(int(sub), core.MIN_SUBDIVISION, core.MAX_SUBDIVISION))
+        if c == a.subdivision:
+            return
+        old_sub, old_per_bar, old = a.subdivision, a.steps_per_bar, a.steps
+        nxt = []
+        for bar in range(a.bars):
+            for in_bar in range(a.beats_per_bar * c):
+                beat_idx, sub_idx = divmod(in_bar, c)
+                if (sub_idx * old_sub) % c == 0:
+                    src = bar * old_per_bar + beat_idx * old_sub + (sub_idx * old_sub) // c
+                    if src < len(old):
+                        nxt.append(old[src])
+                        continue
+                nxt.append(core.RhythmStep())
+        self._edit_rhythm(a.copy_with(subdivision=c, steps=nxt), full=True)
+
+    def set_rhythm_bars(self, bars: int) -> None:
+        """Pattern length in bars (1-4); new bars repeat the pattern, fewer bars drop the last ones."""
+        a = self.active_rhythm
+        if a is None:
+            return
+        b = int(_clamp(int(bars), core.MIN_RHYTHM_BARS, core.MAX_RHYTHM_BARS))
+        if b == a.bars:
+            return
+        self._edit_rhythm(a.copy_with(bars=b), steps=True)
+
+    def update_rhythm_step(self, index: int, step, *, preview_kind: str | None = None) -> None:
+        """Edits one grid step; while stopped, `preview_kind` (e.g. `"kick"`, `"strum_d"`) is played once."""
+        a = self.active_rhythm
+        if a is None or not (0 <= index < len(a.steps)):
+            return
+        steps = list(a.steps)
+        steps[index] = step
+        self._edit_rhythm(a.copy_with(steps=steps), steps=True)
+        if not self.rhythm_playing and preview_kind is not None:
+            spawn(self.preview_rhythm_hit(preview_kind))
+
+    async def preview_rhythm_hit(self, kind: str, *, velocity: float = 0.85, kit: str | None = None) -> None:
+        kinds = getattr(core, "RHYTHM_PREVIEW_KINDS", None)
+        if self._disposed or (kinds is not None and kind not in kinds):
+            return
+        # the preview is heard at the master volume the pattern plays at (silent when it is off)
+        volume = float(getattr(self, "rhythm_volume", 1.0))
+        if volume <= 0.001:
+            return
+        velocity = max(0.0, min(1.0, float(velocity) * volume))
+        use_kit = kit if kit is not None else self.rhythm_kit
+        try:
+            await self.engine.rhythm_preview_hit(
+                kind=kind, velocity=velocity, chord_freqs=self.rhythm_chord_freqs, kit=use_kit)
+        except Exception:  # noqa: BLE001 - no sound output: the grid still edits
+            pass
+
+    def save_active_rhythm(self, *, name: str | None = None, as_new: bool = False):
+        """Saves `active_rhythm` (a built-in or `as_new` becomes a new user preset); the saved
+        `RhythmPreset`, or None when it could not be written (a notice says so)."""
+        a = self.active_rhythm
+        if a is None:
+            return None
+        make_new = as_new or a.is_built_in
+        clean = name.strip() if isinstance(name, str) and name.strip() else a.name
+        try:
+            nxt = a.copy_with(
+                id=self.rhythm_library.generate_id() if make_new else a.id, name=clean,
+                source=core.RhythmSource.CUSTOM if (make_new and a.is_built_in) else a.source,
+                clear_added_at=make_new)
+            saved = self.rhythm_library.save(nxt)
+        except Exception:  # noqa: BLE001
+            self.notice(tr("Could not save the rhythm preset."))
+            return None
+        self.active_rhythm = saved
+        self.rhythm_dirty = False
+        self.reload_rhythms()
+        self.notice(trf("Saved rhythm preset “{0}”.", [saved.name]))
+        return saved
+
+    def delete_rhythm(self, preset_id: str) -> bool:
+        """Moves a saved preset to the trash (built-ins stay); an Undo notice brings it back."""
+        target = self._find_rhythm(preset_id)
+        if target is None or target.is_built_in:
+            return False
+        try:
+            self.rhythm_library.delete(preset_id)
+        except Exception:  # noqa: BLE001
+            self.notice(tr("Could not delete the rhythm preset."))
+            return False
+        self.last_deleted_rhythm_name = target.name
+        self._last_deleted_rhythm_id = preset_id
+        if self.active_rhythm is not None and self.active_rhythm.id == preset_id:
+            built_ins = list(getattr(core, "BUILT_IN_RHYTHM_PRESETS", ()) or ())
+            if built_ins:
+                self.active_rhythm = built_ins[0]
+                self.rhythm_dirty = False
+                if self.rhythm_playing:
+                    spawn(self._push_rhythm_update(full=True))
+        self.reload_rhythms()
+        self.notice(trf("Removed “{0}”.", [target.name]), action=tr("Undo"),
+                    on_action=lambda: self.undo_delete_rhythm())
+        return True
+
+    def undo_delete_rhythm(self):
+        """Brings the last deleted preset back; the restored `RhythmPreset`, or None."""
+        pid = self._last_deleted_rhythm_id
+        if pid is None:
+            return None
+        self._last_deleted_rhythm_id = None
+        self.last_deleted_rhythm_name = None
+        try:
+            restored = self.rhythm_library.restore(pid)
+        except Exception:  # noqa: BLE001 - emptied meanwhile
+            restored = None
+        self.reload_rhythms()
+        return restored
+
+    def toggle_rhythm_favourite(self, preset_id: str) -> None:
+        try:
+            updated = self.rhythm_library.toggle_favourite(preset_id)
+        except Exception:  # noqa: BLE001 - an unsaved preset has no star to keep
+            return
+        a = self.active_rhythm
+        if a is not None and a.id == preset_id and self.rhythm_dirty:
+            self.active_rhythm = a.copy_with(favourite=updated.favourite)
+        self.reload_rhythms()
+
+    def import_rhythm_presets(self, presets) -> list:
+        """Saves imported presets (fresh ids where needed); the first becomes the active one."""
+        items = list(presets or ())
+        if not items:
+            return []
+        try:
+            saved = list(self.rhythm_library.import_presets(items))
+        except Exception:  # noqa: BLE001
+            self.notice(tr("Could not import the rhythm presets."))
+            return []
+        if saved:
+            self.active_rhythm = saved[0]
+            self.rhythm_dirty = False
+            if self.rhythm_playing:
+                spawn(self._push_rhythm_update(full=True))
+            self.reload_rhythms()
+            self.notice(trf("Imported {0} rhythm preset(s).", [len(saved)]))
+        return saved
+
+    def extract_rhythm_from_song(self, song_id: str, *, open_page: bool = True):
+        """Makes a preset of a song's groove (meter, tempo, swing, drums, strum) from its analysis,
+        honouring the song's meter override and half/double time; saved and made active."""
+        entry = self.library.get(song_id) if song_id else None
+        a = self.library.read_analysis(song_id) if entry is not None else None
+        if entry is None or a is None:
+            self.notice(tr("No beat analysis is available for this song yet."))
+            return None
+        try:
+            ps = self.library.read_practice(song_id)
+        except Exception:  # noqa: BLE001
+            ps = core.PracticeState()
+        ts = getattr(ps, "parsed_time_signature", None) or a.time_signature
+        try:
+            extracted = core.extract_rhythm_preset(
+                title=entry.title, analysis=a, song_id=entry.id, style=getattr(entry, "style", None),
+                existing_strum=ps.strum, tempo_factor=ps.tempo_factor,
+                override_beats_per_bar=ts.beats_per_bar if ts is not None else None,
+                override_beat_unit=ts.beat_unit if ts is not None else None)
+            saved = self.rhythm_library.save(extracted.copy_with(id=self.rhythm_library.generate_id()))
+        except Exception:  # noqa: BLE001
+            self.notice(tr("Could not extract a rhythm from this song."))
+            return None
+        self.active_rhythm = saved
+        self.rhythm_dirty = False
+        if self.rhythm_playing:
+            spawn(self._push_rhythm_update(full=True))
+        self.reload_rhythms()
+        self.notice(trf("Extracted rhythm “{0}” ({1}, {2} BPM).",
+                        [saved.name, saved.time_signature_label, round(saved.bpm)]))
+        if open_page and self.on_open_page is not None:
+            self.on_open_page("rhythm")
+        return saved
+
+    def extract_rhythm_from_current_song(self, *, open_page: bool = True):
+        if self.current_id is None:
+            return None
+        return self.extract_rhythm_from_song(self.current_id, open_page=open_page)
+
+    async def audition_rhythm_preset(self, preset) -> None:
+        """Plays a preset (Ask AI, Library) without saving it; again on the same one stops it."""
+        if preset is None:
+            return
+        if self.rhythm_playing and self.active_rhythm is not None and self.active_rhythm.id == preset.id:
+            await self.stop_rhythm()
+            return
+        self.active_rhythm = preset
+        self.rhythm_dirty = True
+        self._rhythm_changed()
+        if self.rhythm_playing:
+            await self._push_rhythm_update(full=True)
+        else:
+            await self.start_rhythm()
+
     def dispose(self) -> None:
+        if self.rhythm_playing or self.rhythm_busy:
+            # the engine goes with the window (its process ends, the sound with it)
+            self._rhythm_seq += 1
+            self.rhythm_playing = False
+            self.rhythm_busy = False
+        self.rhythm_tick = None
+        self._rhythm_listeners.clear()
         self._disposed = True
         if self._outside_handle is not None:
             self._outside_handle.cancel()
             self._outside_handle = None
+        if self._tuner_tone_handle is not None:
+            self._tuner_tone_handle.cancel()
+            self._tuner_tone_handle = None
+        if self._tuner_tail_handle is not None:
+            self._tuner_tail_handle.cancel()
+            self._tuner_tail_handle = None
         if self.practice is not None:
             self.practice.dispose()
         if self._engine_events is not None:
@@ -2664,13 +3693,18 @@ class PracticeController(ChangeNotifier):
     """The practice player: position, play/pause, speed, A–B loop, the chord timeline as played. With
     audio the engine plays and reports the position; without, a clock runs at the tempo."""
 
-    # Beats per bar (4/4).
+    # Beats per bar before the first retime (4/4); each instance follows the song's meter after it.
     BEATS_PER_BAR = 4
     beats_per_bar = BEATS_PER_BAR
+    beat_unit = 4
 
     def __init__(self, *, model: ChordsModel, speed: float, strum: str, speed_range: str = "normal"):
         super().__init__()
         self.model = model
+        #: the active meter of the open song (override, else detected, else 4/4), set by retime
+        self._meter = core.TimeSignature.COMMON
+        self.BEATS_PER_BAR = self.beats_per_bar = self._meter.beats_per_bar
+        self.beat_unit = self._meter.beat_unit
         self.position = ValueNotifier(0.0)
         self.playing = False
         #: Settings › Practice speed range ("normal" 50–100 %, "wide" 40–120 %).
@@ -2693,6 +3727,7 @@ class PracticeController(ChangeNotifier):
         self.talks: list = []
         self.spans: list[TimelineSpan] = []
         self.beats: list[float] = []
+        self.beat_phase: int = 0
         self.duration = 0.0
         self.has_audio = False
         self.sounding_key = None
@@ -2717,6 +3752,7 @@ class PracticeController(ChangeNotifier):
         id_ = m.current_id
         if s is None or id_ is None:
             return
+        self._apply_meter(m.effective_time_signature)
         # the detection as shown (main chords only when chosen)
         recorded = [] if m.analysis is None else list(m.base.timeline or [])
         self.has_audio = m.library.audio_file_path(id_) is not None and bool(recorded)
@@ -2744,6 +3780,7 @@ class PracticeController(ChangeNotifier):
         # the recording's beats read at half or double time (the clock's are already)
         if self.has_audio:
             self.beats = scale_beats(self.beats, m.tempo_factor)
+        self.beat_phase = m.beat_phase_for(self.beats, recorded) if self.has_audio else 0
         self._retime_solo(m, s)
         if self.position.value > self.duration:
             self.position.value = 0.0
@@ -2754,6 +3791,43 @@ class PracticeController(ChangeNotifier):
             self.loop_b = None
             m._save_practice_timing(clear_loop=True)
         self.notify_listeners()
+
+    # --- meter (time signature) ------------------------------------------------------------------
+    def _apply_meter(self, ts) -> None:
+        ts = ts if ts is not None else core.TimeSignature.COMMON
+        self._meter = ts
+        self.BEATS_PER_BAR = self.beats_per_bar = ts.beats_per_bar
+        self.beat_unit = ts.beat_unit
+
+    @property
+    def time_signature(self):
+        """The song's saved meter override (practice.json), None when Auto (detected)."""
+        st = self.model.practice_state
+        return getattr(st, "parsed_time_signature", None) if st is not None else None
+
+    @property
+    def effective_time_signature(self):
+        """The meter played: the override, else the detected/sheet meter, else 4/4."""
+        return self.model.effective_time_signature
+
+    @property
+    def secondary_accent_beat(self) -> int | None:
+        return self._meter.secondary_accent_beat
+
+    def set_time_signature(self, ts) -> None:
+        """Overrides the open song's meter (None: back to Auto); saved in practice.json, bars and
+        Beat 1 are recomputed (from the chord changes when the meter differs from the detection)."""
+        self.model.set_time_signature(ts)
+
+    def beat_in_bar(self, index: int) -> int:
+        return ((index - self.beat_phase) % self.BEATS_PER_BAR + self.BEATS_PER_BAR) % self.BEATS_PER_BAR + 1
+
+    def bar_number(self, index: int) -> int:
+        shifted = index - self.beat_phase
+        return (0 if shifted < 0 else shifted // self.BEATS_PER_BAR) + 1
+
+    def is_downbeat(self, index: int) -> bool:
+        return self.beat_in_bar(index) == 1
 
     def _retime_solo(self, m: ChordsModel, s: SheetResult) -> None:
         melody = m.analysis.melody if (self.has_audio and m.analysis is not None) else None

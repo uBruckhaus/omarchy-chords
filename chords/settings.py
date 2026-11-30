@@ -72,9 +72,13 @@ SETTING_DEFAULTS: dict = {
     "timeline_notation": True,
     "timeline_bass": True,
     "timeline_drums": True,
+    "timeline_beat": True,
     "timeline_split": False,
+    "timeline_sidebar": True,
     "timeline_tooltips": True,
     "timeline_seconds": 8,
+    "tuner_instrument": "guitar",
+    "tuner_a4_hz": 440,
     "note_capture": "max",
     "sheet_diagrams": True,
     "sheet_chords": True,
@@ -101,6 +105,7 @@ _CHOICES = {
     "paper": {"a4", "letter"},
     "library_sort": {"added", "title", "lastPlayed"},
     "chord_mode": {"guitar", "piano", "bass"},
+    "tuner_instrument": {"guitar", "violin", "bass"},
     "note_capture": {"standard", "high", "max"},
     "practice_speed_range": {"normal", "wide"},
     "library_group": {"none", "artist", "style", "category"},
@@ -118,7 +123,7 @@ _INT_CHOICES = {
 # Every key whose default is a bool is a bool switch: derived, so a new switch can't miss its check.
 _BOOLS = frozenset(k for k, v in SETTING_DEFAULTS.items() if isinstance(v, bool))
 # Keys outside SETTING_DEFAULTS that are still checked: kept in ``Settings.extra``, dropped when broken.
-_OPTIONAL = ("window_size", "window_position", "chord_mode", "timeline_lane_order")
+_OPTIONAL = ("window_size", "window_position", "chord_mode", "timeline_lane_order", "tuner_preset")
 _OPTIONAL_LISTS = _OPTIONAL  # old name
 
 
@@ -231,6 +236,10 @@ class SettingsStore:
             return isinstance(v, bool)
         if key == "max_import_minutes":
             return _is_int(v) and 1 <= v <= 120
+        if key == "tuner_a4_hz":
+            return _is_int(v) and 430 <= v <= 450
+        if key == "tuner_preset":
+            return isinstance(v, str) and 0 < len(v) <= 40 and v.isprintable() and "\x00" not in v
         if key in ("ai_enabled", "launcher_entry"):
             return v is None or isinstance(v, bool)
         if key in _LIBRARY_FILTERS:

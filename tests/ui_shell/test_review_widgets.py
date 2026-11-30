@@ -76,9 +76,13 @@ class ReviewWindowTest(unittest.TestCase):
             notes = []
             app.model.notices.listen(lambda n: notes.append(n.text))
             ctrl = Gdk.ModifierType.CONTROL_MASK
+            self.assertTrue(home.on_key(Gdk.KEY_4, ctrl, app.window))
+            self.assertEqual(home.section, "tuner")
             self.assertTrue(home.on_key(Gdk.KEY_5, ctrl, app.window))
+            self.assertEqual(home.section, "rhythm")
+            self.assertTrue(home.on_key(Gdk.KEY_7, ctrl, app.window))
             self.assertEqual(home.section, "help")
-            self.assertTrue(home.on_key(Gdk.KEY_6, ctrl, app.window))
+            self.assertTrue(home.on_key(Gdk.KEY_8, ctrl, app.window))
             self.assertEqual(home.section, "settings")
             home.on_key(Gdk.KEY_2, ctrl, app.window)        # no song: says why, stays
             self.assertEqual(home.section, "settings")
@@ -98,7 +102,7 @@ class ReviewWindowTest(unittest.TestCase):
             self.assertEqual(home.section, "help")
             from ui.help_page import SHORTCUTS
             keys = [k for k, _d in SHORTCUTS()]
-            for k in ("P / N", "Ctrl+O", "Ctrl+1…6", "Ctrl+?", "Ctrl+W"):
+            for k in ("P / N", "Ctrl+O", "Ctrl+1…8", "Ctrl+?", "Ctrl+W"):
                 self.assertIn(k, keys)
         self.run_app(check)
 

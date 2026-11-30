@@ -209,7 +209,7 @@ class TimelineClock:
         self._anchor = self.now
         self._anchor_at = 0.0
         self._speed = 1.0
-        self._lit = (-2, -2, False, -2, -2, -2)
+        self._lit = (-2, -2, False, -2, -2, -2, -2)
         self.t = self._shown(self._anchor)
         pos = getattr(p, "position", None)
         listen(pos, self._reported)
@@ -269,7 +269,7 @@ class TimelineClock:
         n = i + 1
         tl = p.timeline
         soon = n < len(tl) and 0 < tl[n].start - x <= p.beat_length
-        lit = (i, p.note_at(x), soon, p.bass_note_at(x), p.drum_hit_at(x), p.violin_note_at(x))
+        lit = (i, p.note_at(x), soon, p.bass_note_at(x), p.drum_hit_at(x), p.violin_note_at(x), p.beat_at(x))
         if lit == self._lit:
             return False
         self._lit = lit
@@ -416,13 +416,15 @@ def paint_timeline_grid(cr, width: float, height: float, g: TimelineGeometry, p,
     if not beats:
         return
     bpb = beats_per_bar(p)
+    is_downbeat = getattr(p, "is_downbeat", None)
     first = max(0, p.beat_at(g.from_))
     bar_col = scheme["outline_variant"]
     tick_col = rgba(scheme["outline_variant"], .55)
     i = first
     while i < len(beats) and beats[i] <= g.to:
         x = g.x_of(beats[i])
-        if i % bpb == 0:
+        down = bool(is_downbeat(i)) if callable(is_downbeat) else (i % bpb == 0)
+        if down:
             line(cr, x, top, x, height, bar_col, 1.5)
         else:
             # beat ticks at the top and bottom edge
@@ -1549,6 +1551,8 @@ class GuitarChordDock(Gtk.Box):
             f.append(pill(tr("Bass"), m.show_bass_lane, lambda: call(m.toggle_lane, "bass"), name="dock-lane-bass"))
         if p.drums and (not multi or "drums" in active):
             f.append(pill(tr("Drums"), m.show_drums_lane, lambda: call(m.toggle_lane, "drums"), name="dock-lane-drums"))
+        f.append(pill(tr("Beat"), bool(getattr(m, "show_beat_lane", False)), lambda: call(m.toggle_lane, "beat"),
+                      name="dock-lane-beat"))
         sec.append(f)
         box.append(sec)
         if p.has_audio and insts:
@@ -1841,6 +1845,7 @@ class TimelineView(Gtk.Box):
         self._size = (0, 0)
         self.lanes: dict[str, LaneArea] = {}
         self.overlays: list = []
+        self._trailing_disposables: list = []
         self.dock = None
         for side in ("top", "bottom"):
             getattr(self, f"set_margin_{side}")(SPACE_MD)
@@ -1878,9 +1883,18 @@ class TimelineView(Gtk.Box):
         self._seeking = False
         self.rebuild()
 
+    def _dispose_trailing(self) -> None:
+        for w in self._trailing_disposables:
+            try:
+                w.dispose()
+            except Exception:  # noqa: BLE001
+                pass
+        self._trailing_disposables.clear()
+
     def dispose(self) -> None:
         self._disposed = True
         self._pending_seek = None
+        self._dispose_trailing()
         self.clock.dispose()
         if self.dock is not None:
             self.dock.current.stop()
@@ -1961,9 +1975,10 @@ class TimelineView(Gtk.Box):
         inner_h = max(0.0, height - SPACE_MD * 2)
         avail_h = max(0.0, inner_h - self.controls_height(self.scale) - SPACE_SM)
         wide = inner_w >= 620 * self.scale
-        wide_dock = inner_w >= 760 * self.scale and avail_h >= 240
+        show_sidebar = bool(getattr(self.model, "timeline_sidebar", True))
+        wide_dock = show_sidebar and inner_w >= 760 * self.scale and avail_h >= 240
         split = (getattr(self.model, "timeline_split", False) and inner_w - (224 if wide_dock else 0) >= 640 * self.scale)
-        return (wide, wide_dock, split)
+        return (wide, wide_dock, split, show_sidebar)
 
     @staticmethod
     def controls_height(scale: float = 1.0) -> float:
@@ -2010,6 +2025,7 @@ class TimelineView(Gtk.Box):
         filters); per-frame changes only repaint."""
         if self.dock is not None:
             self.dock.current.stop()       # its glow timers go with the old dock
+        self._dispose_trailing()
         # a loop being dragged on a lane that goes away is no loop any more
         self.clock.loop_preview = None
         clear_box(self)
@@ -2017,10 +2033,10 @@ class TimelineView(Gtk.Box):
         self.overlays = []
         self.dock = None
         w, h = self._size if self._size != (0, 0) else (1000, 640)
-        wide, wide_dock, split = self._layout_mode(w, h)
-        self._mode = (wide, wide_dock, split)
+        wide, wide_dock, split, show_sidebar = self._layout_mode(w, h)
+        self._mode = (wide, wide_dock, split, show_sidebar)
         m, p = self.model, self.p
-        self.append(self._controls(wide, wide_dock))
+        self.append(self._controls(wide, wide_dock, show_sidebar))
         lanes = self._lanes(split)
         scroller = Gtk.ScrolledWindow()
         scroller.set_name("timeline-scroll")
@@ -2029,7 +2045,9 @@ class TimelineView(Gtk.Box):
         scroller.set_hexpand(True)
         scroller.set_child(lanes)
         self.scroller = scroller
-        if wide_dock:
+        if not show_sidebar:
+            self.append(scroller)
+        elif wide_dock:
             row = Gtk.Box(spacing=SPACE_SM)
             row.set_vexpand(True)
             row.append(scroller)
@@ -2047,7 +2065,7 @@ class TimelineView(Gtk.Box):
             self.append(scroller)
         GLib.idle_add(self._fit_heights)
 
-    def _controls(self, wide: bool, wide_dock: bool) -> Gtk.Widget:
+    def _controls(self, wide: bool, wide_dock: bool, show_sidebar: bool = True) -> Gtk.Widget:
         m, p = self.model, self.p
         row = Gtk.Box(spacing=SPACE_SM)
         row.set_size_request(-1, int(self.controls_height(self.scale)))
@@ -2071,6 +2089,19 @@ class TimelineView(Gtk.Box):
             name="timeline-layout")
         layout.set_valign(Gtk.Align.CENTER)
         row.append(layout)
+        sidebar_btn = Gtk.ToggleButton()
+        sidebar_btn.set_name("timeline-sidebar-toggle")
+        sidebar_btn.set_active(show_sidebar)
+        sidebar_btn.set_child(Gtk.Image.new_from_icon_name("sidebar-show-symbolic"))
+        sidebar_btn.set_tooltip_text(tr("Hide sidebar") if show_sidebar else tr("Show sidebar"))
+        sidebar_btn.add_css_class("chords-pill")
+        if show_sidebar:
+            sidebar_btn.add_css_class("chords-chip-on")
+        else:
+            sidebar_btn.add_css_class("flat")
+        sidebar_btn.set_valign(Gtk.Align.CENTER)
+        sidebar_btn.connect("toggled", lambda b: call(getattr(m, "set_timeline_sidebar", None), b.get_active()))
+        row.append(sidebar_btn)
         zooms = getattr(m, "TIMELINE_ZOOMS", None) or getattr(m, "timeline_zooms", None) or [0.0, 2.0, 4.0, 8.0, 16.0]
         items = []
         for z in zooms:
@@ -2225,6 +2256,37 @@ class TimelineView(Gtk.Box):
                 self.clock, self.seconds, scheme, self.names(), scale=scale, left_handed=self.left_handed,
                 chord_mode=mode), None),
             trailing=lambda _cw=None: chord_mode_toggle(m, "chords-lane-mode")))
+        from ui import beat_lane
+
+        def beat_bpm(m=m, p=p):
+            speed = float(getattr(p, "speed", 1.0) or 1.0)
+            shown = getattr(m, "shown_tempo", None)
+            if isinstance(shown, (int, float)) and math.isfinite(shown) and shown > 0:
+                return float(shown) * speed
+            beats = getattr(p, "beats", ()) or ()
+            bl = float(getattr(p, "beat_length", 0.0) or 0.0)
+            if len(beats) >= 2 and bl > 0:
+                return (60.0 / bl) * speed
+            return 0.0
+
+        # "Practice this rhythm": the song's groove (from its analysis) into Rhythm Practice
+        extract = getattr(m, "extract_rhythm_from_current_song", None)
+        practice_rhythm = (lambda: extract()) if (callable(extract) and getattr(p, "has_audio", False)) else None
+
+        beat_min_h = beat_lane.BeatLanePainter.min_height(scale)
+        out.append(dict(
+            id="beat", icon="alarm-symbolic", title=tr("Beat"), badge=None,
+            open=bool(getattr(m, "show_beat_lane", True)),
+            min_h=beat_min_h, max_h=max(120.0, beat_min_h),
+            toggle=lambda: call(m.toggle_lane, "beat"),
+            body=lambda: self._lane_body("timeline-beat", beat_lane.BeatLanePainter(
+                self.clock, self.seconds, scheme, scale=scale, bar_label=tr("Bar"),
+                legend_downbeat=tr("1 Bar start"), legend_beat=tr("2 3 4 Beat"),
+                legend_offbeat=tr("& Off-beat"), no_beats_label=tr("No beats detected")), None),
+            trailing=lambda cw=None: beat_lane.BeatLaneHeaderTrailing(
+                self.clock, bpm=beat_bpm(), bpm_fn=beat_bpm,
+                available_width=(cw if cw is not None else math.inf), scale=scale,
+                on_practice_rhythm=practice_rhythm)))
         if not multi:
             empty = self._is_empty_for(solo_inst)
 
@@ -2384,6 +2446,8 @@ class TimelineView(Gtk.Box):
         head.append(toggle)
         if spec.get("trailing"):
             tw = spec["trailing"](col_width)
+            if callable(getattr(tw, "dispose", None)):
+                self._trailing_disposables.append(tw)
             tw.set_valign(Gtk.Align.CENTER)
             head.append(shrinkable(tw))
         card.append(head)

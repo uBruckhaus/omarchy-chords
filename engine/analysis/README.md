@@ -18,9 +18,10 @@ Exported by [`engine/analysis/__init__.py`](./__init__.py):
 Inputs: `x` is mono float32 (`array('f')` or float sequence) at `rate` Hz (typically 22050 Hz);
 `stereo` is `(interleaved_f32, channels, stereo_rate) | None`; `progress(stage, fraction)`
 reports stages `"analyse"`, `"melody"`, or `"band"` in `0.0..1.0`. Output dicts match the
-*Analysis result* schema of Maprisma Chords (`key`, `tempo_bpm`, `tempo_alternatives`, `beats`,
-`downbeats`, `chords`, `tuning_cents`, `melody`, `band`; 3-decimal timestamps; gapless chords
-covering `0.0..duration`).
+*Analysis result* schema of Maprisma Chords (`key`, `tempo_bpm`, `tempo_alternatives`,
+`time_signature`, `beats`, `downbeats`, `chords`, `tuning_cents`, `melody`, `band`; 3-decimal
+timestamps; gapless chords covering `0.0..duration`; `downbeats` every `beats_per_bar`-th beat of
+the detected metre).
 
 ## Modules
 
@@ -31,6 +32,7 @@ covering `0.0..duration`).
 | `beats.py` | `beats.rs` | Log-magnitude spectral flux, autocorrelation tempo with metrical support + log-Gaussian prior, Ellis (2007) DP beat tracker |
 | `chords.py` | `chords.rs` | Beat-sync median chroma, 84 templates + `N`, gate penalty, diatonic key bonus, two-pass Viterbi with downbeat bar-line preference, Krumhansl–Schmuckler key |
 | `melody.py` | `melody.rs` | 2048/441 STFT, 10-cent harmonic-sum salience, voicing hysteresis, Viterbi pitch track, note splitting, speech phrase cues, octave guards, 6-class solo instrument classifier, dual/triple guitar clustering, stereo pan azimuth, polyphonic recovery passes, capture levels, solo/speech/rhythm sections |
+| `meter.py` | `meter.rs` | Time signature (2/4, 3/4, 4/4, 5/4, 6/8, 7/4, 7/8): comb contrast over beat-synchronous chroma self-similarity, pass-1 chord-change and drum/onset autocorrelations, calibrated 4/4 prior; downbeat accents and tonic for the bar phase |
 | `band.py` | `band.rs` | Stream A 128-band Wiener HPSS drum detector (kick/snare/hat + beat-lock gate); Stream B 8× zero-phase decimated HPSS bass tracker (MIDI 28–55, 29-state Viterbi, re-attack splitting, solo-guitar guard) |
 | `tagger.py` / `tagger_mel.py` | `tagger.rs` / `tagger_mel.rs` | `TagTrack` / `TagWindow` / `InstProbs` / `InstStat`, presence gates, `probs_at`; `tag_audio()` picks the neural model or the hand-made fallback classifier; exact Kaldi mel tables |
 | `tagger_neural.py` | `tagger.rs` (neural path) | EfficientAT `mn10_as` on ONNX Runtime: Kaldi log-mel front end, 10 s / 5 s windows, AudioSet label groups (numpy + onnxruntime, imported lazily) |

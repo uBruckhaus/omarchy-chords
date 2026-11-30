@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import math
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Sequence
 
 from .spectrum import stft_for_each
@@ -31,6 +31,56 @@ class Onsets:
 class BeatResult:
     tempo_bpm: float
     beats: list[float]
+    # Onset strength at each beat (the envelope's maximum within
+    # ±BEAT_WINDOW_S), kept for the meter detection (no extra STFT).
+    onset: list[float] = field(default_factory=list)
+
+
+# Half width of the window a per-frame feature is sampled in around a beat.
+BEAT_WINDOW_S: float = 0.05
+
+
+def sample_at(
+    series: Sequence[float],
+    hop_s: float,
+    offset_s: float,
+    times: Sequence[float],
+    win: float,
+) -> list[float]:
+    """Maximum of ``series`` (frame ``k`` at ``offset_s + k * hop_s``) within
+    ±``win`` seconds of each time in ``times``; 0 where no frame is in range.
+    Non-finite times, frames and hops are skipped (0.0)."""
+    n = len(series)
+    if n == 0 or not math.isfinite(hop_s) or hop_s <= 0.0 or not math.isfinite(offset_s):
+        return [0.0] * len(times)
+    isfinite = math.isfinite
+    ceil = math.ceil
+    floor = math.floor
+    last = n - 1
+    out: list[float] = []
+    append = out.append
+    for t in times:
+        if not isfinite(t):
+            append(0.0)
+            continue
+        lo_f = ceil((t - win - offset_s) / hop_s)
+        hi_f = floor((t + win - offset_s) / hop_s)
+        lo = lo_f if lo_f > 0 else 0
+        hi = hi_f if hi_f < last else last
+        if hi < lo:
+            # The window falls between two frames: take the nearest one.
+            k = (t - offset_s) / hop_s
+            k = math.floor(k + 0.5) if k >= 0.0 else -math.floor(-k + 0.5)
+            v = series[k] if 0 <= k <= last else 0.0
+            append(float(v) if isfinite(v) else 0.0)
+            continue
+        m = 0.0
+        for idx in range(lo, hi + 1):
+            v = series[idx]
+            if v > m and isfinite(v):
+                m = v
+        append(float(m))
+    return out
 
 
 def onset_envelope(
@@ -289,4 +339,5 @@ def beats(
     tempo = tempo_from_beats(times)
     if tempo is None:
         tempo = 60.0 * o.fps / period
-    return BeatResult(tempo_bpm=tempo, beats=times)
+    onset = sample_at(o.env, 1.0 / o.fps, o.offset_s, times, BEAT_WINDOW_S) if o.fps > 0.0 else [0.0] * len(times)
+    return BeatResult(tempo_bpm=tempo, beats=times, onset=onset)

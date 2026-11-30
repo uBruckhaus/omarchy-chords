@@ -315,6 +315,19 @@ def _chord_root_pc(lbl: str) -> int | None:
 
 
 @dataclass(slots=True)
+class BeatLevels:
+    """Per-beat drum onsets (``kick``, ``snare``, ``hat``), low-band energy
+    (``bass``) and frame level (``rms``), one value per beat (see
+    :meth:`BandRaw.beat_levels`). Any list may be empty (unknown)."""
+
+    kick: list[float] = field(default_factory=list)
+    snare: list[float] = field(default_factory=list)
+    hat: list[float] = field(default_factory=list)
+    bass: list[float] = field(default_factory=list)
+    rms: list[float] = field(default_factory=list)
+
+
+@dataclass(slots=True)
 class BandRaw:
     """Intermediate spectral/HPSS extraction computed alongside chords & melody."""
 
@@ -348,6 +361,27 @@ class BandRaw:
     mid_165_1200_rms: Sequence[float]
     low_41_130_rms: Sequence[float]
     mid_130_1200_rms: Sequence[float]
+
+    def beat_levels(self, beats: Sequence[float]) -> BeatLevels:
+        """Read-only beat-level view of the drum onsets and energies already
+        computed here (no extra FFT): each feature's maximum within
+        ±``BEAT_WINDOW_S`` of every beat."""
+        from .beats import BEAT_WINDOW_S, sample_at
+
+        off_a = N_A * 0.5 / max(1, self.rate)
+        dec = self.dec_rate if math.isfinite(self.dec_rate) and self.dec_rate > 1.0 else 1.0
+        off_b = (N_B // 2) / dec
+
+        def a(s: Sequence[float]) -> list[float]:
+            return sample_at(s, self.hop_a_s, off_a, beats, BEAT_WINDOW_S)
+
+        return BeatLevels(
+            kick=a(self.o_kick),
+            snare=a(self.o_snare),
+            hat=a(self.o_hat),
+            rms=a(self.frame_rms),
+            bass=sample_at(self.low_b_rms, self.hop_b_s, off_b, beats, BEAT_WINDOW_S),
+        )
 
     def finalize(
         self,

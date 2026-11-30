@@ -5,19 +5,18 @@ Port of Maprisma Chords `engine/src/analysis/mod.rs`.
 Public API (per `docs/contract.md`):
 - `Cancelled`
 - `analyse(x, rate, *, stereo=None, cancel=None, progress=None, capture_level="max") -> dict`
-- `analyse_melody(x, rate, *, beats=None, key=None, stereo=None, cancel=None, progress=None, capture_level="max") -> dict`
+- `analyse_melody(x, rate, *, beats=None, key=None, stereo=None, cancel=None, progress=None, capture_level="max", beats_per_bar=4) -> dict`
 - `analyse_band(x, rate, *, beats=None, chords=None, sections=None, melody=None, tuning_cents=None, cancel=None, progress=None) -> dict`
 """
 
 from __future__ import annotations
 
-import bisect
 import math
 import threading
 from array import array
 from typing import Any, Callable, Sequence
 
-from . import band, beats, chords, melody, spectrum, tagger, tagger_mel
+from . import band, beats, chords, melody, meter, spectrum, tagger, tagger_mel
 from .fft import sanitize_samples
 from .melody import CaptureLevel, ScaleKey
 from .spectrum import Cancelled, ProgressTracker, check_cancel
@@ -33,6 +32,7 @@ __all__ = [
     "beats",
     "chords",
     "melody",
+    "meter",
     "spectrum",
     "tagger",
     "tagger_mel",
@@ -148,8 +148,14 @@ def analyse_melody(
     progress: ProgressFn | None = None,
     capture_level: str | CaptureLevel = "max",
     tag_provider: TagProvider | None = None,
+    beats_per_bar: int = 4,
 ) -> dict[str, Any]:
-    """Run only the melody stage. Returns `{"notes", "sections", ...}`."""
+    """Run only the melody stage. Returns `{"notes", "sections", ...}`.
+
+    ``beats_per_bar`` is the bar length of the sections (the track's detected
+    metre; 4 when unknown)."""
+    if isinstance(beats_per_bar, bool) or not isinstance(beats_per_bar, int) or beats_per_bar < 1:
+        beats_per_bar = 4
     check_cancel(cancel)
     x, stereo = _check_input(x, rate, stereo)
     cap = _parse_capture(capture_level)
@@ -165,7 +171,7 @@ def analyse_melody(
     with pt.span(0.25, 0.35):
         tag = _compute_tag_if_long(x, rate, duration, cancel, tag_provider)
     with pt.span(0.35, 0.99):
-        m = melody.melody_in_key_with_capture(x, rate, beats_list, scale_key, tag, stereo, cap, cancel)
+        m = melody.melody_in_key_with_capture(x, rate, beats_list, scale_key, tag, stereo, cap, cancel, beats_per_bar)
     check_cancel(cancel)
     out = m.to_dict()
     pt.report(1.0)
@@ -293,30 +299,35 @@ def analyse(
                 chroma_sum[pc] += inv_bn * s.bass[pc]
 
     key = chords.find_key(chroma_sum)
+
+    pt.report(0.975)
+    # Pass 1 finds the metre and the bar lines, pass 2 prefers chord changes on them.
+    spans1, _ = chords.decode(segs, key, None)
+    pt.report(0.98)
+    # Beat-level drum/bass levels from the band extraction (no extra FFT).
+    levels = band_raw.beat_levels(br.beats)
+    beats_per_bar, beat_unit = meter.detect_meter(br.beats, segs, spans1, br.onset, levels, br.tempo_bpm)
+    # Bar phase from the chord changes, plus the kick / low band when they vary.
+    accents = meter.downbeat_accents(levels, len(br.beats))
+
+    def phase_of(sp: Sequence[chords.ChordSpan]) -> int:
+        return chords.downbeat_phase_with_accents(br.beats, sp, segs, beats_per_bar, accents)
+
+    phase1 = phase_of(spans1)
     mel = trans.with_sections(
         br.beats,
         ScaleKey(root=key.root, minor=key.minor) if key is not None else None,
+        beats_per_bar,
     )
-
-    pt.report(0.975)
-    # Pass 1 finds bar lines, pass 2 prefers chord changes on them.
-    spans1, _ = chords.decode(segs, key, None)
-    pt.report(0.98)
-    phase1 = chords.downbeat_phase(br.beats, spans1, segs)
-    # Beats are in time order: a binary search per segment (agy M7).
+    # The beat a segment starts on: a binary search per segment (agy M7).
     beat_times = br.beats
+    beats_sorted = chords.sorted_by(beat_times)
     on_bar: list[bool] = []
     for s in segs:
-        matched = False
-        j = max(0, bisect.bisect_left(beat_times, s.start - 1e-6) - 1)
-        while j < len(beat_times) and beat_times[j] < s.start + 1e-6 + 1e-9:
-            if abs(beat_times[j] - s.start) < 1e-6:
-                matched = (j % 4 == phase1)
-                break
-            j += 1
-        on_bar.append(matched)
+        j = chords.first_near(beat_times, beats_sorted, s.start, 1e-6)
+        on_bar.append(j is not None and j % beats_per_bar == phase1)
 
-    if len(br.beats) >= 8:
+    if len(br.beats) >= 2 * beats_per_bar:
         spans, _ = chords.decode(segs, key, on_bar)
     else:
         spans = spans1
@@ -345,8 +356,8 @@ def analyse(
     spans[-1].end = duration
 
     flats = key.uses_flats() if key is not None else False
-    phase = chords.downbeat_phase(br.beats, spans, segs)
-    downbeats = [_r3(b) for idx, b in enumerate(br.beats) if idx % 4 == phase]
+    phase = phase_of(spans)
+    downbeats = [_r3(b) for idx, b in enumerate(br.beats) if idx % beats_per_bar == phase]
 
     chords_out = [
         {
@@ -389,6 +400,7 @@ def analyse(
         "key": key_out,
         "tempo_bpm": tempo_bpm,
         "tempo_alternatives": tempo_alternatives,
+        "time_signature": meter.label(beats_per_bar, beat_unit),
         "beats": [_r3(b) for b in br.beats],
         "downbeats": downbeats,
         "chords": chords_out,

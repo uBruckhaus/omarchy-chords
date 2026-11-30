@@ -9,11 +9,13 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
+from ui import core_bridge as core  # noqa: E402
 from ui.app_look import (AppSpace, guard_text_field, button, chip, clear, css, flow, flow_add, icon, label, scrolled,  # noqa: E402
                          window_header)
 from ui.core_bridge import naming_of, tr, trf  # noqa: E402
 from ui.labels import SPARKLE, chord_name, key_name  # noqa: E402
-from ui.model import instrument_display_name  # noqa: E402
+from ui.model import instrument_display_name, spawn  # noqa: E402
+from ui.rhythm_painter import RhythmMiniStripWidget  # noqa: E402
 
 MAX_ANSWER_CHARS = 20000
 
@@ -76,10 +78,10 @@ def _examples(cat: str, hard: str | None = None, has_song: bool = False) -> list
                         ("media-playlist-shuffle-symbolic", tr("How do I switch smoothly between G, Em, C and D?")),
                         ("preferences-system-symbolic", tr("Best key or capo position to play this song easily"))]
     if cat == "rhythm":
-        return [("audio-x-generic-symbolic", tr("Easy rhythm and comping pattern for this song")),
-                ("media-playlist-repeat-symbolic", tr("Groove ideas for guitar, piano and bass in 4/4")),
-                ("audio-x-generic-symbolic", tr("Simple walking bass line for this chord progression")),
-                ("document-open-recent-symbolic", tr("How to keep steady rhythm during chord changes"))]
+        return [("audio-x-generic-symbolic", tr("Create a 5/4 Take Five jazz groove preset")),
+                ("folder-music-symbolic", tr("Create a playable rhythm preset for this song")),
+                ("audio-x-generic-symbolic", tr("Reggae off-beat skank strumming preset at 84 BPM")),
+                ("document-open-recent-symbolic", tr("6/8 Irish folk ballad strumming pattern preset"))]
     return [("applications-science-symbolic", tr("Give me a 10-minute practice plan for this song")),
             ("audio-x-generic-symbolic", tr("Tips for clean violin bowing, intonation and vibrato on solos")),
             ("audio-x-generic-symbolic", tr("Articulation and breathing tips for saxophone or trumpet solos")),
@@ -304,7 +306,8 @@ class AskAiPage:
                                     tr("Uses the AI agent or LLM chosen in Settings › AI. Never returns lyrics."))
         sig = (m.has_song, m.current_id, m.asking_ai, m.options.transpose, m.options.capo, m.options.easy,
                m.coach_question, id(m.coach_answer), m.coach_error, m.has_detection,
-               m.settings.get("note_names"), self.category)
+               m.settings.get("note_names"), self.category,
+               bool(getattr(m, "rhythm_playing", False)), getattr(getattr(m, "active_rhythm", None), "id", None))
         if sig != self._sig:
             if self._sig is not None and self._sig[1] != sig[1]:
                 self._fill_static()         # the examples name the new song's chords
@@ -366,8 +369,30 @@ class AskAiPage:
                                   on_click=check, sensitive=not m.asking_ai))
         self.context.append(card)
 
+    def _audition_rhythm(self, preset) -> None:
+        spawn(self.model.audition_rhythm_preset(preset))
+
+    def _save_ai_rhythm(self, preset, *, open_page: bool) -> None:
+        m = self.model
+        try:
+            nxt = preset.copy_with(
+                id=m.rhythm_library.generate_id(),
+                source=core.RhythmSource.AI,
+                clear_added_at=True,
+            )
+            saved = m.rhythm_library.save(nxt)
+        except Exception:  # noqa: BLE001
+            m.notice(tr("Could not save the rhythm preset."))
+            return
+        m.reload_rhythms()
+        m.select_rhythm(saved, open_page=open_page)
+        m.notice(trf("Saved rhythm preset “{0}”.", [saved.name]))
+        if open_page and m.on_open_page is None and self.home is not None:
+            self.home.open("rhythm")
+
     def _fill_result(self) -> None:
         clear(self.result)
+        self.rhythm_preset_card = None
         m = self.model
         if m.coach_error is not None:
             card = Gtk.Box(spacing=AppSpace.sm)
@@ -410,6 +435,65 @@ class AskAiPage:
                 tl.set_hexpand(True)
                 row.append(tl)
                 card.append(row)
+            preset = getattr(res, "rhythm_preset", None)
+            if preset is not None:
+                pcard = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.xs, margin_top=AppSpace.xs)
+                css(pcard, "chords-card chords-card-pad chords-card-accent")
+                phead = Gtk.Box(spacing=AppSpace.sm)
+                pic = icon("audio-x-generic-symbolic", 18)
+                pic.add_css_class("chords-accent")
+                phead.append(pic)
+                pname = label(preset.name, "chords-strong", ellipsize=True)
+                pname.set_hexpand(True)
+                phead.append(pname)
+                pmeta = label(f"{preset.time_signature_label} · {round(preset.bpm)} BPM",
+                              "chords-count chords-count-accent")
+                pmeta.set_valign(Gtk.Align.CENTER)
+                phead.append(pmeta)
+                pcard.append(phead)
+                if getattr(preset, "description", ""):
+                    pcard.append(label(preset.description, "chords-dim chords-small", wrap=True))
+                if getattr(preset, "strum_summary", ""):
+                    pcard.append(label(preset.strum_summary, "chords-mono chords-small", wrap=True))
+                strip = RhythmMiniStripWidget(width=0, height=22)
+                strip.set_hexpand(True)
+                strip.set_preset(preset)
+                pcard.append(strip)
+                playing_this = bool(
+                    getattr(m, "rhythm_playing", False)
+                    and getattr(m, "active_rhythm", None) is not None
+                    and m.active_rhythm.id == preset.id
+                )
+                actions = flow(AppSpace.sm, AppSpace.xs)
+                actions.set_margin_top(AppSpace.xs)
+                audition_btn = button(
+                    tr("Stop") if playing_this else tr("Preview"),
+                    "media-playback-stop-symbolic" if playing_this else "media-playback-start-symbolic",
+                    kind="outlined",
+                    on_click=lambda p=preset: self._audition_rhythm(p),
+                )
+                save_btn = button(
+                    tr("Save to Library"),
+                    "bookmark-new-symbolic",
+                    kind="outlined",
+                    on_click=lambda p=preset: self._save_ai_rhythm(p, open_page=False),
+                )
+                practice_btn = button(
+                    tr("Save & Practice"),
+                    "audio-x-generic-symbolic",
+                    kind="filled",
+                    on_click=lambda p=preset: self._save_ai_rhythm(p, open_page=True),
+                )
+                flow_add(actions, audition_btn)
+                flow_add(actions, save_btn)
+                flow_add(actions, practice_btn)
+                pcard.append(actions)
+                pcard.audition_button = audition_btn
+                pcard.save_button = save_btn
+                pcard.practice_button = practice_btn
+                pcard.strip = strip
+                self.rhythm_preset_card = pcard
+                card.append(pcard)
             self.result.append(card)
 
     def dispose(self) -> None:

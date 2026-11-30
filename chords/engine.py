@@ -34,11 +34,17 @@ from chords.song import AnalysisResult
 
 __all__ = [
     "EngineError", "EngineHello", "EngineLoadResult", "EngineProgressStage", "EngineEvent",
-    "ProgressEvent", "PositionEvent", "CaptureEvent", "CaptureStoppedEvent", "EngineExitedEvent",
-    "CAPTURE_STOP_REASONS", "DEFAULT_MAX_IMPORT_MINUTES", "MAX_IMPORT_MINUTE_CHOICES",
+    "ProgressEvent", "PositionEvent", "CaptureEvent", "CaptureStoppedEvent", "TunerEvent",
+    "TunerStoppedEvent", "RhythmTickEvent", "RhythmStoppedEvent", "EngineExitedEvent",
+    "CAPTURE_STOP_REASONS", "TUNER_STOP_REASONS", "TUNER_A4_MIN", "TUNER_A4_MAX",
+    "TONE_HZ_MIN", "TONE_HZ_MAX", "TONE_DURATION_MIN", "TONE_DURATION_MAX", "TONE_INSTRUMENTS",
+    "RHYTHM_STOP_REASONS", "RHYTHM_PREVIEW_KINDS", "RHYTHM_KITS", "RHYTHM_BPM_MIN", "RHYTHM_BPM_MAX",
+    "DEFAULT_MAX_IMPORT_MINUTES", "MAX_IMPORT_MINUTE_CHOICES",
     "DEFAULT_CAPTURE_SECONDS", "MAX_CAPTURE_SECONDS", "YouTubeVideo", "EngineProtocol", "FakeEngine",
     "parse_event", "parse_reply", "encode_request", "load_params", "melody_params", "band_params",
-    "check_seek", "check_speed", "SPEED_MIN", "SPEED_MAX", "loop_params", "capture_start_params", "youtube_search_params",
+    "check_seek", "check_speed", "SPEED_MIN", "SPEED_MAX", "loop_params", "capture_start_params",
+    "tuner_start_params", "play_tone_params", "rhythm_start_params", "rhythm_update_params",
+    "rhythm_preview_hit_params", "youtube_search_params",
     "decode_hello", "decode_load", "decode_analysis", "decode_melody", "decode_band", "decode_videos",
     "DEFAULT_TIMEOUT", "LOAD_TIMEOUT", "ANALYSE_TIMEOUT", "COMMAND_TIMEOUTS", "timeout_for",
     "IDLE_TIMEOUTS", "PROGRESS_STAGES", "idle_timeout_for", "request_timeout", "ProgressWatchdog",
@@ -218,6 +224,49 @@ class CaptureStoppedEvent(EngineEvent):
 
 
 @dataclass(frozen=True)
+class TunerEvent(EngineEvent):
+    """Live microphone pitch reading (~45 ms cadence while tuner is active)."""
+
+    hz: float | None
+    midi: int | None
+    cents: float | None
+    clarity: float
+    rms: float
+
+    @property
+    def voiced(self) -> bool:
+        return self.hz is not None and self.midi is not None and self.cents is not None
+
+
+@dataclass(frozen=True)
+class TunerStoppedEvent(EngineEvent):
+    """Emitted when microphone tuner capture ends unexpectedly (``source_ended`` or ``error``)."""
+
+    reason: str
+
+
+@dataclass(frozen=True)
+class RhythmTickEvent(EngineEvent):
+    """Live sequencer position update emitted every ~25 ms and on step boundaries while the
+    rhythm trainer is playing."""
+
+    playing: bool
+    counting_in: bool
+    bar: int
+    beat: int
+    step: int
+    step_progress: float
+    bpm: float
+
+
+@dataclass(frozen=True)
+class RhythmStoppedEvent(EngineEvent):
+    """Emitted when the rhythm audio stream stops (``audio_error``, ``stopped``, ``replaced``, ``error``)."""
+
+    reason: str
+
+
+@dataclass(frozen=True)
 class EngineExitedEvent(EngineEvent):
     """The engine process ended without being asked to; the next request starts a new one."""
 
@@ -225,6 +274,25 @@ class EngineExitedEvent(EngineEvent):
 
 
 CAPTURE_STOP_REASONS = frozenset({"max_seconds", "silence", "source_ended"})
+TUNER_STOP_REASONS = frozenset({"source_ended", "error"})
+TUNER_A4_MIN = 415.0
+TUNER_A4_MAX = 466.0
+TONE_HZ_MIN = 25.0
+TONE_HZ_MAX = 2000.0
+TONE_DURATION_MIN = 0.2
+TONE_DURATION_MAX = 5.0
+TONE_INSTRUMENTS = frozenset({"guitar", "violin", "bass"})
+RHYTHM_STOP_REASONS = frozenset({"audio_error", "stopped", "replaced", "error"})
+RHYTHM_PREVIEW_KINDS = frozenset({
+    "kick", "snare", "hat", "hat_open", "click_accent", "click", "click_sub",
+    "strum_d", "strum_u", "strum_x",
+})
+RHYTHM_KITS = (
+    "acoustic", "cajon", "latin", "jazz", "electronic", "woodblock",
+    "tabla", "djembe", "darbuka", "taiko",
+)
+RHYTHM_BPM_MIN = 30.0
+RHYTHM_BPM_MAX = 240.0
 DEFAULT_MAX_IMPORT_MINUTES = 30
 MAX_IMPORT_MINUTE_CHOICES = (15, 30, 60, 120)
 DEFAULT_CAPTURE_SECONDS = DEFAULT_MAX_IMPORT_MINUTES * 60
@@ -387,6 +455,50 @@ def parse_event(data: dict) -> EngineEvent | None:
         t, playing = data.get("t"), data.get("playing")
         if _finite(t) and isinstance(playing, bool):
             return PositionEvent(float(t), playing)
+    elif kind == "tuner":
+        hz, midi, cents = data.get("hz"), data.get("midi"), data.get("cents")
+        clarity, rms = data.get("clarity"), data.get("rms")
+        if _finite(clarity) and _finite(rms):
+            c_val = min(1.0, max(0.0, float(clarity)))
+            r_val = min(1.0, max(0.0, float(rms)))
+            if hz is None and midi is None and cents is None:
+                return TunerEvent(None, None, None, c_val, r_val)
+            if _finite(hz) and hz > 0 and _finite(midi) and _finite(cents):
+                return TunerEvent(
+                    float(hz),
+                    _dart_round(float(midi)),
+                    min(50.0, max(-50.0, float(cents))),
+                    c_val,
+                    r_val,
+                )
+    elif kind == "tuner_stopped":
+        reason = data.get("reason")
+        if isinstance(reason, str) and reason in TUNER_STOP_REASONS:
+            return TunerStoppedEvent(reason)
+    elif kind == "rhythm_tick":
+        playing = data.get("playing")
+        counting_in = data.get("counting_in")
+        raw_bar = data.get("bar")
+        raw_beat = data.get("beat")
+        raw_step = data.get("step")
+        raw_prog = data.get("step_progress")
+        raw_bpm = data.get("bpm")
+        if (isinstance(playing, bool) and isinstance(counting_in, bool)
+                and _finite(raw_bar) and _finite(raw_beat) and _finite(raw_step)
+                and _finite(raw_prog) and _finite(raw_bpm)):
+            return RhythmTickEvent(
+                playing=playing,
+                counting_in=counting_in,
+                bar=int(raw_bar),
+                beat=int(raw_beat),
+                step=int(raw_step),
+                step_progress=min(1.0, max(0.0, float(raw_prog))),
+                bpm=float(raw_bpm),
+            )
+    elif kind == "rhythm_stopped":
+        reason = data.get("reason")
+        if isinstance(reason, str) and reason in RHYTHM_STOP_REASONS:
+            return RhythmStoppedEvent(reason)
     return None
 
 
@@ -559,6 +671,194 @@ def capture_start_params(dest_dir: str, max_seconds: int = MAX_CAPTURE_SECONDS, 
     return {"dest_dir": dest_dir, "max_seconds": max_seconds, "stop_on_silence": stop_on_silence}
 
 
+def tuner_start_params(a4_hz: float = 440.0) -> dict:
+    if not _finite(a4_hz) or not (TUNER_A4_MIN <= float(a4_hz) <= TUNER_A4_MAX):
+        raise ValueError(f"a4_hz must be in {TUNER_A4_MIN}..{TUNER_A4_MAX}, got {a4_hz}")
+    return {"a4_hz": float(a4_hz)}
+
+
+def play_tone_params(hz: float, instrument: str = "guitar", duration: float = 2.2) -> dict:
+    if not _finite(hz) or not (TONE_HZ_MIN <= float(hz) <= TONE_HZ_MAX):
+        raise ValueError(f"hz must be in {TONE_HZ_MIN}..{TONE_HZ_MAX}, got {hz}")
+    if not isinstance(instrument, str) or instrument not in TONE_INSTRUMENTS:
+        raise ValueError(f"instrument must be one of {sorted(TONE_INSTRUMENTS)}, got {instrument!r}")
+    if not _finite(duration) or not (TONE_DURATION_MIN <= float(duration) <= TONE_DURATION_MAX):
+        raise ValueError(f"duration must be in {TONE_DURATION_MIN}..{TONE_DURATION_MAX}, got {duration}")
+    return {"hz": float(hz), "instrument": instrument, "duration": float(duration)}
+
+
+def _is_int(v) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+RHYTHM_RAMP_MAX_BARS = 16
+RHYTHM_RAMP_MAX_STEP_BPM = 20.0
+
+
+def _flat_ramp(params: dict, ramp: dict | None) -> None:
+    """The engine's wire shape of the tempo ramp: flat ``ramp_bars`` / ``ramp_step_bpm`` /
+    ``ramp_max_bpm`` (``ramp_bars: 0`` = off). ``ramp`` is ``{"bars", "step_bpm", "max_bpm"}``
+    (model.dart's ``{"every_bars", "step_bpm", "target_bpm"}`` too); values are clamped."""
+    if not isinstance(ramp, dict):
+        raise ValueError(f"ramp must be a dict, got {ramp!r}")
+    bars = ramp.get("bars", ramp.get("every_bars", ramp.get("ramp_bars")))
+    step = ramp.get("step_bpm", ramp.get("ramp_step_bpm"))
+    top = ramp.get("max_bpm", ramp.get("target_bpm", ramp.get("ramp_max_bpm")))
+    for name, v in (("bars", bars), ("step_bpm", step), ("max_bpm", top)):
+        if v is not None and (isinstance(v, bool) or not _finite(v)):
+            raise ValueError(f"ramp {name} must be a finite number, got {v!r}")
+    if bars is not None:
+        params["ramp_bars"] = int(min(RHYTHM_RAMP_MAX_BARS, max(0, int(bars))))
+    if step is not None:
+        params["ramp_step_bpm"] = float(min(RHYTHM_RAMP_MAX_STEP_BPM, max(0.0, float(step))))
+    if top is not None:
+        params["ramp_max_bpm"] = float(min(RHYTHM_BPM_MAX, max(RHYTHM_BPM_MIN, float(top))))
+
+
+def _rhythm_volume(params: dict, volume: float | None) -> None:
+    if volume is None:
+        return
+    if isinstance(volume, bool) or not _finite(volume) or not (0.0 <= float(volume) <= 1.0):
+        raise ValueError(f"volume must be in 0.0..1.0, got {volume!r}")
+    params["volume"] = float(volume)
+
+
+def _rhythm_kit(params: dict, kit: str | None) -> None:
+    if kit is None:
+        return
+    if not isinstance(kit, str) or kit not in RHYTHM_KITS:
+        raise ValueError(f"kit must be one of {list(RHYTHM_KITS)}, got {kit!r}")
+    params["kit"] = kit
+
+
+def rhythm_start_params(
+    *,
+    bpm: float,
+    beats_per_bar: int,
+    beat_unit: int = 4,
+    subdivision: int = 2,
+    swing: float = 0.0,
+    count_in_bars: int = 0,
+    steps: list[dict],
+    mutes: dict[str, bool] | None = None,
+    volumes: dict[str, float] | None = None,
+    chord_freqs: list[float] | None = None,
+    ramp: dict | None = None,
+    volume: float | None = None,
+    kit: str | None = None,
+) -> dict:
+    if not _finite(bpm) or not (RHYTHM_BPM_MIN <= float(bpm) <= RHYTHM_BPM_MAX):
+        raise ValueError(f"bpm must be in {RHYTHM_BPM_MIN}..{RHYTHM_BPM_MAX}, got {bpm}")
+    if not _is_int(beats_per_bar) or not (2 <= beats_per_bar <= 12):
+        raise ValueError(f"beats_per_bar must be in 2..12, got {beats_per_bar}")
+    if not _is_int(beat_unit) or beat_unit not in (4, 8):
+        raise ValueError(f"beat_unit must be 4 or 8, got {beat_unit}")
+    if not _is_int(subdivision) or not (1 <= subdivision <= 4):
+        raise ValueError(f"subdivision must be in 1..4, got {subdivision}")
+    if not _finite(swing) or not (0.0 <= float(swing) <= 0.5):
+        raise ValueError(f"swing must be in 0.0..0.5, got {swing}")
+    if not _is_int(count_in_bars) or not (0 <= count_in_bars <= 2):
+        raise ValueError(f"count_in_bars must be in 0..2, got {count_in_bars}")
+    step_list = list(steps)
+    if not step_list or len(step_list) > 192:
+        raise ValueError(f"steps length must be in 1..192, got {len(step_list)}")
+    params: dict = {
+        "bpm": float(bpm),
+        "beats_per_bar": beats_per_bar,
+        "beat_unit": beat_unit,
+        "subdivision": subdivision,
+        "swing": float(swing),
+        "count_in_bars": count_in_bars,
+        "steps": step_list,
+    }
+    if mutes is not None:
+        params["mutes"] = dict(mutes)
+    if volumes is not None:
+        params["volumes"] = dict(volumes)
+    if chord_freqs is not None:
+        params["chord_freqs"] = [float(f) for f in chord_freqs]
+    if ramp is not None:
+        _flat_ramp(params, ramp)
+    _rhythm_volume(params, volume)
+    _rhythm_kit(params, kit)
+    return params
+
+
+def rhythm_update_params(
+    *,
+    bpm: float | None = None,
+    beats_per_bar: int | None = None,
+    beat_unit: int | None = None,
+    subdivision: int | None = None,
+    swing: float | None = None,
+    steps: list[dict] | None = None,
+    mutes: dict[str, bool] | None = None,
+    volumes: dict[str, float] | None = None,
+    chord_freqs: list[float] | None = None,
+    ramp: dict | None = None,
+    clear_ramp: bool = False,
+    volume: float | None = None,
+    kit: str | None = None,
+) -> dict:
+    params: dict = {}
+    if bpm is not None:
+        if not _finite(bpm) or not (RHYTHM_BPM_MIN <= float(bpm) <= RHYTHM_BPM_MAX):
+            raise ValueError(f"bpm must be in {RHYTHM_BPM_MIN}..{RHYTHM_BPM_MAX}, got {bpm}")
+        params["bpm"] = float(bpm)
+    if beats_per_bar is not None:
+        if not _is_int(beats_per_bar) or not (2 <= beats_per_bar <= 12):
+            raise ValueError(f"beats_per_bar must be in 2..12, got {beats_per_bar}")
+        params["beats_per_bar"] = beats_per_bar
+    if beat_unit is not None:
+        if not _is_int(beat_unit) or beat_unit not in (4, 8):
+            raise ValueError(f"beat_unit must be 4 or 8, got {beat_unit}")
+        params["beat_unit"] = beat_unit
+    if subdivision is not None:
+        if not _is_int(subdivision) or not (1 <= subdivision <= 4):
+            raise ValueError(f"subdivision must be in 1..4, got {subdivision}")
+        params["subdivision"] = subdivision
+    if swing is not None:
+        if not _finite(swing) or not (0.0 <= float(swing) <= 0.5):
+            raise ValueError(f"swing must be in 0.0..0.5, got {swing}")
+        params["swing"] = float(swing)
+    if steps is not None:
+        step_list = list(steps)
+        if not step_list or len(step_list) > 192:
+            raise ValueError(f"steps length must be in 1..192, got {len(step_list)}")
+        params["steps"] = step_list
+    if mutes is not None:
+        params["mutes"] = dict(mutes)
+    if volumes is not None:
+        params["volumes"] = dict(volumes)
+    if chord_freqs is not None:
+        params["chord_freqs"] = [float(f) for f in chord_freqs]
+    if clear_ramp:
+        params["ramp_bars"] = 0
+    elif ramp is not None:
+        _flat_ramp(params, ramp)
+    _rhythm_volume(params, volume)
+    _rhythm_kit(params, kit)
+    return params
+
+
+def rhythm_preview_hit_params(
+    *,
+    kind: str,
+    velocity: float = 0.85,
+    chord_freqs: list[float] | None = None,
+    kit: str | None = None,
+) -> dict:
+    if not isinstance(kind, str) or kind not in RHYTHM_PREVIEW_KINDS:
+        raise ValueError(f"kind must be one of {sorted(RHYTHM_PREVIEW_KINDS)}, got {kind!r}")
+    if not _finite(velocity) or not (0.0 <= float(velocity) <= 1.0):
+        raise ValueError(f"velocity must be in 0.0..1.0, got {velocity}")
+    params: dict = {"kind": kind, "velocity": float(velocity)}
+    if chord_freqs is not None:
+        params["chord_freqs"] = [float(f) for f in chord_freqs]
+    _rhythm_kit(params, kit)
+    return params
+
+
 def youtube_search_params(query: str, limit: int = 6, max_seconds: int | None = None) -> dict:
     params = {"query": query, "limit": limit}
     if max_seconds is not None:
@@ -648,6 +948,17 @@ class FakeEngine:
         self.search_results: list[YouTubeVideo] = []
         self.capture_result = EngineLoadResult(duration=30.0, sample_rate=48000, audio_path="/tmp/audio.wav")
         self.capturing = False
+        self.tuning = False
+        self.tuner_a4_hz = 440.0
+        self.playing_tone_hz: float | None = None
+        self.playing_tone_instrument: str | None = None
+        self.rhythm_playing = False
+        self.rhythm_bpm = 120.0
+        self.rhythm_steps: list[dict] = []
+        self.rhythm_volume: float | None = None
+        self.rhythm_kit: str = "acoustic"
+        #: the last rhythm_start / rhythm_update wire params (what the engine would read)
+        self.rhythm_params: dict = {}
         self._listeners: list = []
         self._closed = False
 
@@ -688,7 +999,54 @@ class FakeEngine:
         """As if the engine process had ended by itself."""
         self.playing = False
         self.capturing = False
+        self.tuning = False
+        self.rhythm_playing = False
+        self.playing_tone_hz = None
         self._emit(EngineExitedEvent(code))
+
+    def emit_tuner(self, *, hz: float | None = None, midi: int | None = None,
+                   cents: float | None = None, clarity: float = 0.94, rms: float = 0.14) -> None:
+        self._emit(TunerEvent(hz=hz, midi=midi, cents=cents, clarity=clarity, rms=rms))
+
+    def emit_tuner_stopped(self, reason: str = "source_ended") -> None:
+        self.tuning = False
+        self._emit(TunerStoppedEvent(reason))
+
+    def rhythm_tick_events(self, callback):
+        """Subscribes ``callback`` to :class:`RhythmTickEvent`s; returns an unsubscribe callable."""
+        return self.listen(callback, RhythmTickEvent)
+
+    def rhythm_stopped_events(self, callback):
+        """Subscribes ``callback`` to :class:`RhythmStoppedEvent`s; returns an unsubscribe callable."""
+        return self.listen(callback, RhythmStoppedEvent)
+
+    def emit_rhythm_tick(
+        self,
+        *,
+        playing: bool = True,
+        counting_in: bool = False,
+        bar: int = 1,
+        beat: int = 1,
+        step: int = 0,
+        step_progress: float = 0.0,
+        bpm: float | None = None,
+    ) -> None:
+        self.rhythm_playing = playing
+        if bpm is not None:
+            self.rhythm_bpm = float(bpm)
+        self._emit(RhythmTickEvent(
+            playing=playing,
+            counting_in=counting_in,
+            bar=bar,
+            beat=beat,
+            step=step,
+            step_progress=float(step_progress),
+            bpm=self.rhythm_bpm if bpm is None else float(bpm),
+        ))
+
+    def emit_rhythm_stopped(self, reason: str = "audio_error") -> None:
+        self.rhythm_playing = False
+        self._emit(RhythmStoppedEvent(reason))
 
     def _check(self, cmd: str, params: dict | None = None) -> None:
         if self.disposed:
@@ -792,8 +1150,11 @@ class FakeEngine:
                       stop_on_silence: bool = True) -> None:
         params = capture_start_params(dest_dir, max_seconds, stop_on_silence)
         self._check("capture_start", params)
+        if self.capturing or getattr(self, "tuning", False):
+            raise EngineError("busy", "Another audio capture or tuner session is active")
         # as the engine: our own playback pauses while recording
         self.playing = False
+        self.playing_tone_hz = None
         self.capturing = True
 
     def capture_stop(self) -> EngineLoadResult:
@@ -805,14 +1166,151 @@ class FakeEngine:
         self._check("capture_cancel")
         self.capturing = False
 
+    def tuner_start(self, *, a4_hz: float = 440.0) -> None:
+        params = tuner_start_params(a4_hz)
+        self._check("tuner_start", params)
+        if self.capturing or getattr(self, "tuning", False):
+            raise EngineError("busy", "Another audio capture or tuner session is active")
+        self.playing = False
+        self.tuning = True
+        self.tuner_a4_hz = float(a4_hz)
+
+    def tuner_stop(self) -> None:
+        self._check("tuner_stop")
+        self.tuning = False
+
+    def play_tone(self, *, hz: float, instrument: str = "guitar", duration: float = 2.2) -> None:
+        params = play_tone_params(hz, instrument, duration)
+        self._check("play_tone", params)
+        if self.capturing:
+            raise EngineError("busy", "Desktop capture is active")
+        self.playing_tone_hz = float(hz)
+        self.playing_tone_instrument = instrument
+
+    def stop_tone(self) -> None:
+        self._check("stop_tone")
+        self.playing_tone_hz = None
+        self.playing_tone_instrument = None
+
+    def rhythm_start(
+        self,
+        *,
+        bpm: float,
+        beats_per_bar: int,
+        beat_unit: int = 4,
+        subdivision: int = 2,
+        swing: float = 0.0,
+        count_in_bars: int = 0,
+        steps: list[dict],
+        mutes: dict[str, bool] | None = None,
+        volumes: dict[str, float] | None = None,
+        chord_freqs: list[float] | None = None,
+        ramp: dict | None = None,
+        volume: float | None = None,
+        kit: str | None = None,
+    ) -> None:
+        params = rhythm_start_params(
+            bpm=bpm,
+            beats_per_bar=beats_per_bar,
+            beat_unit=beat_unit,
+            subdivision=subdivision,
+            swing=swing,
+            count_in_bars=count_in_bars,
+            steps=steps,
+            mutes=mutes,
+            volumes=volumes,
+            chord_freqs=chord_freqs,
+            ramp=ramp,
+            volume=volume,
+            kit=kit,
+        )
+        self._check("rhythm_start", params)
+        self.rhythm_params = params
+        if volume is not None:
+            self.rhythm_volume = float(volume)
+        self.rhythm_kit = kit if kit is not None else "acoustic"
+        if self.capturing:
+            raise EngineError("busy", "Another audio capture session is active")
+        self.playing = False
+        self.tuning = False
+        self.playing_tone_hz = None
+        self.rhythm_playing = True
+        self.rhythm_bpm = float(bpm)
+        self.rhythm_steps = list(steps)
+
+    def rhythm_update(
+        self,
+        *,
+        bpm: float | None = None,
+        beats_per_bar: int | None = None,
+        beat_unit: int | None = None,
+        subdivision: int | None = None,
+        swing: float | None = None,
+        steps: list[dict] | None = None,
+        mutes: dict[str, bool] | None = None,
+        volumes: dict[str, float] | None = None,
+        chord_freqs: list[float] | None = None,
+        ramp: dict | None = None,
+        clear_ramp: bool = False,
+        volume: float | None = None,
+        kit: str | None = None,
+    ) -> bool:
+        params = rhythm_update_params(
+            bpm=bpm,
+            beats_per_bar=beats_per_bar,
+            beat_unit=beat_unit,
+            subdivision=subdivision,
+            swing=swing,
+            steps=steps,
+            mutes=mutes,
+            volumes=volumes,
+            chord_freqs=chord_freqs,
+            ramp=ramp,
+            clear_ramp=clear_ramp,
+            volume=volume,
+            kit=kit,
+        )
+        self._check("rhythm_update", params)
+        self.rhythm_params = params
+        if bpm is not None:
+            self.rhythm_bpm = float(bpm)
+        if steps is not None:
+            self.rhythm_steps = list(steps)
+        if volume is not None:
+            self.rhythm_volume = float(volume)
+        if kit is not None:
+            self.rhythm_kit = kit
+        return self.rhythm_playing
+
+    def rhythm_stop(self) -> None:
+        self._check("rhythm_stop")
+        self.rhythm_playing = False
+
+    def rhythm_preview_hit(
+        self,
+        *,
+        kind: str,
+        velocity: float = 0.85,
+        chord_freqs: list[float] | None = None,
+        kit: str | None = None,
+    ) -> None:
+        params = rhythm_preview_hit_params(kind=kind, velocity=velocity, chord_freqs=chord_freqs, kit=kit)
+        self._check("rhythm_preview_hit", params)
+
     def quit(self) -> None:
         self._check("quit")
         self.playing = False
         self.capturing = False
+        self.tuning = False
+        self.rhythm_playing = False
+        self.playing_tone_hz = None
 
     def dispose(self) -> None:
         self.disposed = True
         self.playing = False
         self.capturing = False
+        self.tuning = False
+        self.rhythm_playing = False
+        self.playing_tone_hz = None
         self._closed = True
         self._listeners.clear()

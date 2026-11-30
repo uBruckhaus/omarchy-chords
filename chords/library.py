@@ -31,6 +31,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 from chords.files import (FileLock, atomic_private_write, chmod_path, copy_private_file, file_type,
                           make_private_folder, read_regular_no_follow)
 from chords.settings import PRACTICE_SPEED_RANGES, clamp_practice_speed
+from chords.song import TimeSignature
 from chords.styles import MAX_STYLE_CHARS, normalize_style, style_key
 
 __all__ = [
@@ -361,6 +362,11 @@ def valid_tempo_factor(v) -> bool:
     return _is_num(v) and v in (0.5, 1, 2)
 
 
+def _normalize_time_signature(v) -> str | None:
+    parsed = TimeSignature.try_parse(v)
+    return None if parsed is None else parsed.label
+
+
 @dataclass(frozen=True)
 class PracticeState:
     """Saved practice state in ``practice.json``."""
@@ -375,13 +381,31 @@ class PracticeState:
     reduce: bool = False
     strum: str | None = None
     tempo_factor: float = 1.0
+    time_signature: str | None = None
     main_chords: bool | None = None
     view: PracticeView = PracticeView.timeline
 
+    def __post_init__(self):
+        if self.time_signature is not None:
+            norm = _normalize_time_signature(self.time_signature)
+            object.__setattr__(self, "time_signature", norm)
+
+    @property
+    def parsed_time_signature(self) -> TimeSignature | None:
+        return TimeSignature.try_parse(self.time_signature)
+
     def copy_with(self, *, speed=None, loop_start=None, loop_end=None, clear_loop=False, progress=None,
                   transpose=None, capo=None, clear_capo=False, easy=None, reduce=None, strum=None,
-                  clear_strum=False, tempo_factor=None, main_chords=None, view=None) -> "PracticeState":
+                  clear_strum=False, tempo_factor=None, time_signature=None, clear_time_signature=False,
+                  main_chords=None, view=None) -> "PracticeState":
         next_capo = None if clear_capo else (capo if capo is not None else self.capo)
+        if clear_time_signature:
+            next_ts = None
+        elif time_signature is not None:
+            parsed_ts = _normalize_time_signature(time_signature)
+            next_ts = parsed_ts if parsed_ts is not None else self.time_signature
+        else:
+            next_ts = self.time_signature
         return PracticeState(
             speed=float(_clamp(speed if speed is not None else self.speed, PRACTICE_SPEED_MIN, PRACTICE_SPEED_MAX)),
             loop_start=None if clear_loop else (loop_start if loop_start is not None else self.loop_start),
@@ -393,6 +417,7 @@ class PracticeState:
             reduce=self.reduce if reduce is None else reduce,
             strum=None if clear_strum else (strum.upper() if valid_strum(strum) else self.strum),
             tempo_factor=float(tempo_factor) if valid_tempo_factor(tempo_factor) else self.tempo_factor,
+            time_signature=next_ts,
             main_chords=self.main_chords if main_chords is None else main_chords,
             view=self.view if view is None else view,
         )
@@ -418,6 +443,8 @@ class PracticeState:
             out["strum"] = self.strum
         if self.tempo_factor != 1.0:
             out["tempo_factor"] = self.tempo_factor
+        if self.time_signature is not None:
+            out["time_signature"] = self.time_signature
         if self.main_chords is not None:
             out["main_chords"] = self.main_chords
         if self.view != PracticeView.timeline:
@@ -462,6 +489,7 @@ class PracticeState:
             reduce=view.get("reduce") is True,
             strum=raw_strum.upper() if valid_strum(raw_strum) else None,
             tempo_factor=float(tempo) if valid_tempo_factor(tempo) else 1.0,
+            time_signature=_normalize_time_signature(data.get("time_signature")),
             main_chords=main if isinstance(main, bool) else None,
             view=PracticeView.parse(data.get("practice_view")),
         )

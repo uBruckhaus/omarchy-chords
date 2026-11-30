@@ -3,13 +3,15 @@
 Find the chords of any song and practise along with it. Drop an audio file, paste a YouTube link or let
 Chords listen to what your desktop plays: it finds the key, the tempo and the chords, and shows them as a
 synced sheet with guitar, piano and bass diagrams. Practice plays the song under scrolling lanes for the
-chords, the solos and the notation, slower if you like, with an A–B loop. Every song stays in your library.
+chords, the beat, the solos and the notation, slower if you like, with an A–B loop. A **Tuner** for guitar,
+violin and bass and a **Rhythm** page with 14 grooves and 10 percussion kits help you get ready. Every song
+stays in your library.
 
 Chords is an Omarchy plugin: a guitar icon in the bar opens a normal app window. It is a Python port of
-[Maprisma Chords](https://github.com/maprisma/chords) 1.2.9 with the same features, and it runs on the Python,
+[Maprisma Chords](https://github.com/maprisma/chords) 1.6.2 with the same features, and it runs on the Python,
 GTK 4 and GStreamer that come with Omarchy, so `omarchy plugin add` is all it needs.
 
-![Chords: Sheet, Practice, Library and Notes PDF](preview.png)
+![Chords: Sheet, Practice, Library, Tuner, Rhythm and Notes PDF](preview.png)
 
 ## Install
 
@@ -61,6 +63,20 @@ once the plugin folder is gone). Your songs, settings and exports stay where the
     count-in, and per-instrument mutes.
   - Keys: Space plays and pauses, ← / → go a chord back or on, [ / ] (or − / +) slower and faster, L sets
     the loop, R or Home restarts, P / N jump to the previous / next phrase.
+  - **Beat lane** (on, right under Chords): bar numbers, Beat 1, the beats and the `&` off-beats, the BPM
+    and a "What is a beat?" explanation. **Hide sidebar** gives the lanes the whole width.
+- **Time signature:** the analysis finds 2/4, 3/4, 4/4, 5/4, 6/8, 7/4 and 7/8 (Take Five is 5/4, a waltz
+  3/4). The `4/4 ▾` on the Sheet and in the Beat lane changes it for a song; notation and the Notes PDF follow.
+- **Tuner** (no song needed): Guitar, Violin and Bass (4 or 5 strings) on an animated headstock, with a
+  cents gauge, "Tuned ✓" per string, tunings such as Drop D, Open G, DADGAD, Cross A or Half-step down,
+  A4 from 430 to 450 Hz, Auto or manual string, and a reference tone per string. It listens to your
+  microphone only while the Tuner page is open.
+- **Rhythm:** practise strumming and timing on their own. 14 grooves (Rock, Folk, Blues Shuffle, Take Five
+  5/4, Waltz 3/4, 6/8, Reggae, Bossa Nova, Funk 16ths, 7/8 …) played with one of 10 percussion kits
+  (Acoustic, Cajón, Latin, Jazz Brushes, 808, Woodblock, Tabla, Djembe, Darbuka, Taiko) and guitar
+  strums on the song's chords. Swing, count-in, a Speed Trainer that raises the tempo, Tap Tempo (T), a
+  step sequencer, and **Extract rhythm** from any song. Your presets are in **Library › Rhythms**; Ask AI
+  can suggest one.
 - **Library:** every import is kept with its audio and analysis. It has search, favourites, tags, sort,
   rename, find the chords again, remove the audio but keep the sheet, and delete with Undo.
   - **Artist, Style, Category:** three drop-downs (All, or one value with its number of songs) narrow the
@@ -78,11 +94,11 @@ once the plugin folder is gone). Your songs, settings and exports stay where the
     (`entry.json` `"style"` / `"categories"`, `categories.json` next to the songs).
 - **Settings:** language (8), appearance, corners, app skin, F12 screenshots, the app-launcher entry,
   left-handed diagrams, note names (C D E, Do Re Mi, German H), practice speed range (50–100 % or 40–120 %),
-  default speed, count-in, timeline tooltips and interval, note capture, paper size, maximum import length,
-  keep a copy of dropped audio, and AI.
-- **Keys:** Ctrl+1 … Ctrl+6 open the pages, Ctrl+O opens a file, Ctrl+? shows every shortcut, Ctrl+W hides
-  the window, Esc goes back. The sidebar can be reached with Tab and turns into an icon rail in a narrow
-  window.
+  default speed, count-in, the Beat timeline, timeline tooltips and interval, note capture, paper size,
+  maximum import length, keep a copy of dropped audio, and AI.
+- **Keys:** Ctrl+1 … Ctrl+8 open the pages (Library, Sheet, Practice, Tuner, Rhythm, Ask AI, Help,
+  Settings), Ctrl+O opens a file, Ctrl+? shows every shortcut, Ctrl+W hides the window, Esc goes back. The
+  sidebar can be reached with Tab and turns into an icon rail in a narrow window.
 
 The bar icon opens and hides the window; right-click opens Practice of the last song, middle-click opens
 Settings. The icon turns green while a song plays or Listen records, and takes the accent colour while an
@@ -90,21 +106,24 @@ import finds the chords. An import that ends while the window is hidden sends a 
 
 ## Screenshots
 
-Real pages of Chords 1.0.0 (Omarchy's Kanagawa theme), with a synthetic demo song made for these pictures.
+Real pages of Chords 1.3.0 (Omarchy's Kanagawa theme), with a synthetic demo song made for these pictures.
 
 | Sheet | Practice |
 |---|---|
-| ![Sheet: key, tempo, chord diagrams and the chords bar by bar](docs/screenshots/sheet.png) | ![Practice: big chord, next chord ring, chord, solo and notation lanes](docs/screenshots/practice.png) |
+| ![Sheet: key, tempo, time signature, chord diagrams and the chords bar by bar](docs/screenshots/sheet.png) | ![Practice: big chord, next chord ring, chord, beat, solo and notation lanes](docs/screenshots/practice.png) |
+| **Tuner** | **Rhythm** |
+| ![Tuner: guitar headstock, cents gauge and the strings of the chosen tuning](docs/screenshots/tuner.png) | ![Rhythm: groove wheel, strumming hand and step sequencer](docs/screenshots/rhythm.png) |
 | **Library** | **Notes PDF** |
-| ![Library: imported, pasted and favourite songs with tags](docs/screenshots/library.png) | ![Notes PDF: notation and tab of the guitar part](docs/screenshots/notes-pdf.png) |
+| ![Library: songs grouped by style, with filters](docs/screenshots/library.png) | ![Notes PDF: notation and tab of the guitar part](docs/screenshots/notes-pdf.png) |
 
 ## Requirements
 
 Everything comes with Omarchy; nothing is installed by the plugin.
 
 - `python` 3, `python-gobject`, `python-cairo`, `gtk4`
-- GStreamer with `gst-plugins-base`, `gst-plugins-good` (playback filters, WAV/FLAC/M4A, Listen through
-  PulseAudio), `gst-libav` (AAC for YouTube and M4A) and `gst-plugin-pipewire` (Listen through PipeWire)
+- GStreamer with `gst-plugins-base`, `gst-plugins-good` (playback filters, WAV/FLAC/M4A, Listen and the
+  Tuner through PulseAudio), `gst-libav` (AAC for YouTube and M4A) and `gst-plugin-pipewire` (Listen and the
+  Tuner through PipeWire)
 - `libnotify` (`notify-send`) and `xdg-utils` (`xdg-open`)
 - Optional: `python-onnxruntime-cpu` (with `python-numpy`) for the neural instrument detection; without it
   a built-in classifier is used. Optional: any AI agent or local LLM for Ask AI (see below).
@@ -151,8 +170,9 @@ entry and its icon, which launchers must be able to read (0644).
 | What | Where |
 |---|---|
 | Settings | `~/.config/omarchy/chords/settings.json` |
-| Song library (same per-song files as Maprisma Chords; your categories in `categories.json`) | `~/.local/share/omarchy-chords/library/` |
-| PDF and ChordPro exports (only when you export) | `~/Documents/Chords/` |
+| Song library (same per-song files as Maprisma Chords; your categories in `categories.json`; a song's time signature in its `practice.json`) | `~/.local/share/omarchy-chords/library/` |
+| Rhythm presets you save, extract or import (`*.rhythm.json`, same format as Maprisma Chords) | `~/.local/share/omarchy-chords/rhythms/` |
+| PDF, ChordPro and rhythm exports (only when you export; Rhythm › Export asks where) | `~/Documents/Chords/` |
 | F12 screenshots and notes (Settings › Window › F12 saves a screenshot) | `~/Pictures/Chords/` |
 | App-launcher entry and its icon (only after **Add** on the Library's one-time question, or Settings › Window › Show in the app launcher) | `~/.local/share/applications/org.omarchy.chords.desktop`, `~/.local/share/icons/hicolor/scalable/apps/org.omarchy.chords.svg` |
 | One line per Ask AI question (time, task, helper, tokens, a short result), shared with the author's other plugins | `~/.local/state/omarchy-plugin-ai/runs.json` |
@@ -164,7 +184,9 @@ ubruckhaus.chords". Switching the setting off removes them; a file of the same n
 is never replaced or removed.
 
 What leaves the computer: a YouTube link you import is fetched from YouTube, and YouTube is searched for
-videos of a song that Ask AI wrote out (see *Maintainer notes*). When you press Ask AI, your question goes to
+videos of a song that Ask AI wrote out; a rhythm-pack link you type into Rhythm › Web Packs & Import is
+downloaded (see *Maintainer notes*). The microphone is used only while the Tuner page is open, and only for the pitch
+shown there; nothing is recorded or stored. When you press Ask AI, your question goes to
 the agent you chose (a local LLM keeps it on this PC). There is no telemetry.
 
 YouTube downloads are for personal practice with songs you are allowed to listen to. When YouTube changes
@@ -193,7 +215,9 @@ executable binaries.
     line break is refused). Off (removed) with Settings › Window › Show in the app launcher.
   - Exports (`ui/model.py` → `export()`, `export_notes()`) only on **Export PDF** / **Export notes PDF…**,
     never over an existing file; F12 (`screenshots.py`) only on the key, switchable off.
-- **Network** (only in the engine process, `engine/youtube.py`):
+- **Network:** YouTube in the engine process, and one user-typed rhythm-pack link in the window process.
+  No other host is contacted.
+- **YouTube** (engine process, `engine/youtube.py`):
   - `download_with_limit()`, when you import a YouTube link (paste, drop, the link field, a suggested
     video): an Innertube `player` request to `https://www.youtube.com`, for one client a visitor id from
     `https://music.youtube.com/`, then the audio-only m4a stream from `*.googlevideo.com`.
@@ -204,8 +228,25 @@ executable binaries.
   - Limits: HTTPS only, the system's certificate check, only `youtube.com`, `*.youtube.com` and
     `*.googlevideo.com` (every redirect is checked, at most 5, never to another host), connect 15 s and
     30–60 s per read, a cancel that closes the socket, API answers at most 8 MiB, the audio at most 250 MB and
-    the import length limit (Settings). No other host is contacted. Links open in your browser only when you
-    click them (XDG portal `OpenURI`, else `xdg-open`, `https`/`http` only).
+    the import length limit (Settings). Links open in your browser only when you click them (XDG portal
+    `OpenURI`, else `xdg-open`, `https`/`http` only).
+- **Rhythm-pack URL import** (window process, `chords/rhythm.py` → `fetch_rhythm_presets_from_url()`, started
+  by `ui/rhythm_page.py` → `WebPacksDialog.start_download()` on a worker thread): only when you type or paste
+  an `https://` link into Rhythm › Web Packs & Import and press **Download**. HTTPS only (no `http`, `file`
+  or user-info in the link, at most 2048 characters), the system's certificate check; the host's addresses
+  are resolved first and a loopback, private, link-local, multicast, reserved or unspecified address is
+  refused, then the connection goes to that checked address (no DNS rebinding), the same for each redirect
+  (at most 3). 15 s for everything, the body streamed with a 512 KiB cap that aborts at once. The answer is
+  data: strict JSON schema check, at most 100 presets, names and texts clipped, then saved as `.rhythm.json`
+  in the rhythms folder. The four starter packs are built in and download nothing.
+- **Microphone** (engine process, `engine/tuner.py`): `pipewiresrc` on the default *source* (else `pulsesrc`),
+  mono 48 kHz, only while the Tuner page is shown (`tuner_start` when it opens; `tuner_stop` when you leave
+  the page, hide or close the window). The samples are only used for YIN pitch detection in memory (about
+  every 45 ms a note, frequency and cents go to the window); nothing is recorded, saved or sent.
+- **Sound output** (engine process, `engine/tone.py`, `engine/rhythm.py`): reference tones and the rhythm
+  player synthesize their sound in Python and play it through GStreamer (`appsrc ! audioconvert !
+  audioresample ! autoaudiosink`). No sample files are shipped or loaded; tempo, bars, swing and tone
+  length/frequency are clamped (e.g. 240 BPM, 12 beats per bar, tones at most 5 s).
 - **Local LLMs** (`plugin_ai.py` → `helpers()`, `local_http()`): when the window starts and on
   Settings › AI › Refresh, Chords asks `127.0.0.1` / `::1` on ports 8080 (llama-server), 11434 (Ollama) and
   1234 (LM Studio) for their model lists, and sends a question there only when you ask. A port is used only
@@ -219,8 +260,8 @@ executable binaries.
 - **Subprocesses** (argv lists, never a shell):
   - The engine: `python3 -I engine/main.py` (`ui/core_bridge.py` → `EngineClient.start()`), JSON lines on
     its stdin and stdout (request lines at most 64 KiB, answers at most 4 MiB a line). It decodes audio with
-    GStreamer, records the desktop with `pipewiresrc` / `pulsesrc` only while **Listen** runs, and runs the
-    analysis.
+    GStreamer, records the desktop with `pipewiresrc` / `pulsesrc` only while **Listen** runs, listens to the
+    microphone only while the Tuner page is open, plays tones and rhythms, and runs the analysis.
   - AI agents (`plugin_ai.py` → `ask()`), only after a click on Ask AI (or Enter in the Ask AI page's question
     field): Claude Code, Codex, Antigravity (`agy`), Cursor, GitHub Copilot, Grok, Hermes, Oh My Pi,
     OpenClaw or pi, whichever is installed and chosen, each in its no-tools or read-only mode (Settings › AI
@@ -249,7 +290,7 @@ executable binaries.
   loaded). Without that package nothing changes for installation; the built-in classifier is used.
 - **Standard installation:** no manual step. `omarchy plugin add` gives a working plugin with the packages
   listed under *Requirements*; the optional ones only improve instrument detection or enable Ask AI.
-- **preview.png** and `docs/screenshots/` are real renders of the Chords 1.0.0 window (GTK's own snapshot of
+- **preview.png** and `docs/screenshots/` are real renders of the Chords 1.3.0 window (GTK's own snapshot of
   the window on a private offscreen display) with a synthetic demo song; the Notes PDF is page 1 of a real
   export of that song.
 

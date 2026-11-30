@@ -6,7 +6,6 @@ Port of Maprisma Chords `engine/src/analysis/chords.rs`.
 
 from __future__ import annotations
 
-import bisect
 import math
 from dataclasses import dataclass
 from typing import Sequence
@@ -421,58 +420,140 @@ def find_key(chroma_vec: Sequence[float]) -> Key | None:
     return Key(root=root, minor=minor, confidence=conf)
 
 
+def sorted_by(keys: Sequence[float]) -> bool:
+    """True when ``keys`` are in non-decreasing order."""
+    return all(keys[k] <= keys[k + 1] for k in range(len(keys) - 1))
+
+
+def first_near(keys: Sequence[float], is_sorted: bool, x: float, tol: float) -> int | None:
+    """Index of the first key within ``tol`` of ``x`` (``|key - x| < tol``).
+    Binary search when ``is_sorted`` (see :func:`sorted_by`), else a scan."""
+    if not is_sorted:
+        for j, k in enumerate(keys):
+            if abs(k - x) < tol:
+                return j
+        return None
+    # ``key - x <= -tol`` holds for a prefix; the first key after it is the
+    # only candidate (every later one is at least as far above ``x``).
+    lo, hi = 0, len(keys)
+    while lo < hi:
+        mid = (lo + hi) >> 1
+        if keys[mid] - x <= -tol:
+            lo = mid + 1
+        else:
+            hi = mid
+    if lo < len(keys) and abs(keys[lo] - x) < tol:
+        return lo
+    return None
+
+
+# Extra vote of a chord change by the length of the chord it starts (relative
+# to a bar, at most one bar) and for the tonic (the chord with the longest
+# total time): in a 3+2 bar the 3-beat tonic starts the bar.
+DWELL_VOTE: float = 0.5
+TONIC_VOTE: float = 0.3
+# Weight of a full-strength downbeat accent (kick / low band) per beat.
+ACCENT_VOTE: float = 0.35
+
+
+def phase_votes(
+    beats: Sequence[float],
+    spans: Sequence[ChordSpan],
+    segs: Sequence[Segment],
+    beats_per_bar: int,
+    weighted: bool,
+) -> list[float]:
+    """Votes per bar position (0..beats_per_bar): 1 per chord change, plus
+    0.1 x chroma novelty; ``weighted`` adds the dwell and tonic votes.
+
+    Starts are in time order: a binary search per beat instead of a scan of
+    every span and segment (agy M7: O(beats²) on long tracks)."""
+    bpb = max(1, int(beats_per_bar))
+    votes = [0.0] * bpb
+    tol = 0.08
+    sumprod = math.sumprod
+    later = spans[1:]
+    span_starts = [s.start for s in later]
+    seg_starts = [s.start for s in segs]
+    spans_sorted = sorted_by(span_starts)
+    segs_sorted = sorted_by(seg_starts)
+    if weighted:
+        from .meter import tonic_state
+
+        d = [beats[k + 1] - beats[k] for k in range(len(beats) - 1)]
+        tonic = tonic_state(spans)
+        beat_len = max(_median([v for v in d if v > 0.0]), 1e-3)
+    else:
+        tonic, beat_len = None, 1.0
+    for i, b in enumerate(beats):
+        pos = i % bpb
+        k = first_near(span_starts, spans_sorted, b, tol)
+        if k is not None:
+            votes[pos] += 1.0
+            if weighted:
+                s = later[k]
+                dwell = (s.end - s.start) / beat_len / bpb
+                if not dwell > 0.0:  # negative or NaN
+                    dwell = 0.0
+                votes[pos] += DWELL_VOTE * min(dwell, 1.0)
+                if tonic is not None and tonic == s.state:
+                    votes[pos] += TONIC_VOTE
+        # Novelty: chroma distance between the segments around this beat.
+        j = first_near(seg_starts, segs_sorted, b, tol)
+        if j is not None and j > 0:
+            x = segs[j - 1].treble
+            y = segs[j].treble
+            nx = max(_l2(x), 1e-9)
+            ny = max(_l2(y), 1e-9)
+            cos = sumprod(x, y) / (nx * ny)
+            votes[pos] += 0.1 * (1.0 - cos)
+    return votes
+
+
+def arg_max(votes: Sequence[float]) -> int:
+    """Position of the largest vote (the last one on ties)."""
+    best = 0
+    for p in range(1, len(votes)):
+        if votes[p] >= votes[best]:
+            best = p
+    return best
+
+
 def downbeat_phase(
     beats: Sequence[float],
     spans: Sequence[ChordSpan],
     segs: Sequence[Segment],
+    beats_per_bar: int = 4,
 ) -> int:
-    """Downbeat phase (0..3, 4/4 assumed): beat position with most chord changes."""
-    if len(beats) < 4:
+    """Downbeat phase (0..beats_per_bar, any bar length >= 2): the beat
+    position where chord changes happen most often, weighted by the length of
+    the chord they start and the tonic; ties broken by chroma novelty."""
+    return downbeat_phase_with_accents(beats, spans, segs, beats_per_bar, None)
+
+
+def downbeat_phase_with_accents(
+    beats: Sequence[float],
+    spans: Sequence[ChordSpan],
+    segs: Sequence[Segment],
+    beats_per_bar: int = 4,
+    accents: Sequence[float] | None = None,
+) -> int:
+    """:func:`downbeat_phase` plus per-beat downbeat accents (``accents[i]``
+    for ``beats[i]``, any scale; e.g. kick and low-band strength): the
+    strongest accent counts ``ACCENT_VOTE`` per beat. Accents of the wrong
+    length are ignored."""
+    bpb = max(2, int(beats_per_bar))
+    if len(beats) < bpb:
         return 0
-    votes = [0.0, 0.0, 0.0, 0.0]
-    tol = 0.08
-    sumprod = math.sumprod
-    # Starts are in time order: a binary search per beat instead of a scan
-    # of every span and segment (agy M7: O(beats²) on long tracks).
-    span_starts = [s.start for s in spans[1:]]
-    seg_starts = [s.start for s in segs]
-    spans_sorted = all(span_starts[k] <= span_starts[k + 1] for k in range(len(span_starts) - 1))
-    segs_sorted = all(seg_starts[k] <= seg_starts[k + 1] for k in range(len(seg_starts) - 1))
-    for i, b in enumerate(beats):
-        if spans_sorted:
-            k = max(0, bisect.bisect_left(span_starts, b - tol) - 1)
-            near = False
-            while k < len(span_starts) and span_starts[k] < b + tol + 1e-9:
-                if abs(span_starts[k] - b) < tol:
-                    near = True
-                    break
-                k += 1
-        else:
-            near = any(abs(st - b) < tol for st in span_starts)
-        if near:
-            votes[i % 4] += 1.0
-        after = None
-        if segs_sorted:
-            k = max(0, bisect.bisect_left(seg_starts, b - tol) - 1)
-            while k < len(seg_starts) and seg_starts[k] < b + tol + 1e-9:
-                if abs(seg_starts[k] - b) < tol:
-                    after = k
-                    break
-                k += 1
-        else:
-            for j, st in enumerate(seg_starts):
-                if abs(st - b) < tol:
-                    after = j
-                    break
-        if after is not None and after > 0:
-            x = segs[after - 1].treble
-            y = segs[after].treble
-            nx = max(_l2(x), 1e-9)
-            ny = max(_l2(y), 1e-9)
-            cos = sumprod(x, y) / (nx * ny)
-            votes[i % 4] += 0.1 * (1.0 - cos)
-    best = 0
-    for p in range(1, 4):
-        if votes[p] > votes[best]:
-            best = p
-    return best
+    votes = phase_votes(beats, spans, segs, bpb, True)
+    if accents is not None and len(accents) == len(beats):
+        isfinite = math.isfinite
+        peak = 0.0
+        for v in accents:
+            if isfinite(v) and v > peak:
+                peak = v
+        if peak > 1e-9:
+            for i, a in enumerate(accents):
+                if isfinite(a):
+                    votes[i % bpb] += ACCENT_VOTE * max(a / peak, 0.0)
+    return arg_max(votes)

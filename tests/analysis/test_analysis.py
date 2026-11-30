@@ -156,8 +156,10 @@ class TestAnalysis(unittest.TestCase):
         # Exact top-level keys from Maprisma Chords engine/README.md
         self.assertEqual(
             set(a.keys()),
-            {"key", "tempo_bpm", "tempo_alternatives", "beats", "downbeats", "chords", "tuning_cents", "melody", "band"},
+            {"key", "tempo_bpm", "tempo_alternatives", "time_signature", "beats", "downbeats", "chords",
+             "tuning_cents", "melody", "band"},
         )
+        self.assertRegex(a["time_signature"], r"^[2-7]/(4|8)$")
         # Must be cleanly JSON-serializable without NaN/Inf
         encoded = json.dumps(a, allow_nan=False)
         self.assertTrue(encoded)

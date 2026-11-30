@@ -219,14 +219,18 @@ class ChordsApp(Gtk.Application):
         return True
 
     def show_window(self):
-        if not self.window.get_visible():
+        was_hidden = not self.window.get_visible()
+        if was_hidden:
             self._shown_at = time.monotonic()
         self.came_back()
         if self.offscreen:
             self.window.set_visible(True)
-            return
-        self.reload_look()
-        self.window.present()
+        else:
+            self.reload_look()
+            self.window.present()
+        if was_hidden:
+            # hide_window put the pages to sleep (reset_for_close); the visible one wakes again
+            self.home.on_window_shown()
 
     def hide_window(self):
         self._away = True
@@ -314,6 +318,8 @@ class ChordsApp(Gtk.Application):
             GLib.idle_add(lambda: (self.home.rebuild_pages(), GLib.SOURCE_REMOVE)[1])
         if key == "timeline_seconds" and isinstance(value, (int, float)):
             self.model.set_timeline_seconds(float(value), persist=False)
+        if key == "timeline_beat" and isinstance(value, bool):
+            self.model.set_beat_lane(value, persist=False)
         if key == "note_capture" and isinstance(value, str):
             self.model.on_note_capture_changed(value)
         if key == "practice_speed_range" and isinstance(value, str):
@@ -570,7 +576,7 @@ class ChordsApp(Gtk.Application):
         status = {
             "running": not force_stop,
             "visible": bool(self.window and self.window.get_visible()) and not force_stop,
-            "playing": bool(p and p.playing) and not force_stop,
+            "playing": bool((p and p.playing) or (m and getattr(m, "rhythm_playing", False))) and not force_stop,
             "busy": bool(m and m.busy) and not force_stop,
             "listening": bool(m and m.job and m.job.listening) and not force_stop,
             # shown in the bar icon's tooltip, a shell text item whose format the plugin cannot set:
@@ -710,7 +716,7 @@ def start_words(words, page: str = "", queued=()) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    """`chords_app.py [--page library|sheet|practice|settings|help] [--song <id>] [--last] [file or link]`."""
+    """`chords_app.py [--page library|sheet|practice|tuner|rhythm|askAi|settings|help] [--song <id>] [--last] [file or link]`."""
     import warnings
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)

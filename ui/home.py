@@ -23,8 +23,8 @@ from ui.core_bridge import tr, trf  # noqa: E402
 from ui.labels import GEAR, SPARKLE  # noqa: E402
 
 # The window's pages, in the sidebar's order (Section in home.dart).
-SECTIONS = ("library", "sheet", "practice", "askAi", "help", "settings")
-# Ctrl+1 … Ctrl+6 open the pages in that order (the sidebar's tooltips say so).
+SECTIONS = ("library", "sheet", "practice", "tuner", "rhythm", "askAi", "help", "settings")
+# Ctrl+1 … Ctrl+8 open the pages in that order (the sidebar's tooltips say so).
 PAGE_KEYS = {getattr(Gdk, f"KEY_{i + 1}"): s for i, s in enumerate(SECTIONS)}
 PAGE_KEYS.update({getattr(Gdk, f"KEY_KP_{i + 1}"): s for i, s in enumerate(SECTIONS)})
 
@@ -46,6 +46,8 @@ def section_icon(s: str) -> str:
         "library": "folder-music-symbolic",
         "sheet": "x-office-document-symbolic",
         "practice": "media-playback-start-symbolic",
+        "tuner": "audio-input-microphone-symbolic",
+        "rhythm": "audio-x-generic-symbolic",
         "askAi": SPARKLE,
         "help": "help-about-symbolic",
         "settings": GEAR,
@@ -54,8 +56,8 @@ def section_icon(s: str) -> str:
 
 def section_name(s: str) -> str:
     return {
-        "library": tr("Library"), "sheet": tr("Sheet"), "practice": tr("Practice"), "askAi": tr("Ask AI"),
-        "help": tr("Help"), "settings": tr("Settings"),
+        "library": tr("Library"), "sheet": tr("Sheet"), "practice": tr("Practice"), "tuner": tr("Tuner"),
+        "rhythm": tr("Rhythm"), "askAi": tr("Ask AI"), "help": tr("Help"), "settings": tr("Settings"),
     }[s]
 
 
@@ -125,6 +127,11 @@ def _call(page, *names, args=()):
         if callable(fn):
             return fn(*args)
     return None
+
+
+def _page_widget(page) -> Gtk.Widget:
+    """Pages may either inherit directly from Gtk.Widget (e.g. RhythmPage) or wrap one as `.widget`."""
+    return page if isinstance(page, Gtk.Widget) else page.widget
 
 
 class Dialog:
@@ -301,6 +308,13 @@ class ChordsHome:
             elif s == "practice":
                 from ui.practice_page import PracticePage
                 page = PracticePage(m, on_back=self.back, on_setting=self.app.set_setting)
+            elif s == "tuner":
+                from ui.tuner_page import TunerPage
+                page = TunerPage(m, self)
+            elif s == "rhythm":
+                from ui.rhythm_page import RhythmPage
+                page = RhythmPage(m, on_back=self.back,
+                                  on_ask_ai_rhythm=lambda: self.open_ask_ai(category="rhythm"))
             elif s == "askAi":
                 from ui.ask_ai_page import AskAiPage
                 page = AskAiPage(m, self)
@@ -314,14 +328,14 @@ class ChordsHome:
             print(f"chords: page {s} is missing: {e}", file=sys.stderr)
             page = _Placeholder(section_name(s), self.back)
         self.pages[s] = page
-        self.stack.add_named(page.widget, s)
+        self.stack.add_named(_page_widget(page), s)
         return page
 
     def rebuild_pages(self) -> None:
         """Language changed: every page is made again in the new words."""
         for s, page in list(self.pages.items()):
             _call(page, "dispose")
-            self.stack.remove(page.widget)
+            self.stack.remove(_page_widget(page))
         self.pages = {}
         self._build_page(self.section)
         self.stack.set_visible_child_name(self.section)
@@ -357,16 +371,34 @@ class ChordsHome:
             m.practice.pause()
         self._show("sheet" if self.section == "practice" and m.has_song else "library")
 
+    def _stop_rhythm(self) -> None:
+        stop = getattr(self.model, "stop_rhythm_session", None)
+        if not callable(stop):
+            return
+        import inspect
+        res = stop()
+        if inspect.isawaitable(res):
+            from ui.model import spawn
+            spawn(res)
+
     def reset_for_close(self) -> None:
-        """The window hides (Esc on the library, the close button): the practice stops."""
+        """The window hides (Esc on the library, the close button): the practice, tuner and rhythm stop."""
         for d in list(self._dialogs):
             d.cancel()
         for page in self.pages.values():
-            _call(page, "reset_for_close")
+            _call(page, "reset_for_close", "on_hidden", "hidden")
         if self.model.editing:
             self.model.set_editing(False)
         if self.model.practice is not None:
             self.model.practice.hold()
+        self._stop_rhythm()
+
+    on_window_hidden = reset_for_close
+
+    def on_window_shown(self) -> None:
+        """The window comes back after a hide: the visible page wakes again (``reset_for_close``
+        put the rhythm and tuner pages to sleep)."""
+        _call(self.pages.get(self.section), "shown", "on_shown")
 
     def open(self, s: str) -> None:
         """A page; Sheet and Practice only with a song open (`--page sheet` without one stays put)."""
@@ -383,6 +415,11 @@ class ChordsHome:
         page = self._build_page(s)
         if old != s:
             _call(self.pages.get(old), "hidden", "on_hidden")
+            if old == "rhythm":
+                self._stop_rhythm()
+            elif old == "askAi" and s != "rhythm" and (
+                    getattr(self.model, "rhythm_playing", False) or getattr(self.model, "rhythm_busy", False)):
+                self._stop_rhythm()
         self.section = s
         self.stack.set_visible_child_name(s)
         _call(page, "shown", "on_shown")
@@ -402,7 +439,7 @@ class ChordsHome:
         self._show("askAi")
 
     def open_from_key(self, s: str) -> None:
-        """Ctrl+1 … Ctrl+6: the page, or why it can't open."""
+        """Ctrl+1 … Ctrl+8: the page, or why it can't open."""
         if s in ("sheet", "practice") and not self.model.has_song:
             self.model.notice(tr("Open a song from the Library first."))
             return
@@ -441,6 +478,11 @@ class ChordsHome:
             for ext in (".cho", ".chopro", ".chordpro", ".crd", ".pro", ".txt"):
                 sheets.add_pattern(f"*{ext}")
             filters.append(sheets)
+            rhythms = Gtk.FileFilter()
+            rhythms.set_name(tr("Rhythm presets"))
+            rhythms.add_pattern("*.rhythm.json")
+            rhythms.add_pattern("*.json")
+            filters.append(rhythms)
             dialog.set_filters(filters)
             dialog.set_default_filter(audio)
             music = GLib.get_user_special_dir(GLib.UserDirectory.DIRECTORY_MUSIC)
@@ -458,11 +500,16 @@ class ChordsHome:
             if not path:
                 self.model.notice(tr("That file can’t be opened from here."))
                 return
+            if self._try_import_rhythm_file(path):
+                return
             self._show_progress_page()
             self.model.import_file(path)
         dialog.open(self.app.window, None, chosen)
 
     def _on_open_page(self, page: str) -> None:
+        if page in ("settings", "rhythm"):
+            self.open(page)
+            return
         pending, self.pending_page = self.pending_page, None
         s = pending or (page if page in SECTIONS else None)
         if s is not None:
@@ -501,6 +548,9 @@ class ChordsHome:
             elif not w.startswith("-") and "\x00" not in w and os.path.isfile(file_path(w) or w):
                 # a path, or a file:// URI (the launcher entry's %U, a file manager's "Open with")
                 path = os.path.abspath(file_path(w) or w)
+                # the same rule as drop / Ctrl+O / paste: a .rhythm.json or a .json rhythm file
+                if self._try_import_rhythm_file(path):
+                    return
                 imports.append(lambda path=path: m.import_file(path))
             i += 1
         if not imports:
@@ -628,6 +678,8 @@ class ChordsHome:
             if not paths:
                 m.notice(tr("That file can’t be opened from here."))
                 return None
+            if self._try_import_rhythm_file(paths[0]):
+                return None
             if len(paths) > 1:
                 m.notice(tr("One file at a time: the first one is imported."))
             self._show_progress_page()
@@ -635,6 +687,8 @@ class ChordsHome:
         if len(lines) == 1 and (t.startswith("/") or t.startswith("~/")):
             home = os.environ.get("HOME") or ""
             path = home + t[1:] if t.startswith("~/") and home else t
+            if self._try_import_rhythm_file(path):
+                return None
             self._show_progress_page()
             return m.import_file(path)
         if core.is_youtube_host_url(t):
@@ -711,6 +765,54 @@ class ChordsHome:
         drop.read_async(mimes, GLib.PRIORITY_DEFAULT, None, got)
         return True
 
+    def _try_import_rhythm_file(self, path: str) -> bool:
+        """If ``path`` is a ``.rhythm.json`` or ``.json`` rhythm preset/pack, read it safely
+        (regular file, no symlink follow, 512 KiB cap), parse via ``parse_rhythm_import_json``,
+        import into ``model.import_rhythm_presets``, select the first imported preset, and open
+        the Rhythm page. Returns True when handled."""
+        low = path.lower()
+        if not (low.endswith(".rhythm.json") or low.endswith(".json")):
+            return False
+        limit = getattr(core, "MAX_RHYTHM_DOWNLOAD_BYTES", 512 * 1024)
+        data = core.read_regular_bytes(path, max_bytes=limit, follow=False)
+        try:
+            # strict: a file with invalid UTF-8 is not a rhythm preset (no U+FFFD smuggled in)
+            raw = "" if data is None else data.decode("utf-8", errors="strict")
+        except UnicodeDecodeError:
+            if low.endswith(".rhythm.json"):
+                self.model.notice(tr("That file is not a valid rhythm preset JSON."))
+                return True
+            return False
+        if not raw.strip():
+            if low.endswith(".rhythm.json"):
+                try:
+                    st = os.lstat(path)
+                    if os.path.islink(path):
+                        self.model.notice(tr("That file can’t be opened from here."))
+                    elif st.st_size > limit:
+                        self.model.notice(tr("That rhythm file is too large."))
+                    else:
+                        self.model.notice(tr("That file is not a valid rhythm preset JSON."))
+                except OSError:
+                    self.model.notice(tr("That file can’t be opened from here."))
+                return True
+            return False
+        try:
+            presets = core.parse_rhythm_import_json(raw, default_source=core.RhythmSource.FILE)
+        except Exception:  # noqa: BLE001
+            if low.endswith(".rhythm.json"):
+                self.model.notice(tr("That file is not a valid rhythm preset JSON."))
+                return True
+            return False
+        if not presets:
+            return False
+        saved = self.model.import_rhythm_presets(presets)
+        if saved:
+            self.model.select_rhythm(saved[0], open_page=False)
+            self.open("rhythm")
+            return True
+        return False
+
     def dropped(self, files: list[str], raw_text: str | None = None) -> None:
         """A drop: files import (the first one), links dragged from a browser go the way of a paste."""
         m = self.model
@@ -722,6 +824,8 @@ class ChordsHome:
             self.take_text(yt or web[0])
             return
         if local:
+            if self._try_import_rhythm_file(local[0]):
+                return
             # the note first, so a refusal (not audio, busy) is the message that stays
             if len(local) > 1:
                 m.notice(tr("One file at a time: the first one is imported."))
@@ -935,7 +1039,7 @@ class ChordsSidebar:
         self.widget.append(self.toggle)
         self.widget.append(Gtk.Separator())
         top = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True)
-        for s in ("library", "sheet", "practice", "askAi"):
+        for s in ("library", "sheet", "practice", "tuner", "rhythm", "askAi"):
             e = self._entry(section_icon(s), section_name(s), lambda s=s: self._nav(s))
             self.entries[s] = e
             top.append(e)

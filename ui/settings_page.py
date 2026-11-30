@@ -210,6 +210,10 @@ class ChordsSettingsPage:
                         tr("Count one bar in before playing")))
         box.append(_row(tr("Timeline tooltips"), self._switch("timeline_tooltips", s.get("timeline_tooltips") is not False),
                         tr("Show “not playing here” hints with quick-jump times on quiet instrument lanes.")))
+        self.beat_timeline_switch = self._switch("timeline_beat", s.get("timeline_beat") is not False)
+        self.beat_timeline_switch.set_name("settings-timeline-beat")
+        box.append(_row(tr("Beat timeline"), self.beat_timeline_switch,
+                        tr("Show an optional beat lane in Practice with bar starts, beat numbers and off-beat markers.")))
         secs = s.get("timeline_seconds") if s.get("timeline_seconds") in (0, 2, 4, 8, 16) else 8
         box.append(_row(tr("Timeline interval"), self._choice(
             "timeline_seconds", [(0, tr("Live (0 s)"))] + [(n, trf("{0} s", [n])) for n in (2, 4, 8, 16)], secs),

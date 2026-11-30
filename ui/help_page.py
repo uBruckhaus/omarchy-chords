@@ -284,6 +284,82 @@ def paint_sheet(cr, w, h, t, s):
     _text(cr, ".cho", rx, h * .66, s["on_surface_variant"], 11)
 
 
+def paint_rhythm(cr, w, h, t, s):
+    """6. Rhythm Practice: animated circular Groove Wheel (5/4) beside a live D/U/X strum strip."""
+    cy = h * .50
+    wheel_cx = w * .28
+    wheel_r = min(h * .38, w * .19)
+    beats = 5
+    phase = (t * 2.0) % 1.0
+    active = int(phase * beats) % beats
+
+    _c(cr, s["outline_variant"], .55)
+    cr.set_line_width(1.5)
+    cr.arc(wheel_cx, cy, wheel_r, 0, 2 * math.pi)
+    cr.stroke()
+    _c(cr, s["surface_container_high"])
+    cr.arc(wheel_cx, cy, wheel_r * .52, 0, 2 * math.pi)
+    cr.fill()
+
+    ang = -math.pi / 2 + phase * 2 * math.pi
+    cr.set_line_cap(1)
+    _line(cr, wheel_cx + math.cos(ang) * (wheel_r * .52), cy + math.sin(ang) * (wheel_r * .52),
+          wheel_cx + math.cos(ang) * (wheel_r - 2), cy + math.sin(ang) * (wheel_r - 2), s["primary"], 2.4)
+
+    for b in range(beats):
+        a = -math.pi / 2 + (b / beats) * 2 * math.pi
+        px, py = wheel_cx + math.cos(a) * wheel_r, cy + math.sin(a) * wheel_r
+        on = b == active
+        is_one = b == 0
+        r = (10.0 if on else 8.5) if is_one else (9.0 if on else 7.2)
+        if on:
+            col = s["tertiary"] if is_one else s["primary"]
+            _c(cr, col, .25)
+            cr.arc(px, py, r + 4, 0, 2 * math.pi)
+            cr.fill()
+            _c(cr, col)
+        elif is_one:
+            _c(cr, s["tertiary"], .28)
+        else:
+            _c(cr, s["surface_container_highest"])
+        cr.arc(px, py, r, 0, 2 * math.pi)
+        cr.fill()
+        _text(cr, str(b + 1), px, py, s["on_primary"] if on else s["on_surface"], 9.5)
+    _text(cr, "5/4", wheel_cx, cy, s["on_surface"], 11)
+
+    right_left = w * .50
+    right_w = w - right_left - 18
+    strokes = ("D", "U", "X", "D", "U")
+    cell_w = (right_w - 16) / len(strokes)
+    for i, st in enumerate(strokes):
+        x = right_left + i * (cell_w + 4)
+        on = i == active
+        _c(cr, s["primary"] if on else s["surface_container_highest"])
+        _rrect(cr, x, h * .22, cell_w, 34, 7)
+        cr.fill()
+        if not on:
+            _c(cr, s["outline_variant"])
+            cr.set_line_width(1.0)
+            _rrect(cr, x, h * .22, cell_w, 34, 7)
+            cr.stroke()
+        _text(cr, st, x + cell_w / 2, h * .22 + 17, s["on_primary"] if on else s["on_surface"], 12)
+        pip_y = h * .68
+        has_kick = i in (0, 3)
+        has_snare = i in (2, 4)
+        if has_kick:
+            _c(cr, s["tertiary"] if on else s["primary"], 1.0 if on else .7)
+        else:
+            _c(cr, s["outline_variant"], .4)
+        cr.arc(x + cell_w / 2, pip_y, 4.5 if has_kick else 2.8, 0, 2 * math.pi)
+        cr.fill()
+        if has_snare:
+            _c(cr, s["primary"] if on else s["tertiary"], 1.0 if on else .7)
+        else:
+            _c(cr, s["outline_variant"], .35)
+        cr.arc(x + cell_w / 2, pip_y + 14, 4.0 if has_snare else 2.4, 0, 2 * math.pi)
+        cr.fill()
+
+
 class _Preview(Gtk.DrawingArea):
     def __init__(self, page: "HelpPage", painter):
         super().__init__()
@@ -310,10 +386,11 @@ def SHORTCUTS() -> tuple:  # noqa: N802 - a table, built in the language in effe
         ("L", tr("Set loop start A, then end B, then clear it")),
         (tr("Shift+L"), tr("Clear the loop")),
         (tr("Home") + " / R", tr("Restart (from A when a loop is set)")),
+        ("T", tr("Tap tempo (on the Rhythm page)")),
         (tr("Shift+drag"), tr("Loop the chords dragged over (on a Timeline lane)")),
         (tr("Ctrl+O"), tr("Open an audio file or chord sheet")),
         (tr("Ctrl+V"), tr("Paste a YouTube link, audio path or chord sheet")),
-        ("Ctrl+1…6", tr("Library, Sheet, Practice, Ask AI, Help, Settings")),
+        ("Ctrl+1…8", tr("Library, Sheet, Practice, Tuner, Rhythm, Ask AI, Help, Settings")),
         (tr("Ctrl+L"), tr("Open Library")),
         (tr("Ctrl+,"), tr("Open Settings")),
         ("F1", tr("Open Help")),
@@ -359,6 +436,10 @@ class HelpPage:
             ("starred-symbolic", tr("Easy capo and transpose"),
              tr("Turn on Easy to pick a capo that replaces hard barre chords with simple open shapes — the song still "
                 "sounds in its original key."), paint_capo),
+            ("audio-x-generic-symbolic", tr("Practise rhythms, grooves and strumming"),
+             tr("Train timing with built-in grooves (3/4, 4/4, 5/4, 6/8, 7/8), extract rhythms from songs, generate "
+                "patterns with Ask AI, import web packs, or build your own in the 5-lane sequencer with Tap Tempo and "
+                "Speed Trainer."), paint_rhythm),
             ("document-save-as-symbolic", tr("Edit, check with AI and export"),
              tr("Tweak the ChordPro sheet beside a live preview, let your AI helper suggest chord fixes, voicings and "
                 "practice tips for any instrument, and export clean PDFs with solo tabs."), paint_sheet),

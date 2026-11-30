@@ -288,10 +288,23 @@ class NotationLanePainter(LanePainter):
         center = height * (0.45 if self.clef == NotationClef.treble8vb else 0.50)
         return center - (step - 4) * (gap / 2)
 
-    def gutter_width(self, height: float, sig: KeySignature) -> float:
+    def gutter_width(self, height: float, sig: KeySignature, meter: tuple[int, int] | None = None) -> float:
         gap = self._line_gap(height)
         acc = abs(sig.fifths)
-        return gap * 3.1 + (acc * gap * 0.85 + gap * 0.5 if acc > 0 else 0)
+        w = gap * 3.1 + (acc * gap * 0.85 + gap * 0.5 if acc > 0 else 0)
+        if meter is not None:
+            w += gap * (2.2 if max(meter) >= 10 else 1.7)
+        return w
+
+    def meter(self) -> tuple[int, int]:
+        """The song's time signature as (beats per bar, beat unit), e.g. (6, 8)."""
+        p = self.p
+        ts = getattr(p, "effective_time_signature", None)
+        if ts is not None and hasattr(ts, "beats_per_bar"):
+            return int(ts.beats_per_bar), int(ts.beat_unit)
+        unit = getattr(p, "beat_unit", 4)
+        unit = unit if isinstance(unit, int) and not isinstance(unit, bool) and unit in (4, 8) else 4
+        return beats_per_bar(p), unit
 
     def _notes(self):
         """The instrument's notes as (start, end, midi, playable, talk) tuples; built once per
@@ -357,7 +370,8 @@ class NotationLanePainter(LanePainter):
         g = TimelineGeometry(width, self.seconds, self.clock.t)
         sig = KeySignature.for_key(p.sounding_key)
         gap = self._line_gap(height)
-        gutter = self.gutter_width(height, sig)
+        meter = self.meter()
+        gutter = self.gutter_width(height, sig, meter)
         self.background(cr, width, height)
         cr.save()
         self.clip(cr, width, height)
@@ -395,11 +409,16 @@ class NotationLanePainter(LanePainter):
         rx, ry = gap * 0.62, gap * 0.45
         is_bass = self.clef == NotationClef.bass8vb
         bpb = beats_per_bar(p)
+        bar_number = getattr(p, "bar_number", None)
+        beat_in_bar = getattr(p, "beat_in_bar", None)
 
         def bar_of(t: float) -> int:
+            # bars follow the song's meter and Beat 1 (`beat_phase`), as the Beat lane draws them
             if p.beats:
                 b = p.beat_at(t)
-                return -1 if b < 0 else b // bpb
+                if b < 0:
+                    return -1
+                return int(bar_number(b)) - 1 if callable(bar_number) else b // bpb
             return int(math.floor(t / max(0.25, beat_len * bpb)))
 
         # scan from the start of the bar holding g.from so its accidentals are active
@@ -407,7 +426,8 @@ class NotationLanePainter(LanePainter):
         if p.beats:
             b0 = p.beat_at(g.from_)
             if b0 >= 0:
-                scan_from = min(scan_from, p.beats[(b0 // bpb) * bpb] - 0.01)
+                start = max(0, b0 - (int(beat_in_bar(b0)) - 1)) if callable(beat_in_bar) else (b0 // bpb) * bpb
+                scan_from = min(scan_from, p.beats[min(start, len(p.beats) - 1)] - 0.01)
         bar_alts: dict[int, int] = {}
         cur_bar = None
         oct_spans: list[list] = []  # [shift, x1, x2]
@@ -507,7 +527,13 @@ class NotationLanePainter(LanePainter):
                 for k in range(min(count, 7)):
                     self.draw_accidental(c, acc, gap * 2.9 + k * gap * 0.85, self.step_y(steps[k], h), gap * 0.92,
                                          s["on_surface_variant"])
-        self.layer(cr, "gutter", gutter, height, gutter_art, self.clef, sig.fifths, round(gutter, 2))
+            # the time signature, stacked on the staff (beats over unit) right of the key signature
+            mx = gutter - gap * (1.1 if max(meter) >= 10 else 0.85)
+            size = gap * 1.55
+            for num, step in ((meter[0], 6), (meter[1], 2)):
+                draw_text(c, str(num), mx, self.step_y(step, h), size, s["on_surface_variant"], center=True,
+                          weight=800)
+        self.layer(cr, "gutter", gutter, height, gutter_art, self.clef, sig.fifths, round(gutter, 2), meter)
         cr.restore()
         paint_play_line(cr, width, height, g, s)
 

@@ -2,7 +2,20 @@
 :meth:`Engine.handle_line`, which never blocks: load/analyse/melody/band run
 on a job thread (one at a time), playback on the player thread, a capture on
 its own session thread, ``set_mix`` and ``youtube_search`` on short-lived
-threads.
+threads. The tuner (microphone pitch) runs on its own session thread and the
+reference tones on the tone thread (started with the first ``play_tone``).
+
+The rhythm trainer runs on the rhythm thread (started with the first
+``rhythm_start`` / ``rhythm_preview_hit``).
+
+Mutual exclusion: ``tuner_start`` pauses the song, stops the rhythm and is
+``busy`` while Listen or the tuner runs; ``capture_start`` pauses the song,
+stops a reference tone and the rhythm and is ``busy`` while the tuner runs;
+``play`` stops a reference tone and the rhythm; ``play_tone`` stops the rhythm
+and is ``busy`` while Listen runs; ``rhythm_start`` pauses the song, stops a
+reference tone and the tuner and is ``busy`` (like ``rhythm_preview_hit``)
+while Listen runs. ``quit``/EOF (:meth:`Engine.close`) stop the tuner, the tone
+and the rhythm and join their threads.
 """
 
 from __future__ import annotations
@@ -18,7 +31,7 @@ import time
 from array import array
 from dataclasses import dataclass, field
 
-from . import capture, decode, fsutil, mixer, youtube
+from . import capture, decode, fsutil, mixer, rhythm, tone, tuner, youtube
 from .decode import ANALYSIS_RATE, FORMATS
 from .player import MAX_SPEED, MIN_SPEED, Player
 from .protocol import (BAD_REQUEST, BUSY, CANCELLED, INTERNAL, IO, NO_TRACK, NOT_CAPTURING, UNKNOWN_CMD,
@@ -140,6 +153,20 @@ def track_tag(track: Track, cancel: threading.Event):
     return tag
 
 
+def beats_per_bar_of(ts) -> int | None:
+    """Beats per bar of an analysis ``time_signature`` (``"5/4"`` → 5);
+    ``None`` when missing or malformed."""
+    if not isinstance(ts, str):
+        return None
+    num, sep, den = ts.strip().partition("/")
+    if not (sep and num.isascii() and num.isdigit() and den.isascii() and den.isdigit()):
+        return None
+    n, d = int(num), int(den)
+    if not 1 <= n <= 16 or d not in (2, 4, 8, 16):
+        return None
+    return n
+
+
 class Job:
     def __init__(self):
         self.cancel = threading.Event()
@@ -235,8 +262,35 @@ def _run_analysis(work):
         raise
 
 
+class _TunerSession:
+    """The running tuner: its control queue and session thread."""
+
+    def __init__(self):
+        self.ctl: queue.Queue = queue.Queue()
+        self.thread: threading.Thread | None = None
+        #: A stop has been queued (later stops answer ``stopped: false``).
+        self.stopping = False
+
+
+class _TunerEvents(tuner.TunerSink):
+    def __init__(self, out: Out, release=None):
+        self.out = out
+        #: Frees the tuner slot when the source ends by itself; ``False`` when a
+        #: ``tuner_stop``/``quit`` already asked for the stop (no event then).
+        self.release = release
+
+    def reading(self, r) -> None:
+        self.out.send(event("tuner", r.to_json()))
+
+    def stopped(self, reason: str) -> None:
+        if self.release is not None and not self.release():
+            return
+        self.out.send(event("tuner_stopped", {"reason": reason}))
+
+
 class Engine:
-    def __init__(self, out: Out, backend_factory=None, player: Player | None = None):
+    def __init__(self, out: Out, backend_factory=None, player: Player | None = None,
+                 tuner_backend_factory=None, tone_device_factory=None, rhythm_device_factory=None):
         self.out = out
         self.player = player or Player(out)
         self._track: Track | None = None
@@ -254,6 +308,18 @@ class Engine:
         self._searches = 0
         self._search_lock = threading.Lock()
         self.backend_factory = backend_factory or (lambda: capture.GstBackend())
+        self.tuner_backend_factory = tuner_backend_factory or (lambda: tuner.GstTunerBackend())
+        self._tuner: _TunerSession | None = None
+        self._tuner_lock = threading.Lock()
+        # The tone thread starts with the first play_tone (no output before).
+        self.tone_device_factory = tone_device_factory
+        self._tone: tone.TonePlayer | None = None
+        self._tone_lock = threading.Lock()
+        # The rhythm thread starts with the first rhythm_start / preview.
+        self.rhythm_device_factory = rhythm_device_factory
+        self._rhythm: rhythm.RhythmPlayer | None = None
+        self._rhythm_lock = threading.Lock()
+        self._closed = False
 
     # ------------------------------------------------------------ helpers
     def _get_track(self) -> Track | None:
@@ -304,7 +370,45 @@ class Engine:
         elif cmd == "play":
             if self.capturing():
                 raise EngineError(BUSY, "a capture is running; stop it before playing")
+            # The song replaces a reference tone and the rhythm trainer.
+            self.stop_tone_quiet()
+            self.stop_rhythm_quiet()
             self.player.send("play", rid)
+        elif cmd == "rhythm_start":
+            self.start_rhythm(req)
+        elif cmd == "rhythm_update":
+            u = rhythm.parse_update(req.params)
+            rp = self._running_rhythm()
+            if rp is None:
+                self._reply(rid, {"updated": False})
+            else:
+                rp.send("update", rid, u)
+        elif cmd == "rhythm_stop":
+            rp = self._running_rhythm()
+            if rp is None:
+                self._reply(rid, {"stopped": False})
+            else:
+                rp.send("stop", rid, "stopped")
+        elif cmd == "rhythm_preview_hit":
+            p = rhythm.parse_preview(req.params)
+            if self.capturing():
+                raise EngineError(BUSY, "a capture is running; stop it before previewing a sound")
+            self._rhythm_player().send("preview", rid, p)
+        elif cmd == "tuner_start":
+            self.start_tuner(req)
+        elif cmd == "tuner_stop":
+            self.tuner_stop(rid)
+        elif cmd == "play_tone":
+            self.play_tone(req)
+        elif cmd == "stop_tone":
+            with self._tone_lock:
+                tp = self._tone
+                if self._closed or tp is None or not tp.is_alive():
+                    tp = None
+            if tp is None:
+                self._reply(rid, {"stopped": False})
+            else:
+                tp.send("stop", rid)
         elif cmd == "capture_start":
             self.start_capture(req)
         elif cmd in ("capture_stop", "capture_cancel"):
@@ -339,6 +443,12 @@ class Engine:
                     self._job.cancel.set()
             self._reply(rid, {"cancelled": running})
         elif cmd == "quit":
+            with self._tuner_lock, self._tone_lock, self._rhythm_lock:
+                self._closed = True
+            # Microphone, tone and rhythm outputs are closed (threads joined) before the reply.
+            self.stop_tuner(wait=2.0)
+            self.shutdown_tone(wait=2.0)
+            self.shutdown_rhythm(wait=2.0)
             self._reply(rid, {})
             self.player.send("shutdown")
             return QUIT
@@ -644,6 +754,8 @@ class Engine:
         cached = self._cached(track) or {}
         cached_beats = _float_list(cached.get("beats"))
         cached_key = self.parse_scale_key(cached.get("key"))
+        # Sections in the track's detected metre (4 when unknown).
+        beats_per_bar = beats_per_bar_of(cached.get("time_signature")) or 4
         beats = req_beats if req_beats is not None else cached_beats
         key = req_key if req_key is not None else cached_key
         job = self.begin_job()
@@ -653,7 +765,8 @@ class Engine:
                 return _call_filtered(mod.analyse_melody, track.mono, ANALYSIS_RATE, beats=beats, key=key,
                                       cancel=j.cancel, progress=_analysis_progress(self.out, "melody"),
                                       stereo=track.stereo_tuple(), capture_level=level,
-                                      tag_provider=lambda: track_tag(track, j.cancel))
+                                      tag_provider=lambda: track_tag(track, j.cancel),
+                                      beats_per_bar=beats_per_bar)
             m = _run_analysis(call)
             if not isinstance(m, dict):
                 raise EngineError(INTERNAL, "the melody step returned no result")
@@ -811,6 +924,8 @@ class Engine:
             stop_on_silence = sos
         else:
             raise EngineError(BAD_REQUEST, "`stop_on_silence` must be true or false")
+        if self.tuner_active():
+            raise EngineError(BUSY, "the tuner is running; stop it before listening")
         d = fsutil.clean_dir(d)
         fsutil.ensure_real_dir(d)
         ctl: queue.Queue = queue.Queue()
@@ -818,8 +933,10 @@ class Engine:
             if self._capture is not None:
                 raise EngineError(BUSY, "a capture is already running")
             self._capture = ("running", ctl)
-        # Our own playback must not end up in the recording.
+        # Our own playback (song, reference tone, rhythm) must not end up in the recording.
         self.player.send("pause_quiet")
+        self.stop_tone_quiet()
+        self.stop_rhythm_quiet()
         sink = _CaptureSink(self, d)
         rid = req.id
         factory = self.backend_factory
@@ -897,6 +1014,243 @@ class Engine:
     def clear_capture(self) -> None:
         with self._capture_lock:
             self._capture = None
+
+    # ------------------------------------------------------------ tuner
+    def tuner_active(self) -> bool:
+        with self._tuner_lock:
+            return self._tuner is not None
+
+    def start_tuner(self, req: Request) -> None:
+        """``tuner_start``: the microphone's pitch as ``tuner`` events. The
+        reply (``{"rate", "a4_hz"}`` or an error) comes from the session
+        thread once the microphone stream runs, before any event."""
+        a4 = req.f64_param("a4_hz")
+        if a4 is None:
+            a4 = tuner.DEFAULT_A4_HZ
+        if not (tuner.MIN_A4_HZ <= a4 <= tuner.MAX_A4_HZ):
+            raise EngineError(BAD_REQUEST, "`a4_hz` must be in 415..466")
+        if self.capturing():
+            raise EngineError(BUSY, "a capture is running; stop it before tuning")
+        sess = _TunerSession()
+        for attempt in (0, 1):
+            with self._tuner_lock:
+                if self._closed:
+                    raise EngineError(BUSY, "the engine is shutting down")
+                old = self._tuner
+                if old is None:
+                    self._tuner = sess
+                    break
+                ending = attempt == 0 and old.stopping and old.thread is not None
+            if not ending or old.thread is threading.current_thread():
+                raise EngineError(BUSY, "the tuner is already running")
+            # A stopping session frees the slot within moments: wait for it.
+            old.thread.join(2.0)
+        # The song and the rhythm must not play into the microphone.
+        self.player.send("pause_quiet")
+        self.stop_rhythm_quiet()
+        rid = req.id
+        factory = self.tuner_backend_factory
+        sink = _TunerEvents(self.out, lambda: self._release_ended_tuner(sess))
+
+        def run():
+            stop_msg = None
+            ran = False
+            try:
+                backend = factory()
+                blocks: queue.Queue = queue.Queue(maxsize=64)
+                try:
+                    f = capture.validate_format(backend.start(blocks))
+                except BaseException:
+                    capture.stop_backend(backend)
+                    raise
+                ran = True
+                try:
+                    self._reply(rid, {"rate": f.rate, "a4_hz": a4})
+                except BaseException:
+                    capture.stop_backend(backend)
+                    raise
+                stop_msg = tuner.run_session(backend, blocks, f, a4, sess.ctl, sink)
+            except EngineError as e:
+                if not ran:
+                    # Slot first: a client retrying at once must not see `busy`.
+                    self._free_tuner_slot(sess)
+                    self.out.reply_err(rid, e)
+            except Exception as e:  # noqa: BLE001 - like the Rust panic guard
+                if ran:
+                    sink.stopped(tuner.ERROR_REASON)
+                else:
+                    self._free_tuner_slot(sess)
+                    self.out.reply_err(rid, EngineError(INTERNAL, f"internal error in the tuner: {e}"))
+            finally:
+                self._end_tuner(sess, stop_msg, ran)
+
+        t = threading.Thread(target=run, name="tuner", daemon=True)
+        sess.thread = t
+        try:
+            t.start()
+        except RuntimeError as e:
+            with self._tuner_lock:
+                if self._tuner is sess:
+                    self._tuner = None
+            raise EngineError(INTERNAL, f"thread: {e}") from None
+
+    def _free_tuner_slot(self, sess: _TunerSession) -> None:
+        with self._tuner_lock:
+            if self._tuner is sess:
+                self._tuner = None
+
+    def _release_ended_tuner(self, sess: _TunerSession) -> bool:
+        """The source ended by itself (the microphone is already closed): free
+        the slot before ``tuner_stopped`` goes out. ``False`` (no event) when a
+        ``tuner_stop``/``quit`` asked for the stop first; that stop is answered
+        ``stopped: true`` by :meth:`_end_tuner`."""
+        with self._tuner_lock:
+            if sess.stopping:
+                return False
+            sess.stopping = True  # later stops: nothing is running any more
+            if self._tuner is sess:
+                self._tuner = None
+            return True
+
+    def _end_tuner(self, sess: _TunerSession, stop_msg, ran: bool) -> None:
+        """Free the tuner slot, then answer the stop that ended the session and
+        one queued while the source ended by itself (``stopped: true`` once the
+        microphone ran and is closed now, ``false`` when it never started)."""
+        with self._tuner_lock:
+            if self._tuner is sess:
+                self._tuner = None
+            left = []
+            while True:
+                try:
+                    left.append(sess.ctl.get_nowait())
+                except queue.Empty:
+                    break
+        if stop_msg is not None and stop_msg[1] is not None:
+            self._reply(stop_msg[1], {"stopped": ran})
+        # Only the first stop is queued (``sess.stopping``): one left over was
+        # asked for before the source ended, and the microphone is closed now.
+        for m in left:
+            if m[1] is not None:
+                self._reply(m[1], {"stopped": ran})
+
+    def tuner_stop(self, rid) -> None:
+        """``tuner_stop`` (idempotent): ``{"stopped": true}`` once the
+        microphone is closed, ``false`` when no tuner was running."""
+        with self._tuner_lock:
+            sess = self._tuner
+            if sess is not None and not sess.stopping:
+                sess.stopping = True
+                sess.ctl.put(("stop", rid))
+                return
+        self._reply(rid, {"stopped": False})
+
+    def stop_tuner(self, wait: float = 2.0) -> None:
+        """Stop the tuner (no reply) and wait for its thread."""
+        with self._tuner_lock:
+            sess = self._tuner
+            if sess is not None and not sess.stopping:
+                sess.stopping = True
+                sess.ctl.put(("stop", None))
+        if sess is not None and sess.thread is not None and sess.thread is not threading.current_thread():
+            sess.thread.join(wait)
+
+    # ------------------------------------------------------------ reference tone
+    def play_tone(self, req: Request) -> None:
+        hz = req.f64_param("hz")
+        if hz is None or not (tone.MIN_HZ <= hz <= tone.MAX_HZ):
+            raise EngineError(BAD_REQUEST, "play_tone needs `hz` in 25..2000")
+        inst = req.params.get("instrument")
+        if inst is None:
+            inst = "guitar"
+        if not isinstance(inst, str) or inst not in tone.INSTRUMENTS:
+            raise EngineError(BAD_REQUEST, '`instrument` must be "guitar", "violin" or "bass"')
+        duration = req.f64_param("duration")
+        if duration is None:
+            duration = tone.DEFAULT_DURATION
+        if not (tone.MIN_DURATION <= duration <= tone.MAX_DURATION):
+            raise EngineError(BAD_REQUEST, "`duration` must be in 0.2..5")
+        if self.capturing():
+            raise EngineError(BUSY, "a capture is running; stop it before playing a tone")
+        tp = self._tone_player()
+        # A reference tone replaces the rhythm trainer.
+        self.stop_rhythm_quiet()
+        tp.send("play", req.id, tone.ToneRequest(hz, inst, duration))
+
+    def _tone_player(self) -> tone.TonePlayer:
+        with self._tone_lock:
+            if self._closed:
+                raise EngineError(BUSY, "the engine is shutting down")
+            if self._tone is None or not self._tone.is_alive():
+                self._tone = tone.TonePlayer(self.out, self.tone_device_factory)
+            return self._tone
+
+    def stop_tone_quiet(self) -> None:
+        """Stop a reference tone (10 ms fade), without a reply."""
+        with self._tone_lock:
+            tp = self._tone
+        if tp is not None:
+            tp.send("stop", None)
+
+    def shutdown_tone(self, wait: float = 2.0) -> None:
+        with self._tone_lock:
+            tp = self._tone
+        if tp is not None:
+            tp.shutdown(wait)
+
+    # ------------------------------------------------------------ rhythm trainer
+    def start_rhythm(self, req: Request) -> None:
+        """``rhythm_start``: the reply (``{"bpm", "total_steps", ...}`` or an
+        error) comes from the rhythm thread once the pattern runs."""
+        cfg = rhythm.parse_start(req.params)
+        if self.capturing():
+            raise EngineError(BUSY, "a capture is running; stop it before starting the rhythm")
+        rp = self._rhythm_player()
+        # The rhythm replaces the song, a reference tone and the tuner.
+        self.player.send("pause_quiet")
+        self.stop_tone_quiet()
+        self.stop_tuner(wait=2.0)
+        rp.send("start", req.id, cfg)
+
+    def _rhythm_player(self) -> rhythm.RhythmPlayer:
+        with self._rhythm_lock:
+            if self._closed:
+                raise EngineError(BUSY, "the engine is shutting down")
+            if self._rhythm is None or not self._rhythm.is_alive():
+                self._rhythm = rhythm.RhythmPlayer(self.out, self.rhythm_device_factory)
+            return self._rhythm
+
+    def _running_rhythm(self) -> rhythm.RhythmPlayer | None:
+        with self._rhythm_lock:
+            rp = self._rhythm
+            if self._closed or rp is None or not rp.is_alive():
+                return None
+            return rp
+
+    def stop_rhythm_quiet(self, reason: str = "replaced") -> None:
+        """Stop the rhythm trainer (10 ms fade), without a reply; a running
+        pattern still sends ``rhythm_stopped`` with ``reason``."""
+        rp = self._running_rhythm()
+        if rp is not None:
+            rp.send("stop", None, reason)
+
+    def shutdown_rhythm(self, wait: float = 2.0) -> None:
+        with self._rhythm_lock:
+            rp = self._rhythm
+        if rp is not None:
+            rp.shutdown(wait)
+
+    def close(self, wait: float = 2.0) -> None:
+        """Quit / stdin EOF: stop the tuner, the tone and the rhythm and close
+        the player (idempotent)."""
+        with self._tuner_lock, self._tone_lock, self._rhythm_lock:
+            self._closed = True
+        self.stop_tuner(wait)
+        self.shutdown_tone(wait)
+        self.shutdown_rhythm(wait)
+        try:
+            self.player.shutdown(wait)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 class _CaptureSink(capture.SessionSink):

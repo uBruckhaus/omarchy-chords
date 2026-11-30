@@ -4,6 +4,7 @@ Practice. Port of library_page.dart (SongRow, RenameDialog, PasteChordsDialog in
 from __future__ import annotations
 
 import math
+import os
 import re
 import shutil
 
@@ -19,6 +20,7 @@ from ui.core_bridge import naming_of, tr, trf  # noqa: E402
 from ui.labels import (SPARKLE, duration_label, key_name, size_label, source_icon, source_label, stage_label,  # noqa: E402
                        style_label)
 from ui import library_groups as groups_ui  # noqa: E402
+from ui.rhythm_painter import RhythmMiniStripWidget  # noqa: E402
 
 #: The search waits this long after the last key before the list filters (in memory).
 SEARCH_DELAY_MS = 200
@@ -68,15 +70,53 @@ class MicButton:
             self.widget.remove_css_class("chords-error")
 
 
+def _rhythm_source_label(source) -> str:
+    val = getattr(source, "id", None) or getattr(source, "value", None) or str(source)
+    return {
+        "builtin": tr("Built-in"),
+        "song": tr("From song"),
+        "ai": tr("Ask AI"),
+        "web": tr("Web"),
+        "file": tr("File"),
+        "custom": tr("Custom"),
+    }.get(val, tr("Custom"))
+
+
+def filter_rhythms(presets, *, query: str = "", source=None, favourites_only: bool = False) -> list:
+    """In-memory search and source/favourite filtering for Library › Rhythms."""
+    q = (query or "").strip().lower()
+    out = []
+    for p in presets:
+        if favourites_only and not p.favourite:
+            continue
+        if source is not None and p.source != source:
+            continue
+        if q and not (
+            q in p.name.lower()
+            or q in (p.description or "").lower()
+            or q in (p.style or "").lower()
+            or q in p.time_signature_label.lower()
+            or any(q in t.lower() for t in (p.tags or ()))
+        ):
+            continue
+        out.append(p)
+    return out
+
+
 class LibraryPage:
     def __init__(self, model, home):
         self.model = model
         self.home = home
+        self._packs_dialog = None
         self._sig = None
         self._lazy: list = []
         self._lazy_source = 0
         self.cards: list = []
         self._naming = None
+        self.library_tab = "songs"      # "songs" | "rhythms"
+        self._rhythm_source_filter = None
+        self._rhythm_fav_only = False
+        self.rhythm_rows: list = []
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         root.add_css_class("chords-page")
 
@@ -396,15 +436,30 @@ class LibraryPage:
             GLib.source_remove(self._pulse)
             self._pulse = 0
 
-    # --- songs -------------------------------------------------------------------------------------------
+    # --- songs & rhythms ---------------------------------------------------------------------------------
     def _build_songs(self) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.sm)
         head = Gtk.Box(spacing=AppSpace.sm)
         title = Gtk.Box(spacing=AppSpace.sm, hexpand=True)
-        title.append(label(tr("Your songs"), "chords-heading"))
+        self.section_heading = label(tr("Your songs"), "chords-heading")
+        title.append(self.section_heading)
         self.count = label("", "chords-count")
         self.count.set_valign(Gtk.Align.CENTER)
         title.append(self.count)
+        tab_box = Gtk.Box(spacing=0)
+        tab_box.add_css_class("linked")
+        tab_box.set_valign(Gtk.Align.CENTER)
+        self.tab_songs_btn = Gtk.ToggleButton(active=True)
+        css(self.tab_songs_btn, "chords-pill toggle")
+        self.tab_rhythms_btn = Gtk.ToggleButton(active=False)
+        css(self.tab_rhythms_btn, "chords-pill toggle")
+        self.tab_rhythms_btn.set_group(self.tab_songs_btn)
+        self.tab_songs_btn.connect("toggled", lambda w: self._on_tab_toggled("songs") if w.get_active() else None)
+        self.tab_rhythms_btn.connect("toggled", lambda w: self._on_tab_toggled("rhythms") if w.get_active() else None)
+        tab_box.append(self.tab_songs_btn)
+        tab_box.append(self.tab_rhythms_btn)
+        self.tab_switcher = tab_box
+        title.append(tab_box)
         head.append(title)
         self.search = Gtk.SearchEntry(placeholder_text=tr("Search title, artist, tags"))
         guard_text_field(self.search, max_chars=200)
@@ -412,10 +467,11 @@ class LibraryPage:
         self.search.set_max_width_chars(28)
         self.search.set_text(self.model.query)
         self.search.set_search_delay(SEARCH_DELAY_MS)   # typing settles before the list filters
-        self.search.connect("search-changed", lambda w: self.model.set_query(w.get_text()))
-        self.search.connect("stop-search", lambda w: (w.set_text(""), self.model.set_query("")))
+        self.search.connect("search-changed", self._on_search_changed)
+        self.search.connect("stop-search", self._on_search_stopped)
         head.append(self.search)
-        head.append(menu_button(self._sort_entries, icon_name="view-sort-descending-symbolic", tooltip=tr("Sort")))
+        self.sort_btn = menu_button(self._sort_entries, icon_name="view-sort-descending-symbolic", tooltip=tr("Sort"))
+        head.append(self.sort_btn)
         box.append(head)
         # Artist / Style / Category / Group by (docs/library-groups.md)
         self.filters = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
@@ -423,9 +479,43 @@ class LibraryPage:
         self.filter_bar = None
         self.chips = flow(AppSpace.xs)
         box.append(self.chips)
+        # Rhythm controls (actions + source/favourite filters), visible on the Rhythms tab
+        self.rhythm_controls = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.xs)
+        self.rhythm_actions = flow(AppSpace.xs)
+        self.rhythm_chips = flow(AppSpace.xs)
+        self.rhythm_controls.append(self.rhythm_actions)
+        self.rhythm_controls.append(self.rhythm_chips)
+        self.rhythm_controls.set_visible(False)
+        box.append(self.rhythm_controls)
         self.list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.sm, margin_top=AppSpace.xs)
         box.append(self.list)
         return box
+
+    def _on_search_changed(self, w) -> None:
+        self.model.set_query(w.get_text())
+        if self.library_tab == "rhythms":
+            self.refresh()
+
+    def _on_search_stopped(self, w) -> None:
+        w.set_text("")
+        self.model.set_query("")
+        if self.library_tab == "rhythms":
+            self.refresh()
+
+    def _on_tab_toggled(self, tab: str) -> None:
+        if tab != self.library_tab:
+            self.library_tab = tab
+            self.refresh()
+
+    def set_library_tab(self, tab: str) -> None:
+        if tab not in ("songs", "rhythms") or tab == self.library_tab:
+            return
+        self.library_tab = tab
+        if tab == "songs" and not self.tab_songs_btn.get_active():
+            self.tab_songs_btn.set_active(True)
+        elif tab == "rhythms" and not self.tab_rhythms_btn.get_active():
+            self.tab_rhythms_btn.set_active(True)
+        self.refresh()
 
     def _sort_entries(self):
         s = core.LibrarySort
@@ -550,6 +640,149 @@ class LibraryPage:
         if self._run_lazy():
             self._lazy_source = GLib.idle_add(self._lazy_tick, priority=GLib.PRIORITY_LOW)
 
+    def _fill_rhythm_controls(self):
+        m = self.model
+        clear(self.rhythm_actions)
+        self.rhythm_open_btn = button(
+            tr("Open Rhythm Practice"), "audio-x-generic-symbolic", kind="tonal",
+            on_click=lambda: self.home.open("rhythm"),
+        )
+        flow_add(self.rhythm_actions, self.rhythm_open_btn)
+        self.rhythm_ai_btn = button(
+            tr("Create with Ask AI"), SPARKLE, kind="outlined",
+            sensitive=m.ai_possible,
+            on_click=lambda: self.home.open_ask_ai(category="rhythm"),
+        )
+        flow_add(self.rhythm_actions, self.rhythm_ai_btn)
+        self.rhythm_packs_btn = button(
+            tr("Web packs & import"), "folder-download-symbolic", kind="outlined",
+            on_click=self._open_web_packs,
+        )
+        flow_add(self.rhythm_actions, self.rhythm_packs_btn)
+        if getattr(m, "last_deleted_rhythm_name", None):
+            self.rhythm_undo_btn = button(
+                tr("Undo"), "edit-undo-symbolic", kind="text",
+                tooltip=trf("Removed “{0}”.", [m.last_deleted_rhythm_name]),
+                on_click=lambda: m.undo_delete_rhythm(),
+            )
+            flow_add(self.rhythm_actions, self.rhythm_undo_btn)
+        else:
+            self.rhythm_undo_btn = None
+
+        clear(self.rhythm_chips)
+        presets = m.rhythms
+        sources_present = {p.source for p in presets}
+
+        def set_fav(on: bool):
+            self._rhythm_fav_only = bool(on)
+            self.refresh()
+
+        def set_src(on: bool, src):
+            self._rhythm_source_filter = src if on else None
+            self.refresh()
+
+        flow_add(self.rhythm_chips, chip(
+            tr("Favourites"), "non-starred-symbolic",
+            active=self._rhythm_fav_only, on_toggled=set_fav,
+        ))
+        for src in core.RhythmSource:
+            if src not in sources_present and self._rhythm_source_filter != src:
+                continue
+            flow_add(self.rhythm_chips, chip(
+                _rhythm_source_label(src),
+                active=self._rhythm_source_filter == src,
+                on_toggled=lambda on, src=src: set_src(on, src),
+            ))
+
+    def _fill_rhythms(self):
+        self._cancel_lazy()
+        self._drop_cards()
+        self.rhythm_rows = []
+        clear(self.list)
+        presets = filter_rhythms(
+            self.model.rhythms,
+            query=self.search.get_text(),
+            source=self._rhythm_source_filter,
+            favourites_only=self._rhythm_fav_only,
+        )
+        if not presets:
+            empty = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.sm)
+            empty.add_css_class("chords-card-empty")
+            ic = icon("audio-x-generic-symbolic", 32)
+            ic.add_css_class("chords-dim")
+            empty.append(ic)
+            empty.append(label(tr("No rhythm preset matches."), "chords-strong", xalign=0.5))
+            self.list.append(empty)
+            return
+        for p in presets:
+            row = RhythmRow(self, p)
+            self.rhythm_rows.append(row)
+            self.list.append(row.widget)
+
+    def _open_web_packs(self) -> None:
+        try:
+            from ui.rhythm_page import show_web_rhythm_packs_dialog
+        except ImportError:
+            self.model.notice(tr("This page is not available in this build."))
+            return
+        if self._packs_dialog is not None:
+            self._packs_dialog.present()
+            return
+        parent = self.home.app.window if getattr(self.home, "app", None) is not None else self.widget.get_root()
+        win = show_web_rhythm_packs_dialog(parent, self.model)
+        self._packs_dialog = win
+
+        def gone(*_a):
+            if self._packs_dialog is win:
+                self._packs_dialog = None
+            return False
+        win.rhythm_dialog.on_closed = gone
+        win.connect("destroy", gone)
+
+    def _close_packs_dialog(self) -> None:
+        win, self._packs_dialog = self._packs_dialog, None
+        if win is not None:
+            win.rhythm_dialog.close()
+
+    def reset_for_close(self) -> None:
+        """The window hides: the packs dialog doesn't float on alone."""
+        self._close_packs_dialog()
+
+    def open_rhythm(self, preset) -> None:
+        self.model.select_rhythm(preset, open_page=True)
+        if self.model.on_open_page is None and self.home is not None:
+            self.home.open("rhythm")
+
+    def duplicate_rhythm(self, preset) -> None:
+        m = self.model
+        try:
+            dup = preset.copy_with(
+                id=m.rhythm_library.generate_id(),
+                name=f"{preset.name} (Copy)",
+                source=core.RhythmSource.CUSTOM,
+                clear_added_at=True,
+            )
+            saved = m.rhythm_library.save(dup)
+        except Exception:  # noqa: BLE001
+            m.notice(tr("Could not save the rhythm preset."))
+            return
+        m.reload_rhythms()
+        m.notice(trf("Saved rhythm preset “{0}”.", [saved.name]))
+
+    def export_rhythm(self, preset) -> str | None:
+        m = self.model
+        try:
+            export_dir = m.services.export_dir
+            os.makedirs(export_dir, exist_ok=True)
+            safe = re.sub(r"[^A-Za-z0-9._-]+", "_", preset.name).strip("_") or "rhythm"
+            dest = os.path.join(export_dir, f"{safe}.rhythm.json")
+            core.atomic_private_write(dest, core.export_preset_json(preset))
+            m.notice(trf("Exported rhythm to {0}", [dest]))
+            return dest
+        except Exception:  # noqa: BLE001
+            m.notice(tr("Could not export the rhythm preset."))
+            return None
+
     def refresh(self):
         m = self.model
         job = m.job
@@ -575,21 +808,56 @@ class LibraryPage:
             self.ask_field.set_sensitive(not m.busy)
             self.open_btn.set_sensitive(not m.busy)
         # the list only when it changed (progress ticks don't rebuild the rows)
+        rhythms = getattr(m, "rhythms", ()) or ()
+        # the steps too (frozen dataclasses compare by value): a step-only edit saved on the Rhythm
+        # page refreshes its row and mini strip
+        rhythm_sig = tuple((p.id, p.name, p.bpm, p.beats_per_bar, p.beat_unit, p.style, p.source, p.favourite,
+                            p.subdivision, p.swing, p.bars, tuple(p.steps))
+                           for p in rhythms)
         sig = (tuple((e.id, e.title, e.artist, e.favourite, tuple(e.tags), e.has_audio, e.duration_seconds, e.capo,
                       str(e.key), e.style, tuple(e.categories)) for e in m.entries), m.query, m.tag, m.source,
                m.favourites, tuple(sorted(m.all_tags)), m.settings.get("note_names"), m.busy,
                m.filter_artist, m.filter_style, m.filter_category, m.group_by,
                tuple((c.id, c.name, c.color) for c in m.categories),
                tuple((g.key, tuple(e.id for e in g.entries)) for g in m.groups),
-               tuple((k, tuple((f.key, f.name, f.count) for f in v)) for k, v in sorted(m.facets.items())))
+               tuple((k, tuple((f.key, f.name, f.count) for f in v)) for k, v in sorted(m.facets.items())),
+               self.library_tab, self._rhythm_source_filter, self._rhythm_fav_only,
+               self.search.get_text(), rhythm_sig, getattr(m, "last_deleted_rhythm_name", None), m.ai_possible)
         if sig != self._sig:
             self._sig = sig
-            self._fill_filters()
-            self._fill_chips()
-            self._fill_list()
             n = len(m.entries)
-            self.count.set_label(str(n))
-            self.count.set_visible(n > 0)
+            rn = len(rhythms)
+            set_button_label(
+                self.tab_songs_btn,
+                tr("Songs") if n == 0 else f"{tr('Songs')} ({n})",
+                "folder-music-symbolic", icon_size=15,
+            )
+            set_button_label(
+                self.tab_rhythms_btn,
+                f"{tr('Rhythms')} ({rn})",
+                "audio-x-generic-symbolic", icon_size=15,
+            )
+            on_rhythms = self.library_tab == "rhythms"
+            self.section_heading.set_label(tr("Rhythm presets") if on_rhythms else tr("Your songs"))
+            self.search.set_placeholder_text(
+                tr("Search rhythm, meter, style") if on_rhythms else tr("Search title, artist, tags")
+            )
+            self.sort_btn.set_visible(not on_rhythms)
+            if on_rhythms:
+                self.filters.set_visible(False)
+                self.chips.set_visible(False)
+                self.rhythm_controls.set_visible(True)
+                self.count.set_visible(False)
+                self._fill_rhythm_controls()
+                self._fill_rhythms()
+            else:
+                self.rhythm_controls.set_visible(False)
+                self.rhythm_rows = []
+                self._fill_filters()
+                self._fill_chips()
+                self._fill_list()
+                self.count.set_label(str(n))
+                self.count.set_visible(n > 0)
             self.disk.set_label(trf("1 song · {0} on disk", [size_label(m.disk_usage)]) if n == 1
                                 else trf("{0} songs · {1} on disk", [n, size_label(m.disk_usage)]))
 
@@ -597,6 +865,7 @@ class LibraryPage:
         self.refresh()
 
     def dispose(self):
+        self._close_packs_dialog()
         self._stop_pulse()
         self._cancel_lazy()
         self._drop_cards()
@@ -615,6 +884,8 @@ class LibraryPage:
             self.open_song(e.id, "sheet")
         elif action == "practice":
             self.open_song(e.id, "practice")
+        elif action == "extract-rhythm":
+            m.extract_rhythm_from_song(e.id, open_page=True)
         elif action == "open-video":
             url = (e.source.url or "").strip()
             if url:
@@ -812,6 +1083,8 @@ class SongRow:
             a = page.action
             out = [(tr("Open sheet"), "x-office-document-symbolic", lambda: a(e, "open")),
                    (tr("Practice"), "media-playback-start-symbolic", lambda: a(e, "practice"))]
+            if e.has_audio:
+                out.append((tr("Extract rhythm preset"), "audio-x-generic-symbolic", lambda: a(e, "extract-rhythm")))
             if can_reanalyse:
                 out.append((tr("Find the chords again"), "view-refresh-symbolic", lambda: a(e, "reanalyse")))
             if has_video:
@@ -851,3 +1124,87 @@ class SongRow:
                 return
             w = w.get_parent()
         self.page.open_song(self.entry.id, "sheet")
+
+
+class RhythmRow:
+    """One rhythm preset: time-signature badge, name, meta, mini groove strip, Practice, ★, menu."""
+
+    def __init__(self, page: LibraryPage, preset):
+        self.page = page
+        self.preset = preset
+        src_lbl = _rhythm_source_label(preset.source)
+        meta = [f"{round(preset.bpm)} BPM"]
+        if preset.style:
+            meta.append(style_label(preset.style))
+        meta.append(src_lbl)
+
+        row = Gtk.Box(spacing=AppSpace.md)
+        css(row, "chords-card chords-card-pad")
+        badge = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
+        css(badge, "chords-badge chords-badge-lg")
+        badge.set_size_request(44, 44)
+        badge.set_hexpand(False)
+        sig_lbl = label(preset.time_signature_label, "chords-accent chords-strong", xalign=0.5)
+        sig_lbl.set_hexpand(True)
+        sig_lbl.set_valign(Gtk.Align.CENTER)
+        badge.append(sig_lbl)
+        row.append(badge)
+
+        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True, valign=Gtk.Align.CENTER)
+        words.append(label(preset.name, "chords-strong", ellipsize=True))
+        words.set_tooltip_text(preset.name)
+        words.append(label(" · ".join(meta), "chords-dim chords-small", ellipsize=True))
+        if preset.strum_summary:
+            words.append(label(preset.strum_summary, "chords-dim chords-tiny chords-mono", ellipsize=True))
+        strip = RhythmMiniStripWidget(width=180, height=18)
+        strip.set_preset(preset)
+        strip.set_halign(Gtk.Align.START)
+        strip.set_margin_top(2)
+        words.append(strip)
+        row.append(words)
+
+        practice = button(tr("Practice"), "media-playback-start-symbolic", kind="tonal",
+                          on_click=lambda: page.open_rhythm(preset))
+        practice.set_valign(Gtk.Align.CENTER)
+        row.append(practice)
+
+        fav = button(None, "starred-symbolic" if preset.favourite else "non-starred-symbolic", kind="icon",
+                     tooltip=tr("Remove from favourites") if preset.favourite else tr("Add to favourites"),
+                     on_click=lambda: page.model.toggle_rhythm_favourite(preset.id))
+        if preset.favourite:
+            fav.add_css_class("chords-fresh")
+        fav.set_valign(Gtk.Align.CENTER)
+        row.append(fav)
+
+        def entries():
+            out = [
+                (tr("Practice"), "media-playback-start-symbolic", lambda: page.open_rhythm(preset)),
+                (tr("Duplicate"), "edit-copy-symbolic", lambda: page.duplicate_rhythm(preset)),
+                (tr("Export JSON"), "document-save-as-symbolic", lambda: page.export_rhythm(preset)),
+            ]
+            if not preset.is_built_in:
+                out.append(None)
+                out.append((tr("Delete"), "user-trash-symbolic",
+                            lambda: page.model.delete_rhythm(preset.id), "danger"))
+            return out
+
+        more = menu_button(entries, tooltip=tr("More"))
+        more.set_valign(Gtk.Align.CENTER)
+        row.append(more)
+
+        click = Gtk.GestureClick()
+        click.connect("released", self._clicked)
+        row.add_controller(click)
+        row.set_cursor_from_name("pointer")
+        self.strip = strip
+        self.widget = row
+        self.buttons = (practice, fav, more)
+
+    def _clicked(self, gesture, n, x, y):
+        picked = self.widget.pick(x, y, Gtk.PickFlags.DEFAULT)
+        w = picked
+        while w is not None and w is not self.widget:
+            if isinstance(w, (Gtk.Button, Gtk.MenuButton)):
+                return
+            w = w.get_parent()
+        self.page.open_rhythm(self.preset)

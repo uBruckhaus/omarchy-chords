@@ -129,6 +129,62 @@ def tempo_choice(model) -> Gtk.Widget:
 TempoChoice = tempo_choice
 
 
+def _time_signature_presets() -> tuple:
+    from ui import core_bridge as core
+    ts_cls = getattr(core, "TimeSignature", None)
+    return tuple(getattr(ts_cls, "PRESETS", ()) or ()) if ts_cls is not None else ()
+
+
+def time_signature_choice(model) -> Gtk.Widget | None:
+    """The open song's meter (``Auto (4/4)``, ``4/4``, ``3/4``, ``5/4``, ``6/8``, …): a pill that sets
+    the per-song override (`model.set_time_signature`); bars, beat dots, notation and the Notes PDF
+    follow it. None when the model has no meter (an old core)."""
+    presets = _time_signature_presets()
+    setter = getattr(model, "set_time_signature", None)
+    if not presets or not callable(setter):
+        return None
+    det = getattr(model, "detected_time_signature", None)
+    override = getattr(model, "time_signature_override", None)
+    items = [trf("Auto ({0})", [det.label if det is not None else "4/4"])] + [t.label for t in presets]
+    selected = 0
+    if override is not None:
+        for i, t in enumerate(presets):
+            if (t.beats_per_bar, t.beat_unit) == (override.beats_per_bar, override.beat_unit):
+                selected = i + 1
+                break
+    dd = Gtk.DropDown.new_from_strings(items)
+    dd.set_name("sheet-time-signature")
+    dd.set_valign(Gtk.Align.CENTER)
+    if override is not None:
+        dd.add_css_class("chords-chip-on")
+    tip = tr("Time signature: beats per bar for the beat grid, notation and practice (Auto uses the detected one).")
+    dd.set_tooltip_text(tip)
+    dd.update_property([Gtk.AccessibleProperty.LABEL], [tr("Time signature")])
+    dd.set_selected(selected)
+    pending = {"source": 0}
+
+    def changed(d, _pspec):
+        i = d.get_selected()
+        chosen = None if i == 0 or i > len(presets) else presets[i - 1]
+        if chosen == getattr(model, "time_signature_override", None):
+            return
+        if pending["source"]:
+            GLib.source_remove(pending["source"])
+
+        def apply():
+            pending["source"] = 0
+            call(setter, chosen)
+            return GLib.SOURCE_REMOVE
+        # after the signal: the change rebuilds this bar (and the pill with it)
+        pending["source"] = GLib.idle_add(apply)
+
+    dd.connect("notify::selected", changed)
+    return dd
+
+
+TimeSignatureChoice = time_signature_choice
+
+
 def _on_theme_change(fn) -> None:
     """Redraw after a theme / appearance / skin change (ui/theme.py's listeners)."""
     try:
@@ -822,7 +878,8 @@ class SheetPage:
                 getattr(m, "chord_diagram_mode", None), id(tips), id(corr), getattr(m, "asking_ai", False),
                 getattr(m, "show_sheet_diagrams", True), getattr(m, "show_sheet_chords", True),
                 getattr(m, "show_sheet_solo", True), getattr(m, "main_chords_only", None),
-                getattr(m, "tempo_factor", 1.0), st.get("note_names"), st.get("left_handed"),
+                getattr(m, "tempo_factor", 1.0), str(getattr(m, "effective_time_signature", "")),
+                str(getattr(m, "time_signature_override", None)), st.get("note_names"), st.get("left_handed"),
                 getattr(m, "ai_enabled", None),     # the effective switch (helpers found), not the raw setting
                 getattr(m, "searching_videos", False), len(getattr(m, "suggested_videos", None) or ()),
                 getattr(m, "video_search_error", None), getattr(m, "suggested_videos_for_id", None),
@@ -1005,6 +1062,9 @@ class SheetPage:
                             tr("Leaves out chords the detection heard only briefly; they are folded into the song’s main chords.")))
         if getattr(getattr(m, "base", None), "tempo", None) is not None:
             bar.append(tempo_choice(m))
+        meter = time_signature_choice(m)
+        if meter is not None:
+            bar.append(meter)
         if sheet.capo > 0 and sheet.sounding_key is not None:
             note = _label(trf("Capo {0}: you play these shapes, it sounds in {1}.",
                               [sheet.capo, key_name(sheet.sounding_key, self.naming)]), "chords-dim", "caption", wrap=True)

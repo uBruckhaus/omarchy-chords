@@ -118,7 +118,8 @@ class ChordLanePainter:
     """The Big chord view's lane: chord blocks moving right → left past a play line at a third."""
 
     def __init__(self, timeline, beats, t: float, names, scheme: dict, *, radius: float = 10, name_size: float = 16,
-                 loop_a=None, loop_b=None, pixels_per_second: float = 110, beats_per_bar_: int = 4, preview=None):
+                 loop_a=None, loop_b=None, pixels_per_second: float = 110, beats_per_bar_: int = 4, preview=None,
+                 beat_phase: int = 0):
         self.timeline = timeline
         self.beats = beats
         self.t = t
@@ -129,7 +130,9 @@ class ChordLanePainter:
         self.loop_a = loop_a
         self.loop_b = loop_b
         self.pixels_per_second = pixels_per_second
-        self.bpb = beats_per_bar_
+        self.bpb = max(1, int(beats_per_bar_ or 4))
+        #: beat index of the first Beat 1 (bar ticks follow the song's meter and downbeats)
+        self.beat_phase = int(beat_phase or 0)
         self.preview = preview
 
     @staticmethod
@@ -201,7 +204,7 @@ class ChordLanePainter:
                 break
             if x < 0:
                 continue
-            down = k % self.bpb == 0
+            down = (k - self.beat_phase) % self.bpb == 0
             line(cr, x, lane_h + 4, x, lane_h + (16 if down else 9), s["on_surface_variant"], 2 if down else 1)
         cr.restore()
         px = self.play_x(width)
@@ -252,13 +255,28 @@ class ActivityStripPainter:
                 fill_rrect(cr, x1, 0, x2 - x1, height, 2, col)
 
 
+def _is_compound(p) -> bool:
+    """x/8 meters (6/8, 7/8, 12/8): one strum slot per counted eighth instead of beat + `&`."""
+    return getattr(p, "beat_unit", 4) == 8
+
+
+def strum_slot_count(p) -> int:
+    """Strum slots per bar: ``beats_per_bar * 2`` (beat and ``&``), ``beats_per_bar`` in x/8."""
+    bpb = beats_per_bar(p)
+    return bpb if _is_compound(p) else bpb * 2
+
+
 def beats_and_strum_state(p, t: float):
-    """(beat in bar, slot of the strum pattern) at ``t``: -1 before the first beat."""
+    """(beat in bar (0-based, from Beat 1 of the song's meter), slot of the strum pattern) at ``t``:
+    -1 before the first beat."""
     beat = p.beat_at(t)
     bpb = beats_per_bar(p)
     if beat < 0:
         return -1, -1
-    in_bar = beat % bpb
+    fn = getattr(p, "beat_in_bar", None)
+    in_bar = (int(fn(beat)) - 1) % bpb if callable(fn) else beat % bpb
+    if _is_compound(p):
+        return in_bar, in_bar
     # duplicate beat times make the beat length 0: never divide by it
     frac = max(0.0, min(.999, (t - p.beats[beat]) / max(.05, p.beat_length)))
     return in_bar, in_bar * 2 + (1 if frac >= .5 else 0)
@@ -797,7 +815,9 @@ class PracticePage:
             return None
         return (id(p.timeline), len(p.timeline), id(p.tab), id(p.bass_tab), id(p.drums), tuple(p.audio_channels),
                 tuple(p.solo_instruments), getattr(m, "timeline_seconds", 8), getattr(m, "timeline_split", False),
+                getattr(m, "timeline_sidebar", True),
                 m.show_chords_lane, m.show_solo_lane, m.show_notation_lane, m.show_bass_lane, m.show_drums_lane,
+                getattr(m, "show_beat_lane", False),
                 tuple(getattr(m, "lane_order", ()) or ()), getattr(m, "solo_instrument", "all"),
                 tuple(sorted(getattr(m, "selected_instruments", ()) or ())), getattr(m, "notation_instrument", None),
                 tuple(sorted(getattr(m, "muted_channels", ()) or ())), getattr(m, "mix_busy", False),
@@ -971,7 +991,7 @@ class PracticePage:
         names = ["" if x.chord is None else chord_name(x.chord, self.naming) for x in p.timeline]
         return ChordLanePainter(p.timeline, p.beats, self._position(), names, color_scheme(), radius=corner_radius(),
                                 loop_a=p.loop_a, loop_b=p.loop_b, beats_per_bar_=beats_per_bar(p),
-                                preview=self._stage_preview)
+                                preview=self._stage_preview, beat_phase=int(getattr(p, "beat_phase", 0) or 0))
 
     def _draw_lane(self, _a, cr, w, h) -> None:
         p = self.c
@@ -1162,19 +1182,27 @@ class PracticePage:
         reduced = reduced_motion()
         in_bar, slot = beats_and_strum_state(p, self._position())
         bpb = beats_per_bar(p)
+        compound = _is_compound(p)
+        second = getattr(p, "secondary_accent_beat", None)
+        second = second - 1 if isinstance(second, int) and not isinstance(second, bool) else -1
         cy = 14
-        gap = 32
+        # the meter decides the dots (5/4: five, 12/8: twelve, squeezed to the width)
+        gap = min(32.0, max(14.0, (w - 24) / max(1, bpb)))
         x0 = w / 2 - gap * (bpb - 1) / 2
         for b in range(bpb):
-            r = (10.0 if b == 0 else 7.0) * (1.25 if b == in_bar and not reduced else 1)
+            r = (10.0 if b == 0 else (8.0 if b == second else 7.0)) * (1.25 if b == in_bar and not reduced else 1)
+            r = min(r, gap * .45)
             x = x0 + b * gap
             fill = s["primary"] if b == in_bar else (rgba(s["primary"], .35) if b < in_bar else s["surface_container_highest"])
             circle(cr, x, cy, r, fill)
-            circle(cr, x, cy, r, s["primary"] if b == 0 else s["outline_variant"], stroke=2 if b == 0 else 1)
-        pattern = (self.c.strum or "").ljust(8)[:8]
-        sx0 = w / 2 - 34 * 4 + 17
-        for k in range(8):
-            x = sx0 + k * 34
+            ring = s["primary"] if b == 0 else (rgba(s["primary"], .7) if b == second else s["outline_variant"])
+            circle(cr, x, cy, r, ring, stroke=2 if b == 0 else (1.5 if b == second else 1))
+        slots = strum_slot_count(p)
+        pattern = (self.c.strum or "").ljust(slots)[:slots]
+        step = 34.0 if slots <= 10 else min(26.0, max(16.0, (w - 16) / slots))
+        sx0 = w / 2 - step * slots / 2 + step / 2
+        for k in range(slots):
+            x = sx0 + k * step
             ch = pattern[k]
             on = k == slot
             size = 28 if on and not reduced else 22
@@ -1191,7 +1219,7 @@ class PracticePage:
                 line(cr, x + size * .25, tip - d * size * .25, x, tip, col, 2.2, cairo.LINE_CAP_ROUND)
             else:
                 line(cr, x - size * .25, ay, x + size * .25, ay, col, 2.2, cairo.LINE_CAP_ROUND)
-            label = f"{k // 2 + 1}" if k % 2 == 0 else "&"
+            label = f"{k + 1}" if compound else (f"{k // 2 + 1}" if k % 2 == 0 else "&")
             draw_text(cr, label, x, ay + 26, 11, text_accent(s) if on else s["on_surface_variant"], center=True)
 
     # --- transport ------------------------------------------------------------------------------

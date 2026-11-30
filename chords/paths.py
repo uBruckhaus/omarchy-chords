@@ -2,6 +2,7 @@
 
 - ``~/.config/omarchy/chords/settings.json`` (app settings)
 - ``~/.local/share/omarchy-chords/library/`` (saved song entries, same per-song files as Maprisma Chords)
+- ``~/.local/share/omarchy-chords/rhythms/`` (user rhythm presets)
 - ``~/Documents/Chords/`` (exports), ``~/Pictures/Chords/`` (F12 shots)
 """
 
@@ -9,10 +10,11 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
 from chords.files import chmod_path, make_private_folder, user_home, xdg_config_home, xdg_data_home
 
-__all__ = ["ChordsPaths"]
+__all__ = ["ChordsPaths", "rhythms_dir"]
 
 
 @dataclass(frozen=True)
@@ -44,6 +46,10 @@ class ChordsPaths:
         return os.path.join(self.library_dir, ".trash")
 
     @property
+    def rhythms_dir(self) -> str:
+        return os.path.join(self.data, "rhythms")
+
+    @property
     def exports_dir(self) -> str:
         return os.path.join(self.home, "Documents", "Chords")
 
@@ -56,3 +62,14 @@ class ChordsPaths:
         for folder in (self.config, self.data, self.library_dir):
             make_private_folder(folder)
             chmod_path(folder, 0o700)
+
+
+def rhythms_dir(root=None) -> Path:
+    """Returns the private (0700) rhythms folder (``<data>/rhythms`` or ``<root>/rhythms``)."""
+    if root is None:
+        folder = ChordsPaths.from_environment().rhythms_dir
+    else:
+        folder = os.path.join(os.fspath(root), "rhythms")
+    make_private_folder(folder)
+    chmod_path(folder, 0o700)
+    return Path(folder)

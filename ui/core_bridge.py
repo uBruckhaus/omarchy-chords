@@ -37,9 +37,9 @@ if str(PLUGIN_DIR) not in sys.path:
 # --- the core, re-exported -------------------------------------------------------------------
 _CORE_MODULES = (
     "chords.files", "chords.theory", "chords.song", "chords.shapes", "chords.simplifier", "chords.formats",
-    "chords.tab", "chords.melody", "chords.band", "chords.styles", "chords.library", "chords.paths", "chords.engine",
-    "chords.line_splitter", "chords.i18n", "chords.ai.sanitize", "chords.ai.prompts", "chords.ai.ask_ai",
-    "chords.ai",
+    "chords.tab", "chords.melody", "chords.band", "chords.styles", "chords.tuner", "chords.library", "chords.paths",
+    "chords.rhythm", "chords.engine", "chords.line_splitter", "chords.i18n", "chords.ai.sanitize", "chords.ai.prompts",
+    "chords.ai.ask_ai", "chords.ai",
 )
 MISSING_CORE: list[str] = []
 for _name in _CORE_MODULES:
@@ -57,6 +57,22 @@ for _name in _CORE_MODULES:
             continue  # modules imported by the core module are not exports
         globals().setdefault(_n, _v)
 del _name
+
+# --- meter and rhythm trainer (named, so the window's contract with the core is explicit) ---------
+if "chords.song" not in MISSING_CORE:
+    from chords.song import TimeSignature, downbeat_phase_from_chords  # noqa: E402,F401
+if "chords.rhythm" not in MISSING_CORE:
+    from chords.rhythm import (  # noqa: E402,F401
+        BUILT_IN_RHYTHM_PRESETS, CURATED_WEB_RHYTHM_PACKS, MAX_RHYTHM_DOWNLOAD_BYTES, RHYTHM_KITS,
+        RhythmError, RhythmKit, RhythmLibrary, RhythmPreset, RhythmSource, RhythmStep, StrumStroke,
+        WebRhythmPack, export_pack_json, export_preset_json, extract_rhythm_preset,
+        fetch_rhythm_presets_from_url, parse_rhythm_import_json,
+    )
+if "chords.engine" not in MISSING_CORE:
+    from chords.engine import (  # noqa: E402,F401
+        RhythmStoppedEvent, RhythmTickEvent, rhythm_preview_hit_params, rhythm_start_params,
+        rhythm_update_params,
+    )
 
 # --- i18n (chords.i18n; a stand-in while it is missing) -----------------------------------------
 if "tr" not in globals():
@@ -335,6 +351,9 @@ class EngineClient:
         self.analyse_timeout = analyse_timeout
         self.max_line_chars = max_line_chars
         self.events = EventStream()
+        # the rhythm trainer's 30-60 Hz ticks get streams of their own (they also reach `events`)
+        self.rhythm_tick_events = EventStream()
+        self.rhythm_stopped_events = EventStream()
         self._proc: subprocess.Popen | None = None
         self._pending: dict[int, asyncio.Future] = {}
         self._pending_cmd: dict[int, str] = {}
@@ -562,6 +581,46 @@ class EngineClient:
             t, playing = self._num(m.get("t")), m.get("playing")
             if t is not None and isinstance(playing, bool):
                 self.events.add(PositionEvent(t=t, playing=playing))
+        elif kind == "tuner":
+            clarity, rms = self._num(m.get("clarity")), self._num(m.get("rms"))
+            if clarity is not None and rms is not None:
+                c_val = min(1.0, max(0.0, clarity))
+                r_val = min(1.0, max(0.0, rms))
+                hz_raw, midi_raw, cents_raw = m.get("hz"), m.get("midi"), m.get("cents")
+                if hz_raw is None and midi_raw is None and cents_raw is None:
+                    self.events.add(TunerEvent(hz=None, midi=None, cents=None, clarity=c_val, rms=r_val))
+                else:
+                    hz = self._num(hz_raw)
+                    midi = self._num(midi_raw)
+                    cents = self._num(cents_raw)
+                    if hz is not None and hz > 0 and midi is not None and cents is not None:
+                        from chords.engine import _dart_round
+                        self.events.add(TunerEvent(
+                            hz=hz, midi=_dart_round(midi), cents=min(50.0, max(-50.0, cents)),
+                            clarity=c_val, rms=r_val,
+                        ))
+        elif kind == "tuner_stopped":
+            reason = m.get("reason")
+            if isinstance(reason, str) and reason in TUNER_STOP_REASONS:
+                self.events.add(TunerStoppedEvent(reason=reason))
+        elif kind == "rhythm_tick":
+            playing, counting_in = m.get("playing"), m.get("counting_in")
+            bar, beat, step = self._num(m.get("bar")), self._num(m.get("beat")), self._num(m.get("step"))
+            prog, bpm = self._num(m.get("step_progress")), self._num(m.get("bpm"))
+            if isinstance(playing, bool) and isinstance(counting_in, bool) \
+                    and None not in (bar, beat, step, prog, bpm):
+                ev = RhythmTickEvent(playing=playing, counting_in=counting_in, bar=int(bar), beat=int(beat),
+                                     step=int(step), step_progress=min(1.0, max(0.0, prog)), bpm=bpm)
+                self.rhythm_tick_events.add(ev)
+                self.events.add(ev)
+        elif kind == "rhythm_stopped":
+            # the engine also says "replaced" (a song or tone took the output), "stopped" and
+            # "error", not only chords.engine's RHYTHM_STOP_REASONS: the window must hear them all
+            reason = m.get("reason")
+            if isinstance(reason, str) and 0 < len(reason) <= 32 and reason.isprintable():
+                ev = RhythmStoppedEvent(reason=reason)
+                self.rhythm_stopped_events.add(ev)
+                self.events.add(ev)
         elif kind == "ended":
             self.events.add(EndedEvent())
         elif kind == "playback_error":
@@ -780,6 +839,84 @@ class EngineClient:
 
     async def capture_cancel(self):
         await self._request("capture_cancel")
+
+    async def tuner_start(self, *, a4_hz: float = 440.0):
+        await self._request("tuner_start", tuner_start_params(a4_hz))
+
+    async def tuner_stop(self):
+        await self._request("tuner_stop")
+
+    async def play_tone(self, *, hz: float, instrument: str = "guitar", duration: float = 2.2):
+        await self._request("play_tone", play_tone_params(hz, instrument, duration))
+
+    async def stop_tone(self):
+        await self._request("stop_tone")
+
+    # --- rhythm trainer -------------------------------------------------------------------------
+    @staticmethod
+    def _rhythm_wire(params: dict, volume: float | None) -> dict:
+        """The engine reads the tempo ramp as flat `ramp_bars` / `ramp_step_bpm` / `ramp_max_bpm`
+        (`ramp_bars: 0` = off) and a master `volume`: `ramp` (`{"bars", "step_bpm", "max_bpm"}`,
+        model.dart's `{"every_bars", "step_bpm", "target_bpm"}` too) is spelled that way here.
+        `rhythm_start_params` / `rhythm_update_params` already emit this shape; a nested `ramp`
+        left in ``params`` (an older core) is still flattened."""
+        out = dict(params)
+        if "ramp" in out:
+            ramp = out.pop("ramp")
+            if ramp is None:
+                out["ramp_bars"] = 0
+            elif isinstance(ramp, dict):
+                bars = ramp.get("bars", ramp.get("every_bars", ramp.get("ramp_bars")))
+                step = ramp.get("step_bpm", ramp.get("ramp_step_bpm"))
+                top = ramp.get("max_bpm", ramp.get("target_bpm", ramp.get("ramp_max_bpm")))
+                if bars is not None:
+                    out["ramp_bars"] = int(min(16, max(0, int(bars))))
+                if step is not None:
+                    out["ramp_step_bpm"] = float(min(20.0, max(0.0, float(step))))
+                if top is not None:
+                    out["ramp_max_bpm"] = float(min(RHYTHM_BPM_MAX, max(RHYTHM_BPM_MIN, float(top))))
+        if volume is not None:
+            if not (isinstance(volume, (int, float)) and not isinstance(volume, bool) and math.isfinite(volume)
+                    and 0.0 <= float(volume) <= 1.0):
+                raise ValueError(f"volume must be in 0.0..1.0, got {volume!r}")
+            out["volume"] = float(volume)
+        return out
+
+    async def rhythm_start(self, *, bpm: float, beats_per_bar: int, beat_unit: int = 4, subdivision: int = 2,
+                           swing: float = 0.0, count_in_bars: int = 0, steps: list[dict],
+                           mutes: dict[str, bool] | None = None, volumes: dict[str, float] | None = None,
+                           chord_freqs: list[float] | None = None, ramp: dict | None = None,
+                           volume: float | None = None, kit: str | None = None) -> None:
+        """Starts (or restarts) the rhythm sequencer; the engine stops song playback and tones."""
+        params = rhythm_start_params(
+            bpm=bpm, beats_per_bar=beats_per_bar, beat_unit=beat_unit, subdivision=subdivision, swing=swing,
+            count_in_bars=count_in_bars, steps=steps, mutes=mutes, volumes=volumes, chord_freqs=chord_freqs,
+            ramp=ramp, volume=volume, kit=kit)
+        await self._request("rhythm_start", self._rhythm_wire(params, None))
+
+    async def rhythm_update(self, *, bpm: float | None = None, beats_per_bar: int | None = None,
+                            beat_unit: int | None = None, subdivision: int | None = None,
+                            swing: float | None = None, steps: list[dict] | None = None,
+                            mutes: dict[str, bool] | None = None, volumes: dict[str, float] | None = None,
+                            chord_freqs: list[float] | None = None, ramp: dict | None = None,
+                            clear_ramp: bool = False, volume: float | None = None,
+                            kit: str | None = None) -> bool:
+        """Live-updates the running pattern; False when no pattern was running (nothing changed)."""
+        params = rhythm_update_params(
+            bpm=bpm, beats_per_bar=beats_per_bar, beat_unit=beat_unit, subdivision=subdivision, swing=swing,
+            steps=steps, mutes=mutes, volumes=volumes, chord_freqs=chord_freqs, ramp=ramp, clear_ramp=clear_ramp,
+            volume=volume, kit=kit)
+        reply = await self._request("rhythm_update", self._rhythm_wire(params, None))
+        return reply.get("updated") is True
+
+    async def rhythm_stop(self) -> None:
+        await self._request("rhythm_stop")
+
+    async def rhythm_preview_hit(self, *, kind: str, velocity: float = 0.85,
+                                 chord_freqs: list[float] | None = None,
+                                 kit: str | None = None) -> None:
+        await self._request("rhythm_preview_hit",
+                            rhythm_preview_hit_params(kind=kind, velocity=velocity, chord_freqs=chord_freqs, kit=kit))
 
     async def quit(self):
         if self._proc is None or self._disposed:
