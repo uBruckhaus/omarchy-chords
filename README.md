@@ -114,7 +114,7 @@ Real pages of Chords 1.3.0 (Omarchy's Kanagawa theme), with a synthetic demo son
 | **Tuner** | **Rhythm** |
 | ![Tuner: guitar headstock, cents gauge and the strings of the chosen tuning](docs/screenshots/tuner.png) | ![Rhythm: groove wheel, strumming hand and step sequencer](docs/screenshots/rhythm.png) |
 | **Library** | **Notes PDF** |
-| ![Library: songs grouped by style, with filters](docs/screenshots/library.png) | ![Notes PDF: notation and tab of the guitar part](docs/screenshots/notes-pdf.png) |
+| ![Library: songs grouped by category, with filters and the Songs / Rhythms switch](docs/screenshots/library.png) | ![Notes PDF: notation and tab of the guitar part](docs/screenshots/notes-pdf.png) |
 
 ## Requirements
 
