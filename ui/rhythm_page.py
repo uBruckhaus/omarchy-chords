@@ -28,6 +28,7 @@ from chords.rhythm import (  # noqa: E402
     MAX_RHYTHM_DOWNLOAD_BYTES,
     MAX_RHYTHM_NAME_CHARS,
     MAX_RHYTHM_SWING,
+    MAX_RHYTHM_URL_CHARS,
     MIN_RHYTHM_BPM,
     MIN_RHYTHM_SWING,
     RhythmPreset,
@@ -38,6 +39,7 @@ from chords.rhythm import (  # noqa: E402
     fetch_rhythm_presets_from_url,
     parse_rhythm_import_json,
 )
+from chords.files import atomic_private_write_bytes  # noqa: E402
 from chords.song import TimeSignature  # noqa: E402
 from ui import theme  # noqa: E402
 from ui.app_look import (  # noqa: E402
@@ -45,6 +47,7 @@ from ui.app_look import (  # noqa: E402
     button,
     clear,
     css,
+    guard_text_field,
     icon,
     label,
     scrolled,
@@ -458,6 +461,28 @@ def _focus_is_text(widget: Gtk.Widget | None) -> bool:
     return False
 
 
+def write_export_file(path: str, data: bytes) -> None:
+    """Writes an export to ``path``, which the file chooser (portal) picked and whose overwrite the
+    user confirmed there. An existing entry must be this user's own regular file with a single link
+    (no symlink, FIFO, device, directory, hard link or another account's file); the bytes go to a
+    new 0600 temp file next to it (``O_EXCL|O_NOFOLLOW``, every byte written, fsynced) that is then
+    renamed over ``path`` — never truncated or written in place."""
+    if not path or path.endswith(os.sep):
+        raise IsADirectoryError(path)
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        st = None
+    if st is not None:
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError(f"not a regular file: {path}")
+        if st.st_uid != os.getuid() or st.st_nlink != 1:
+            raise PermissionError(f"refusing to replace {path}")
+    if not os.path.isdir(os.path.dirname(os.path.abspath(path))):
+        raise FileNotFoundError(path)
+    atomic_private_write_bytes(path, bytes(data))
+
+
 def _modal_window(parent: Gtk.Window | None, title: str, *, width: int, height: int = -1) -> Gtk.Window:
     win = Gtk.Window(title=title, modal=True)
     if parent is not None:
@@ -465,7 +490,16 @@ def _modal_window(parent: Gtk.Window | None, title: str, *, width: int, height: 
     win.set_default_size(width, height)
     win.add_css_class("chords-window")
     win.set_destroy_with_parent(True)
+    # like the main window: a text field that gets focus here is guarded (bounded paste, no drop
+    # target of its own) even when it was not guarded where it was made
+    win.connect("notify::focus-widget", _guard_focused_text)
     return win
+
+
+def _guard_focused_text(win: Gtk.Window, _pspec=None) -> None:
+    w = win.get_focus()
+    if isinstance(w, (Gtk.Text, Gtk.TextView)):
+        guard_text_field(w)
 
 
 def _add_escape(win: Gtk.Window, on_escape: Callable[[], None]) -> None:
@@ -794,6 +828,7 @@ class RhythmPage(Gtk.Box):
         self._ramp_max_spin.set_digits(0)
         self._ramp_max_spin.set_numeric(True)
         self._ramp_max_spin.set_name("rhythm-ramp-max")
+        guard_text_field(self._ramp_max_spin, max_chars=3)
         self._ramp_max_spin.connect("value-changed", self._on_ramp_max)
         max_wrap.append(self._ramp_max_spin)
         max_wrap.append(label("BPM", "chords-small chords-dim"))
@@ -1345,7 +1380,8 @@ class RhythmPage(Gtk.Box):
         if self.save_dialog is not None:
             self.save_dialog.present()
             return self.save_dialog
-        suggested = f"{p.name} (Custom)" if p.is_built_in else f"{p.name} Copy"
+        suffix = " (Custom)" if p.is_built_in else " Copy"
+        suggested = f"{p.name[:max(1, MAX_RHYTHM_NAME_CHARS - len(suffix))].rstrip()}{suffix}"
         win = _modal_window(self._parent_window(), tr("Save Rhythm Preset"), width=400)
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.md, margin_start=AppSpace.lg,
                        margin_end=AppSpace.lg, margin_top=AppSpace.lg, margin_bottom=AppSpace.lg)
@@ -1354,7 +1390,7 @@ class RhythmPage(Gtk.Box):
         root.append(label(tr("Preset name"), "chords-small chords-dim"))
         entry = Gtk.Entry(hexpand=True)
         entry.set_name("rhythm-save-name-field")
-        entry.set_max_length(MAX_RHYTHM_NAME_CHARS)
+        guard_text_field(entry, max_chars=MAX_RHYTHM_NAME_CHARS)
         entry.set_placeholder_text(tr("My groove"))
         entry.set_text(suggested[:MAX_RHYTHM_NAME_CHARS])
         root.append(entry)
@@ -1417,31 +1453,13 @@ class RhythmPage(Gtk.Box):
             self.model.notice(tr("Could not open the file chooser."))
 
     def export_to_path(self, path: str, preset: RhythmPreset | None = None) -> bool:
-        """Writes ``preset`` (the active one) as ``.rhythm.json`` to ``path`` (never through a
-        symlink); a notice says where."""
+        """Writes ``preset`` (the active one) as ``.rhythm.json`` to ``path`` (see
+        :func:`write_export_file`); a notice says where."""
         p = preset or self.model.active_rhythm
         if p is None:
             return False
         try:
-            if not path or path.endswith(os.sep) or os.path.isdir(path):
-                raise IsADirectoryError(path)
-            data = export_preset_json(p).encode("utf-8")
-            # O_NONBLOCK: a FIFO at ``path`` must not block the GTK main thread on open; only a
-            # regular file is written (and truncated only once that is known)
-            flags = (os.O_WRONLY | os.O_CREAT | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0)
-                     | getattr(os, "O_CLOEXEC", 0))
-            fd = os.open(path, flags, 0o644)
-            try:
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    raise OSError("not a regular file")
-                os.set_blocking(fd, True)
-                os.ftruncate(fd, 0)
-                view = memoryview(data)
-                while view:
-                    n = os.write(fd, view)
-                    view = view[n:]
-            finally:
-                os.close(fd)
+            write_export_file(path, export_preset_json(p).encode("utf-8"))
         except Exception:  # noqa: BLE001
             self.model.notice(tr("Could not export the rhythm preset."))
             return False
@@ -1532,7 +1550,8 @@ class RhythmPage(Gtk.Box):
 # =====================================================================================================
 def _valid_https_url(raw: str) -> str | None:
     text = (raw or "").strip()
-    if not text or len(text) > 2048:
+    # printable ASCII only (no spaces or control characters), at most MAX_RHYTHM_URL_CHARS
+    if not text or len(text) > MAX_RHYTHM_URL_CHARS or not re.fullmatch(r"[\x21-\x7e]+", text):
         return None
     try:
         parts = urlsplit(text)
@@ -1585,7 +1604,7 @@ class _WebRhythmPacksDialog:
         self.url_entry = Gtk.Entry(hexpand=True)
         self.url_entry.set_name("web-pack-url-field")
         self.url_entry.set_placeholder_text("https://…/pack.rhythm.json")
-        self.url_entry.set_max_length(2048)
+        guard_text_field(self.url_entry, max_chars=MAX_RHYTHM_URL_CHARS)
         self.url_entry.set_input_purpose(Gtk.InputPurpose.URL)
         self.url_entry.connect("activate", lambda *_a: self.start_download())
         url_row.append(self.url_entry)
@@ -1632,7 +1651,7 @@ class _WebRhythmPacksDialog:
         count.set_valign(Gtk.Align.CENTER)
         top.append(count)
         add = button(tr("Add Pack to Library"), "list-add-symbolic", kind="tonal",
-                     on_click=lambda pk=pack: self.add_pack(pk))
+                     on_click=lambda pk=pack: spawn(self.add_pack(pk)))
         add.set_name(f"web-pack-install-{pack.id}")
         add.set_valign(Gtk.Align.CENTER)
         top.append(add)
@@ -1652,17 +1671,18 @@ class _WebRhythmPacksDialog:
         card.append(inner)
         return card
 
-    def add_pack(self, pack: WebRhythmPack) -> list:
+    async def add_pack(self, pack: WebRhythmPack) -> list:
         """Saves the pack's presets into the library (fresh ids); the saved presets."""
         if self.closed:
             return []
-        saved = self.model.import_rhythm_presets(list(pack.preview_presets))
-        if saved:
+        saved = await self.model.import_rhythm_presets_async(list(pack.preview_presets))
+        if saved and not self.closed:
             self.installed.add(pack.id)
             b = self.pack_buttons.get(pack.id)
             if b is not None:
                 set_button_label(b, tr("Added"), "object-select-symbolic")
                 b.add_css_class("chords-chip-on")
+        if saved:
             self.model.notice(trf("Added {0} rhythm presets from “{1}”.", [len(saved), pack.name]))
         return saved
 
@@ -1709,7 +1729,14 @@ class _WebRhythmPacksDialog:
                 print(f"chords: rhythm download: {error!r}", file=sys.stderr)
             self._status(tr("Could not download rhythm presets from that URL."), error=True)
             return GLib.SOURCE_REMOVE
-        saved = self.model.import_rhythm_presets(presets)
+        spawn(self._save_downloaded(seq, presets))
+        return GLib.SOURCE_REMOVE
+
+    async def _save_downloaded(self, seq: int, presets) -> list:
+        """Saves downloaded presets (library writes off the GTK loop), then reports."""
+        saved = await self.model.import_rhythm_presets_async(presets)
+        if self.closed or seq != self._download_seq:
+            return saved
         if saved:
             self.url_entry.set_text("")
             msg = trf("Imported {0} rhythm preset(s) from web.", [len(saved)])
@@ -1717,7 +1744,7 @@ class _WebRhythmPacksDialog:
             self.model.notice(msg)
         else:
             self._status(tr("Could not download rhythm presets from that URL."), error=True)
-        return GLib.SOURCE_REMOVE
+        return saved
 
     # --- file import ----------------------------------------------------------------------------------
     def choose_file(self) -> None:
@@ -1745,13 +1772,13 @@ class _WebRhythmPacksDialog:
             if not path:
                 self.model.notice(tr("Could not read the selected file."))
                 return
-            self.import_file(path)
+            spawn(self.import_file(path))
         try:
             dialog.open(self.window, None, chosen)
         except Exception:  # noqa: BLE001
             self.model.notice(tr("Could not open the file chooser."))
 
-    def import_file(self, path: str) -> list:
+    async def import_file(self, path: str) -> list:
         """Imports a ``.rhythm.json`` preset or pack from ``path`` (a regular file, no symlink,
         at most 512 KiB); the saved presets ([] with a notice on failure)."""
         try:
@@ -1773,7 +1800,7 @@ class _WebRhythmPacksDialog:
         except (ValueError, TypeError, KeyError):
             self.model.notice(tr("That file is not a valid rhythm preset JSON."))
             return []
-        return self.model.import_rhythm_presets(presets)
+        return await self.model.import_rhythm_presets_async(presets)
 
     # --- closing --------------------------------------------------------------------------------------
     def _on_close_request(self, *_a) -> bool:

@@ -1857,6 +1857,37 @@ def tick_json(snap: dict) -> dict:
 
 # ---------------------------------------------------------------- thread
 
+class _LatestOnlyWorker:
+    """Runs submitted jobs on at most one background thread; a job submitted while one runs replaces
+    any job still waiting, so a burst of live updates renders only the newest (no thread per update)."""
+
+    def __init__(self, name: str):
+        self.name = name
+        self._lock = threading.Lock()
+        self._pending = None
+        self._busy = False
+
+    def submit(self, job) -> None:
+        with self._lock:
+            self._pending = job
+            if self._busy:
+                return
+            self._busy = True
+        threading.Thread(target=self._run, name=self.name, daemon=True).start()
+
+    def _run(self) -> None:
+        while True:
+            with self._lock:
+                job, self._pending = self._pending, None
+                if job is None:
+                    self._busy = False
+                    return
+            try:
+                job()
+            except Exception as e:  # noqa: BLE001 - a render error never ends the worker loop
+                print(f"chords engine: {self.name} failed: {e}", file=sys.stderr)
+
+
 class RhythmPlayer:
     """The rhythm thread. Messages (:meth:`send`): ``("start", id, RhythmConfig)``,
     ``("update", id, dict)``, ``("stop", id | None, reason)`` (answers
@@ -1872,6 +1903,8 @@ class RhythmPlayer:
         #: The thread has ended: :meth:`send` answers by itself (no black hole).
         self._dead = False
         self._lock = threading.Lock()
+        self._strum_worker = _LatestOnlyWorker("rhythm-strums")
+        self._drum_worker = _LatestOnlyWorker("rhythm-drums")
         self._thread = threading.Thread(target=self._run, name="rhythm", daemon=True)
         self._thread.start()
 
@@ -2221,7 +2254,7 @@ class RhythmPlayer:
                     return
                 q.put(("strums_done", token, rate, tuple(chord), strums))
 
-            threading.Thread(target=render, name="rhythm-strums", daemon=True).start()
+            self._strum_worker.submit(render)
         if updated and kit is not None and bank is not None:
             self._drum_token = getattr(self, "_drum_token", 0) + 1
             if bank.kit != kit:
@@ -2240,5 +2273,5 @@ class RhythmPlayer:
                             return
                         q.put(("drums_done", drum_token, rate, kit, drums))
 
-                    threading.Thread(target=render_drums, name="rhythm-drums", daemon=True).start()
+                    self._drum_worker.submit(render_drums)
         return updated

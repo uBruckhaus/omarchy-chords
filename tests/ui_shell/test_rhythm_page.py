@@ -593,28 +593,28 @@ class RhythmPageTests(unittest.TestCase):
             good = os.path.join(d, "good.rhythm.json")
             with open(good, "w", encoding="utf-8") as f:
                 f.write(export_preset_json(m.active_rhythm.copy_with(name="From File")))
-            saved = dlg.import_file(good)
+            saved = await dlg.import_file(good)
             self.assertEqual([p.name for p in saved], ["From File"])
             self.assertEqual(m.active_rhythm.name, "From File")
 
             link = os.path.join(d, "link.rhythm.json")
             os.symlink(good, link)
-            self.assertEqual(dlg.import_file(link), [])
+            self.assertEqual(await dlg.import_file(link), [])
             self.assertEqual(self.notes[-1], "Could not read the selected file.")
 
             big = os.path.join(d, "big.rhythm.json")
             with open(big, "wb") as f:
                 f.write(b" " * (MAX_RHYTHM_DOWNLOAD_BYTES + 1))
-            self.assertEqual(dlg.import_file(big), [])
+            self.assertEqual(await dlg.import_file(big), [])
             self.assertEqual(self.notes[-1], "That rhythm file is too large.")
 
             bad = os.path.join(d, "bad.rhythm.json")
             with open(bad, "w", encoding="utf-8") as f:
                 f.write('{"name": 5}')
-            self.assertEqual(dlg.import_file(bad), [])
+            self.assertEqual(await dlg.import_file(bad), [])
             self.assertEqual(self.notes[-1], "That file is not a valid rhythm preset JSON.")
 
-            self.assertEqual(dlg.import_file(d), [])           # a directory is no regular file
+            self.assertEqual(await dlg.import_file(d), [])           # a directory is no regular file
             self.assertEqual(self.notes[-1], "Could not read the selected file.")
             dlg.close()
         self.run_ui(check, size=(900, 700))

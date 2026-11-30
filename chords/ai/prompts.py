@@ -744,12 +744,12 @@ def _parse_ai_rhythm_preset(raw) -> RhythmPreset | None:
         strum_tokens: list[StrumStroke] = []
         raw_strum = raw.get("strum")
         if isinstance(raw_strum, str) and raw_strum.strip():
-            parts = raw_strum.strip().split()
+            parts = raw_strum.strip()[:4096].split()[:192]
             tokens = list(parts[0]) if (len(parts) == 1 and len(parts[0]) > 1) else parts
-            for tok in tokens:
+            for tok in tokens[:192]:
                 strum_tokens.append(StrumStroke.try_parse(tok) or StrumStroke.REST)
         elif isinstance(raw_strum, list):
-            for tok in raw_strum:
+            for tok in raw_strum[:192]:
                 strum_tokens.append(StrumStroke.try_parse(tok) or StrumStroke.REST)
 
         def read_lane(v) -> list[float]:

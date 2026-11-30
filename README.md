@@ -70,7 +70,8 @@ once the plugin folder is gone). Your songs, settings and exports stay where the
 - **Tuner** (no song needed): Guitar, Violin and Bass (4 or 5 strings) on an animated headstock, with a
   cents gauge, "Tuned ✓" per string, tunings such as Drop D, Open G, DADGAD, Cross A or Half-step down,
   A4 from 430 to 450 Hz, Auto or manual string, and a reference tone per string. It listens to your
-  microphone only while the Tuner page is open.
+  microphone only after you press **Listen (Mic)** (or Space) on the Tuner page, and stops when you press it
+  again, leave the page or hide the window.
 - **Rhythm:** practise strumming and timing on their own. 14 grooves (Rock, Folk, Blues Shuffle, Take Five
   5/4, Waltz 3/4, 6/8, Reggae, Bossa Nova, Funk 16ths, 7/8 …) played with one of 10 percussion kits
   (Acoustic, Cajón, Latin, Jazz Brushes, 808, Woodblock, Tabla, Djembe, Darbuka, Taiko) and guitar
@@ -171,8 +172,9 @@ entry and its icon, which launchers must be able to read (0644).
 |---|---|
 | Settings | `~/.config/omarchy/chords/settings.json` |
 | Song library (same per-song files as Maprisma Chords; your categories in `categories.json`; a song's time signature in its `practice.json`) | `~/.local/share/omarchy-chords/library/` |
-| Rhythm presets you save, extract or import (`*.rhythm.json`, same format as Maprisma Chords) | `~/.local/share/omarchy-chords/rhythms/` |
-| PDF, ChordPro and rhythm exports (only when you export; Rhythm › Export asks where) | `~/Documents/Chords/` |
+| Rhythm presets you save, extract or import (one `<id>.json` each, same format as Maprisma Chords; `_favourites.json`; deleted ones in `.trash/` until Undo is gone) | `~/.local/share/omarchy-chords/rhythms/` |
+| PDF, ChordPro and rhythm exports (only when you export; Library › Rhythms › Export JSON writes `<name>.rhythm.json` here) | `~/Documents/Chords/` |
+| A rhythm preset exported from the Rhythm page (only when you export; the file chooser asks where) | the file you choose |
 | F12 screenshots and notes (Settings › Window › F12 saves a screenshot) | `~/Pictures/Chords/` |
 | App-launcher entry and its icon (only after **Add** on the Library's one-time question, or Settings › Window › Show in the app launcher) | `~/.local/share/applications/org.omarchy.chords.desktop`, `~/.local/share/icons/hicolor/scalable/apps/org.omarchy.chords.svg` |
 | One line per Ask AI question (time, task, helper, tokens, a short result), shared with the author's other plugins | `~/.local/state/omarchy-plugin-ai/runs.json` |
@@ -184,10 +186,11 @@ ubruckhaus.chords". Switching the setting off removes them; a file of the same n
 is never replaced or removed.
 
 What leaves the computer: a YouTube link you import is fetched from YouTube, and YouTube is searched for
-videos of a song that Ask AI wrote out; a rhythm-pack link you type into Rhythm › Web Packs & Import is
-downloaded (see *Maintainer notes*). The microphone is used only while the Tuner page is open, and only for the pitch
-shown there; nothing is recorded or stored. When you press Ask AI, your question goes to
-the agent you chose (a local LLM keeps it on this PC). There is no telemetry.
+videos of a song that Ask AI wrote out; a rhythm-pack link you type into Web Packs & Import (Rhythm page or
+Library › Rhythms) is downloaded (see *Maintainer notes*). The microphone is used only while the Tuner
+listens (after **Listen (Mic)**), and only for the pitch shown there; nothing is recorded or stored. When you
+press Ask AI, your question goes to the agent you chose (a local LLM keeps it on this PC). There is no
+telemetry.
 
 YouTube downloads are for personal practice with songs you are allowed to listen to. When YouTube changes
 something and a download stops working, start the video in the browser and use **Listen**.
@@ -215,6 +218,14 @@ executable binaries.
     line break is refused). Off (removed) with Settings › Window › Show in the app launcher.
   - Exports (`ui/model.py` → `export()`, `export_notes()`) only on **Export PDF** / **Export notes PDF…**,
     never over an existing file; F12 (`screenshots.py`) only on the key, switchable off.
+  - Rhythm exports, only on a click: `ui/library_page.py` → `export_rhythm()` (Library › Rhythms ›
+    Export JSON) writes a new 0600 `<name>.rhythm.json` into `~/Documents/Chords/` (folder 0700, numbered
+    " (2)" …, never over an existing file or through a link); `ui/rhythm_page.py` → `export_to_path()`
+    (Rhythm › Export) writes the file the desktop's file chooser returned (it asked about replacing): an
+    existing entry must be this user's own regular file with one link, and the new content goes to a 0600
+    temp file next to it that is renamed over it (never written in place).
+  - Rhythm presets (`chords/rhythm.py` → `RhythmLibrary`): `<id>.json`, `_favourites.json` and `.trash/` in
+    the private rhythms folder, on Save As, Extract rhythm, imports, favourites and deletes.
 - **Network:** YouTube in the engine process, and one user-typed rhythm-pack link in the window process.
   No other host is contacted.
 - **YouTube** (engine process, `engine/youtube.py`):
@@ -231,18 +242,28 @@ executable binaries.
     the import length limit (Settings). Links open in your browser only when you click them (XDG portal
     `OpenURI`, else `xdg-open`, `https`/`http` only).
 - **Rhythm-pack URL import** (window process, `chords/rhythm.py` → `fetch_rhythm_presets_from_url()`, started
-  by `ui/rhythm_page.py` → `WebPacksDialog.start_download()` on a worker thread): only when you type or paste
-  an `https://` link into Rhythm › Web Packs & Import and press **Download**. HTTPS only (no `http`, `file`
-  or user-info in the link, at most 2048 characters), the system's certificate check; the host's addresses
-  are resolved first and a loopback, private, link-local, multicast, reserved or unspecified address is
-  refused, then the connection goes to that checked address (no DNS rebinding), the same for each redirect
-  (at most 3). 15 s for everything, the body streamed with a 512 KiB cap that aborts at once. The answer is
-  data: strict JSON schema check, at most 100 presets, names and texts clipped, then saved as `.rhythm.json`
-  in the rhythms folder. The four starter packs are built in and download nothing.
+  by `ui/rhythm_page.py` → `_WebRhythmPacksDialog.start_download()` on a worker thread; the dialog opens from
+  the Rhythm page and from Library › Rhythms): only when you type or paste an `https://` link into Web Packs &
+  Import and press **Download**. HTTPS only (no `http`, `file` or user-info in the link; at most 2048
+  printable ASCII characters, no spaces or control characters, also after each redirect), the system's
+  certificate check with the host name (SNI). The host's addresses are resolved first (bounded by the
+  deadline) and any address that is not public is refused: `is_global` must hold, and loopback, private,
+  link-local, multicast, reserved, documentation, NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), 6to4 and Teredo
+  addresses are refused (an IPv4-mapped address is judged by its IPv4 part; an answer that is no address
+  refuses the host). The connection then goes to that checked address (no DNS rebinding), the same for each
+  redirect (at most 3). One 15 s deadline covers DNS, connect, TLS handshake, request, status line, headers
+  and body: before every read the socket's timeout is set to the time left, so a server sending one byte
+  at a time still ends at 15 s. Headers (and chunked trailers) at most 64 KiB, the body at most 512 KiB,
+  aborted at once. The answer is data: strict JSON schema check, at most 100 presets, names and texts
+  clipped, then saved into the rhythms folder off the window's main loop. The four starter packs are built
+  in and download nothing; the same packs are also at `https://maprisma.com/chords/rhythms/` for both apps.
 - **Microphone** (engine process, `engine/tuner.py`): `pipewiresrc` on the default *source* (else `pulsesrc`),
-  mono 48 kHz, only while the Tuner page is shown (`tuner_start` when it opens; `tuner_stop` when you leave
-  the page, hide or close the window). The samples are only used for YIN pitch detection in memory (about
-  every 45 ms a note, frequency and cents go to the window); nothing is recorded, saved or sent.
+  mono 48 kHz, only on the Tuner page after **Listen (Mic)** or Space (`ui/model.py` → `start_tuner()` sends
+  `tuner_start`; opening the page alone does not). `tuner_stop` goes out when you press it again, leave the
+  page, hide or close the window (`stop_tuner_session()` sends it first, before the reference tone stops),
+  and also after a start that failed or timed out on the window's side (the engine's stop is idempotent).
+  The samples are only used for YIN pitch detection in memory (about every 45 ms a note, frequency and
+  cents go to the window); nothing is recorded, saved or sent.
 - **Sound output** (engine process, `engine/tone.py`, `engine/rhythm.py`): reference tones and the rhythm
   player synthesize their sound in Python and play it through GStreamer (`appsrc ! audioconvert !
   audioresample ! autoaudiosink`). No sample files are shipped or loaded; tempo, bars, swing and tone
@@ -261,7 +282,7 @@ executable binaries.
   - The engine: `python3 -I engine/main.py` (`ui/core_bridge.py` → `EngineClient.start()`), JSON lines on
     its stdin and stdout (request lines at most 64 KiB, answers at most 4 MiB a line). It decodes audio with
     GStreamer, records the desktop with `pipewiresrc` / `pulsesrc` only while **Listen** runs, listens to the
-    microphone only while the Tuner page is open, plays tones and rhythms, and runs the analysis.
+    microphone only while the Tuner listens, plays tones and rhythms, and runs the analysis.
   - AI agents (`plugin_ai.py` → `ask()`), only after a click on Ask AI (or Enter in the Ask AI page's question
     field): Claude Code, Codex, Antigravity (`agy`), Cursor, GitHub Copilot, Grok, Hermes, Oh My Pi,
     OpenClaw or pi, whichever is installed and chosen, each in its no-tools or read-only mode (Settings › AI

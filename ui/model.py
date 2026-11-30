@@ -489,6 +489,9 @@ class ChordsModel(ChangeNotifier):
         self._tuner_mic_tail = False
         self._tuner_tone_seq = 0
         self._tuner_session_seq = 0
+        #: a `tuner_start` was sent and no `tuner_stop` since: the microphone may be open in the engine
+        #: (also after a start that timed out or failed on our side), so a stop must reach the engine
+        self._tuner_mic_maybe_open = False
         self._tuner_stop_task = None
         self._tuner_listeners: list = []
         self.timeline_split = s.get("timeline_split") is True
@@ -2895,14 +2898,18 @@ class ChordsModel(ChangeNotifier):
                 await self.practice.pause()
             if self._disposed or seq != self._tuner_session_seq:
                 return
+            self._tuner_mic_maybe_open = True
             await self.engine.tuner_start(a4_hz=float(self.tuner_a4_hz))
             if self._disposed or seq != self._tuner_session_seq:
-                if not self.tuner_listening and not self.tuner_busy and self._engine is not None:
-                    spawn(self._engine.tuner_stop())
+                if not self.tuner_listening and not self.tuner_busy:
+                    self._send_tuner_stop()
                 return
             self.tuner_listening = True
             self.tuner_event = None
         except EngineError as e:
+            # a start that failed or timed out on our side may still open the microphone in the
+            # engine a moment later: always tell the engine to stop (idempotent there)
+            self._send_tuner_stop()
             if self._disposed or seq != self._tuner_session_seq:
                 return
             self.tuner_listening = False
@@ -2913,6 +2920,7 @@ class ChordsModel(ChangeNotifier):
             else:
                 self.tuner_error = e.message or tr("Could not start the microphone tuner.")
         except Exception:  # noqa: BLE001
+            self._send_tuner_stop()
             if self._disposed or seq != self._tuner_session_seq:
                 return
             self.tuner_listening = False
@@ -2923,11 +2931,29 @@ class ChordsModel(ChangeNotifier):
             if not self._disposed:
                 self.notify_listeners()
 
+    def _send_tuner_stop(self) -> None:
+        """Fire-and-forget `tuner_stop` (when a start was sent since the last stop and the engine
+        runs)."""
+        if not self._tuner_mic_maybe_open:
+            return
+        self._tuner_mic_maybe_open = False
+        eng = self._engine
+        if eng is None:
+            return
+
+        async def _do_stop():
+            try:
+                await eng.tuner_stop()
+            except Exception:  # noqa: BLE001
+                pass
+        spawn(_do_stop())
+
     async def stop_tuner(self) -> None:
-        was_active = self.tuner_listening or self.tuner_busy
+        was_active = self.tuner_listening or self.tuner_busy or self._tuner_mic_maybe_open
         self._tuner_session_seq += 1
         if not was_active:
             return
+        self._tuner_mic_maybe_open = False
         self.tuner_listening = False
         self.tuner_busy = False
         self.tuner_event = None
@@ -3026,8 +3052,10 @@ class ChordsModel(ChangeNotifier):
                 pass
 
     async def stop_tuner_session(self) -> None:
-        await self.stop_tuner_tone()
-        await self.stop_tuner()
+        """Leaving the Tuner page or hiding the window: the microphone stop goes out first (an
+        in-flight start is stale from here on), the reference tone stops alongside, not before it."""
+        self._tuner_session_seq += 1
+        await asyncio.gather(self.stop_tuner(), self.stop_tuner_tone(), return_exceptions=True)
 
     # --- Rhythm Practice & rhythm presets (port of model.dart) ---------------------------------------
     RHYTHM_LANES = ("strum", "kick", "snare", "hat", "click")
@@ -3590,6 +3618,26 @@ class ChordsModel(ChangeNotifier):
         except Exception:  # noqa: BLE001
             self.notice(tr("Could not import the rhythm presets."))
             return []
+        return self._rhythm_import_done(saved)
+
+    async def import_rhythm_presets_async(self, presets) -> list:
+        """Like :meth:`import_rhythm_presets`, with the library writes (its lock and one fsync per
+        preset, up to 100) on a worker thread so the window never waits for the disk."""
+        items = list(presets or ())
+        if not items:
+            return []
+        lib = self.rhythm_library
+        try:
+            saved = list(await asyncio.to_thread(lib.import_presets, items))
+        except Exception:  # noqa: BLE001
+            if not self._disposed:
+                self.notice(tr("Could not import the rhythm presets."))
+            return []
+        if self._disposed:
+            return saved
+        return self._rhythm_import_done(saved)
+
+    def _rhythm_import_done(self, saved: list) -> list:
         if saved:
             self.active_rhythm = saved[0]
             self.rhythm_dirty = False

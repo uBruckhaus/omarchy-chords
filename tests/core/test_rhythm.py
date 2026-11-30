@@ -1092,12 +1092,11 @@ class PinnedConnectionTest(unittest.TestCase):
                 closed.append(True)
 
         ctx = ssl.create_default_context()
-        conn = rhythm_mod._PinnedHTTPSConnection("example.com", 443, pinned_ip="127.0.0.1", timeout=1.0,
-                                                 context=ctx)
         with mock.patch.object(socket, "create_connection", return_value=Raw()), \
                 mock.patch.object(ssl.SSLContext, "wrap_socket", side_effect=ssl.SSLError("handshake")):
-            with self.assertRaises(ssl.SSLError):
-                conn.connect()
+            with self.assertRaises(RhythmError) as cm:
+                rhythm_mod._open_pinned("https", "example.com", 443, "127.0.0.1", lambda: 1.0, ctx)
+        self.assertEqual(cm.exception.code, "network")
         self.assertEqual(closed, [True])
 
 

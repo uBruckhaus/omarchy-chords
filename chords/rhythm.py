@@ -8,7 +8,6 @@ Standard library only (no GTK/Gst/third-party HTTP libs).
 from __future__ import annotations
 
 import enum
-import http.client
 import ipaddress
 import json
 import math
@@ -45,7 +44,7 @@ __all__ = [
     "MIN_SUBDIVISION", "MAX_SUBDIVISION", "MIN_RHYTHM_SWING", "MAX_RHYTHM_SWING",
     "MIN_RHYTHM_BARS", "MAX_RHYTHM_BARS", "MAX_RHYTHM_FILE_BYTES", "MAX_RHYTHM_DOWNLOAD_BYTES",
     "MAX_RHYTHM_IMPORT_PRESETS", "MAX_RHYTHM_NAME_CHARS", "MAX_RHYTHM_DESCRIPTION_CHARS",
-    "MAX_RHYTHM_TAGS", "MAX_RHYTHM_TAG_CHARS",
+    "MAX_RHYTHM_TAGS", "MAX_RHYTHM_TAG_CHARS", "MAX_RHYTHM_URL_CHARS", "MAX_RHYTHM_HEADER_BYTES",
     "RhythmError", "RhythmSource", "RhythmKit", "RHYTHM_KITS", "StrumStroke", "RhythmStep",
     "RhythmPreset", "WebRhythmPack",
     "BUILT_IN_RHYTHM_PRESETS", "CURATED_WEB_RHYTHM_PACKS",
@@ -2442,7 +2441,8 @@ def _sanitize_https_url(raw) -> str | None:
     if not isinstance(raw, str):
         return None
     trimmed = raw.strip()
-    if not trimmed or len(trimmed) > 2048:
+    # printable ASCII only: no spaces, control characters or other characters urlsplit would drop
+    if not trimmed or len(trimmed) > MAX_RHYTHM_URL_CHARS or not _URL_SAFE_RE.fullmatch(trimmed):
         return None
     try:
         parts = urlsplit(trimmed)
@@ -2803,6 +2803,8 @@ _BLOCKED_V4_NETS = (
     ipaddress.ip_network("192.0.2.0/24"),
     ipaddress.ip_network("192.168.0.0/16"),    # private
     ipaddress.ip_network("198.18.0.0/15"),     # benchmarking
+    ipaddress.ip_network("198.51.100.0/24"),   # documentation
+    ipaddress.ip_network("203.0.113.0/24"),    # documentation
     ipaddress.ip_network("224.0.0.0/4"),       # multicast
     ipaddress.ip_network("240.0.0.0/4"),       # reserved / broadcast
 )
@@ -2810,11 +2812,25 @@ _BLOCKED_V4_NETS = (
 _BLOCKED_V6_NETS = (
     ipaddress.ip_network("::/128"),            # unspecified
     ipaddress.ip_network("::1/128"),           # loopback
+    ipaddress.ip_network("64:ff9b::/96"),      # NAT64 well-known prefix (RFC 6052): reaches IPv4 inside
+    ipaddress.ip_network("64:ff9b:1::/48"),    # local-use NAT64 (RFC 8215)
+    ipaddress.ip_network("100::/64"),          # discard
+    ipaddress.ip_network("2001::/32"),         # Teredo (tunnels to an IPv4 host)
+    ipaddress.ip_network("2001:db8::/32"),     # documentation
+    ipaddress.ip_network("2002::/16"),         # 6to4 (tunnels to an IPv4 host)
     ipaddress.ip_network("fc00::/7"),          # ULA
     ipaddress.ip_network("fe80::/10"),         # link-local
     ipaddress.ip_network("fec0::/10"),         # site-local
     ipaddress.ip_network("ff00::/8"),          # multicast
 )
+
+#: Longest URL (initial or after a redirect) the rhythm-pack download accepts.
+MAX_RHYTHM_URL_CHARS = 2048
+#: Cap on the status line + headers (and chunked trailers) of a rhythm-pack answer.
+MAX_RHYTHM_HEADER_BYTES = 64 * 1024
+
+# Printable ASCII without space: everything a URL may contain once percent-encoded.
+_URL_SAFE_RE = re.compile(r"[\x21-\x7e]+")
 
 
 def _is_loopback_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -2824,9 +2840,19 @@ def _is_loopback_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 
 
 def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    if (ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_multicast
+    """True for every address that is not plainly public: anything not ``is_global``, the private,
+    loopback, link-local, multicast, reserved and documentation ranges, and IPv6 addresses that tunnel
+    to an IPv4 host (NAT64, 6to4, Teredo — blocked outright); an IPv4-mapped IPv6 address is judged
+    by its IPv4 address."""
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        else:
+            if any(ip in net for net in _BLOCKED_V6_NETS):
+                return True
+            if ip.sixtofour is not None or ip.teredo is not None:
+                return True
+    if (not ip.is_global or ip.is_loopback or ip.is_private or ip.is_link_local or ip.is_multicast
             or ip.is_reserved or ip.is_unspecified):
         return True
     if isinstance(ip, ipaddress.IPv4Address):
@@ -2834,26 +2860,67 @@ def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     return any(ip in net for net in _BLOCKED_V6_NETS)
 
 
+def _check_url_text(url) -> str:
+    """The URL stripped of surrounding blanks; a RhythmError for an empty, too long (more than
+    ``MAX_RHYTHM_URL_CHARS``) or non-ASCII URL or one with spaces or control characters inside."""
+    if not isinstance(url, str):
+        raise RhythmError("invalid_url", "URL must be text")
+    text = url.strip()
+    if not text:
+        raise RhythmError("invalid_url", "URL must not be empty")
+    if len(text) > MAX_RHYTHM_URL_CHARS:
+        raise RhythmError("invalid_url", f"URL is longer than {MAX_RHYTHM_URL_CHARS} characters")
+    if not _URL_SAFE_RE.fullmatch(text):
+        raise RhythmError("invalid_url", "URL contains spaces, control or non-ASCII characters")
+    return text
+
+
+def _resolve_host(host: str, port: int, timeout: float) -> list:
+    """``getaddrinfo`` bounded by ``timeout`` (it has no timeout of its own): runs on a daemon thread;
+    a lookup still running at the deadline is abandoned with a RhythmError("timeout")."""
+    import threading
+    box: dict = {}
+
+    def run():
+        try:
+            box["infos"] = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except BaseException as err:  # noqa: BLE001 - handed to the caller
+            box["error"] = err
+    t = threading.Thread(target=run, name="rhythm-dns", daemon=True)
+    t.start()
+    t.join(max(0.0, timeout))
+    if t.is_alive():
+        raise RhythmError("timeout", f'DNS lookup timed out for "{host}"')
+    err = box.get("error")
+    if err is not None:
+        if isinstance(err, socket.timeout):
+            raise RhythmError("timeout", f'DNS lookup timed out for "{host}"') from err
+        if isinstance(err, (OSError, UnicodeError, ValueError)):
+            raise RhythmError("network", f'Could not resolve "{host}": {err}') from err
+        raise err
+    return box.get("infos") or []
+
+
 def _validate_download_url(
     url: str,
     *,
     allow_loopback_for_test: bool,
+    resolve_timeout: float = 10.0,
 ) -> tuple[str, str, int, str, str]:
     """Validates ``url`` for SSRF safety and resolves its host.
 
     Returns ``(scheme, host, port, pinned_ip, target_path)``.
     """
-    if not isinstance(url, str) or not url.strip():
-        raise RhythmError("invalid_url", "URL must not be empty")
+    text = _check_url_text(url)
     try:
-        parts = urlsplit(url.strip())
+        parts = urlsplit(text)
+        scheme = parts.scheme.lower()
+        has_userinfo = parts.username is not None or parts.password is not None
+        host = (parts.hostname or "").lower()
     except ValueError as err:
         raise RhythmError("invalid_url", f"Malformed URL: {err}") from err
-
-    scheme = parts.scheme.lower()
-    if parts.username is not None or parts.password is not None:
+    if has_userinfo:
         raise RhythmError("invalid_url", "URLs with embedded credentials are not allowed")
-    host = (parts.hostname or "").lower()
     if not host:
         raise RhythmError("invalid_url", "URL must include a hostname")
 
@@ -2867,6 +2934,8 @@ def _validate_download_url(
         raise RhythmError("invalid_url", f"Invalid port in URL: {err}") from err
 
     bare_host = host.rstrip(".")
+    if not bare_host or "%" in bare_host:
+        raise RhythmError("invalid_url", "URL must include a valid hostname")
     if not allow_loopback_for_test:
         if (bare_host == "localhost"
                 or bare_host.endswith(".localhost")
@@ -2878,23 +2947,20 @@ def _validate_download_url(
     try:
         addrs.append(ipaddress.ip_address(bare_host))
     except ValueError:
-        try:
-            infos = socket.getaddrinfo(bare_host, port, type=socket.SOCK_STREAM)
-        except socket.timeout as err:
-            raise RhythmError("timeout", f'DNS lookup timed out for "{host}"') from err
-        except OSError as err:
-            raise RhythmError("network", f'Could not resolve "{host}": {err}') from err
+        infos = _resolve_host(bare_host, port, resolve_timeout)
         seen: set[str] = set()
         for _fam, _type, _proto, _canon, sockaddr in infos:
-            ip_str = sockaddr[0]
+            ip_str = str(sockaddr[0])
             if "%" in ip_str:
                 ip_str = ip_str.split("%", 1)[0]
-            if ip_str not in seen:
-                seen.add(ip_str)
-                try:
-                    addrs.append(ipaddress.ip_address(ip_str))
-                except ValueError:
-                    continue
+            if ip_str in seen:
+                continue
+            seen.add(ip_str)
+            try:
+                addrs.append(ipaddress.ip_address(ip_str))
+            except ValueError as err:
+                # an answer we cannot judge is refused, never skipped
+                raise RhythmError("blocked_host", f'Unrecognised address for "{host}"') from err
 
     if not addrs:
         raise RhythmError("network", f'No addresses resolved for "{host}"')
@@ -2914,39 +2980,169 @@ def _validate_download_url(
     return scheme, bare_host, port, str(addrs[0]), target_path
 
 
-class _PinnedHTTPConnection(http.client.HTTPConnection):
-    """HTTPConnection that connects directly to a pre-validated IP address."""
+class _DeadlineReader:
+    """Reads an HTTP answer from ``sock`` under one overall deadline: before every ``recv`` the socket
+    timeout is set to the time left, so a server that drips one byte at a time still ends at the
+    deadline. Counts every byte received against ``raw_cap``."""
 
-    def __init__(self, host: str, port: int, *, pinned_ip: str, timeout: float):
-        super().__init__(host, port=port, timeout=timeout)
-        self._pinned_ip = pinned_ip
+    def __init__(self, sock, remaining: Callable[[], float], raw_cap: int):
+        self.sock = sock
+        self.remaining = remaining
+        self.raw_cap = raw_cap
+        self.raw_total = 0
+        self.buf = bytearray()
+        self.eof = False
 
-    def connect(self) -> None:
-        self.sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
-
-
-class _PinnedHTTPSConnection(http.client.HTTPSConnection):
-    """HTTPSConnection that connects directly to a pre-validated IP while preserving TLS SNI."""
-
-    def __init__(
-        self,
-        host: str,
-        port: int,
-        *,
-        pinned_ip: str,
-        timeout: float,
-        context: ssl.SSLContext | None = None,
-    ):
-        super().__init__(host, port=port, timeout=timeout, context=context or ssl.create_default_context())
-        self._pinned_ip = pinned_ip
-
-    def connect(self) -> None:
-        raw_sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
+    def _fill(self) -> bool:
+        if self.eof:
+            return False
+        self.sock.settimeout(self.remaining())     # raises RhythmError("timeout") when none left
         try:
-            self.sock = self._context.wrap_socket(raw_sock, server_hostname=self.host)
-        except BaseException:
-            raw_sock.close()  # a failed handshake must not leak the TCP socket
+            data = self.sock.recv(16384)
+        except socket.timeout as err:
+            raise RhythmError("timeout", "Download timed out") from err
+        except (OSError, ssl.SSLError) as err:
+            raise RhythmError("network", f"Read failed: {err}") from err
+        if not data:
+            self.eof = True
+            return False
+        self.raw_total += len(data)
+        if self.raw_total > self.raw_cap:
+            raise RhythmError("response_too_large", "Response is too large")
+        self.buf += data
+        return True
+
+    def read_line(self, limit: int) -> bytes:
+        """One line without its CRLF; a RhythmError when it is longer than ``limit`` or the answer ends."""
+        while True:
+            i = self.buf.find(b"\n")
+            if i >= 0:
+                if i > limit:
+                    raise RhythmError("response_too_large", "Response line is too long")
+                line = bytes(self.buf[:i])
+                del self.buf[:i + 1]
+                return line[:-1] if line.endswith(b"\r") else line
+            if len(self.buf) > limit:
+                raise RhythmError("response_too_large", "Response line is too long")
+            if not self._fill():
+                raise RhythmError("network", "Connection closed mid-response")
+
+    def read_upto(self, n: int) -> bytes:
+        """Up to ``n`` bytes (fewer only at the end of the answer)."""
+        while len(self.buf) < n and self._fill():
+            pass
+        out = bytes(self.buf[:n])
+        del self.buf[:n]
+        return out
+
+
+def _read_head(reader: _DeadlineReader) -> tuple[int, dict[str, str]]:
+    """Status code and headers (lower-case names, the last of a repeated name wins except that a
+    second, different Content-Length is an error), all within ``MAX_RHYTHM_HEADER_BYTES``."""
+    used = 0
+    status_line = reader.read_line(MAX_RHYTHM_HEADER_BYTES)
+    used += len(status_line) + 2
+    m = re.fullmatch(rb"HTTP/1\.[01] (\d{3})(?: .*)?", status_line)
+    if not m:
+        raise RhythmError("http_error", "Malformed HTTP status line")
+    headers: dict[str, str] = {}
+    while True:
+        line = reader.read_line(MAX_RHYTHM_HEADER_BYTES - used)
+        used += len(line) + 2
+        if used > MAX_RHYTHM_HEADER_BYTES:
+            raise RhythmError("response_too_large", "Response headers are too large")
+        if not line:
+            break
+        name, sep, value = line.partition(b":")
+        if not sep or not name or name != name.strip():
+            raise RhythmError("http_error", "Malformed HTTP header")
+        key = name.decode("latin-1").lower()
+        val = value.strip().decode("latin-1")
+        if key == "content-length" and key in headers and headers[key] != val:
+            raise RhythmError("http_error", "Conflicting Content-Length headers")
+        headers[key] = val
+    return int(m.group(1)), headers
+
+
+def _read_body(reader: _DeadlineReader, headers: dict[str, str], max_bytes: int) -> bytes:
+    te = headers.get("transfer-encoding", "").strip().lower()
+    if te:
+        if te != "chunked":
+            raise RhythmError("http_error", f"Unsupported Transfer-Encoding {te!r}")
+        out = bytearray()
+        while True:
+            size_line = reader.read_line(1024).split(b";", 1)[0].strip()
+            if not re.fullmatch(rb"[0-9A-Fa-f]{1,8}", size_line):
+                raise RhythmError("http_error", "Malformed chunk size")
+            size = int(size_line, 16)
+            if size == 0:
+                used = 0
+                while True:                      # trailers, bounded like headers
+                    line = reader.read_line(MAX_RHYTHM_HEADER_BYTES - used)
+                    used += len(line) + 2
+                    if used > MAX_RHYTHM_HEADER_BYTES:
+                        raise RhythmError("response_too_large", "Response trailers are too large")
+                    if not line:
+                        return bytes(out)
+            if len(out) + size > max_bytes:
+                raise RhythmError("response_too_large", f"Response exceeds {max_bytes} bytes")
+            data = reader.read_upto(size)
+            if len(data) < size:
+                raise RhythmError("network", "Connection closed mid-chunk")
+            out += data
+            if reader.read_line(2):
+                raise RhythmError("http_error", "Malformed chunk end")
+    raw_len = headers.get("content-length")
+    if raw_len is not None:
+        if not re.fullmatch(r"\d{1,12}", raw_len):
+            raise RhythmError("http_error", "Malformed Content-Length")
+        length = int(raw_len)
+        if length > max_bytes:
+            raise RhythmError("response_too_large", f"Response exceeds {max_bytes} bytes")
+        data = reader.read_upto(length)
+        if len(data) < length:
+            raise RhythmError("network", "Connection closed before the whole response arrived")
+        return data
+    data = reader.read_upto(max_bytes + 1)               # until the server closes
+    if len(data) > max_bytes:
+        raise RhythmError("response_too_large", f"Response exceeded {max_bytes} bytes")
+    return data
+
+
+def _open_pinned(scheme: str, host: str, port: int, pinned_ip: str, remaining: Callable[[], float],
+                 ssl_context: ssl.SSLContext | None):
+    """A socket to the already-checked ``pinned_ip`` (never a new DNS lookup); for HTTPS the TLS
+    handshake runs with the hostname for SNI and the certificate check, bounded by the deadline
+    (CPython applies a socket timeout as a deadline across the whole handshake)."""
+    try:
+        raw = socket.create_connection((pinned_ip, port), timeout=remaining())
+    except socket.timeout as err:
+        raise RhythmError("timeout", "Connection timed out") from err
+    except OSError as err:
+        raise RhythmError("network", f"Connection failed: {err}") from err
+    if scheme != "https":
+        return raw
+    try:
+        ctx = ssl_context or ssl.create_default_context()
+        sock = ctx.wrap_socket(raw, server_hostname=host, do_handshake_on_connect=False)
+        sock.settimeout(remaining())
+        sock.do_handshake()
+        return sock
+    except BaseException as err:
+        raw.close()                              # a failed handshake must not leak the TCP socket
+        if isinstance(err, RhythmError):
             raise
+        if isinstance(err, socket.timeout):
+            raise RhythmError("timeout", "TLS handshake timed out") from err
+        if isinstance(err, (OSError, ssl.SSLError, ValueError)):
+            raise RhythmError("network", f"TLS handshake failed: {err}") from err
+        raise
+
+
+def _host_header(host: str, port: int, scheme: str) -> str:
+    h = f"[{host}]" if ":" in host else host
+    default = 443 if scheme == "https" else 80
+    return h if port == default else f"{h}:{port}"
 
 
 def fetch_rhythm_presets_from_url(
@@ -2961,13 +3157,17 @@ def fetch_rhythm_presets_from_url(
     """Safely downloads and parses a rhythm preset or pack JSON from ``url``.
 
     Enforces:
-    - HTTPS only (rejects ``http://``, ``file://``, and embedded URL userinfo).
-    - DNS/IP validation rejecting private, loopback, link-local, reserved, unspecified, and
-      multicast addresses on the initial URL AND every redirect (with pinned IP connection to
-      prevent DNS rebinding).
-    - Strict ``timeout`` (default 15 s) and at most ``max_redirects`` (default 3) validated hops.
-    - Hard streaming byte cap ``max_bytes`` (default 512 KiB) that aborts & closes immediately
-      without draining if exceeded.
+    - HTTPS only (rejects ``http://``, ``file://``, and embedded URL userinfo); at most
+      ``MAX_RHYTHM_URL_CHARS`` printable ASCII characters, on the initial URL and every redirect.
+    - DNS/IP validation rejecting every non-global address (private, loopback, link-local, reserved,
+      unspecified, multicast, documentation, NAT64/6to4/Teredo) on the initial URL AND every
+      redirect, with a connection pinned to the checked IP (no DNS rebinding); TLS keeps SNI and
+      the system certificate check.
+    - One overall ``timeout`` (default 15 s) for DNS, connect, handshake, request, status line,
+      headers and body — a server dripping bytes cannot stretch it — and at most
+      ``max_redirects`` (default 3) validated hops.
+    - Headers (and chunked trailers) capped at ``MAX_RHYTHM_HEADER_BYTES``; the body capped at
+      ``max_bytes`` (default 512 KiB), aborting at once without draining.
     - Full schema validation via :func:`parse_rhythm_import_json`.
     """
     if not _is_int(max_bytes) or max_bytes <= 0 or max_bytes > MAX_RHYTHM_DOWNLOAD_BYTES:
@@ -2981,86 +3181,53 @@ def fetch_rhythm_presets_from_url(
             raise RhythmError("timeout", f"Download timed out after {timeout:.0f}s")
         return left
 
-    current_url = str(url).strip()
-    final_scheme = "https"
+    current_url = _check_url_text(url)
 
     for hop in range(max_redirects + 1):
         scheme, host, port, pinned_ip, target_path = _validate_download_url(
             current_url,
             allow_loopback_for_test=allow_loopback_for_test,
+            resolve_timeout=remaining(),
         )
-        final_scheme = scheme
-        left = remaining()
-
-        conn: http.client.HTTPConnection
-        if scheme == "https":
-            conn = _PinnedHTTPSConnection(
-                host, port, pinned_ip=pinned_ip, timeout=left, context=ssl_context,
-            )
-        else:
-            conn = _PinnedHTTPConnection(host, port, pinned_ip=pinned_ip, timeout=left)
-
+        request = (
+            f"GET {target_path} HTTP/1.1\r\n"
+            f"Host: {_host_header(host, port, scheme)}\r\n"
+            "Accept: application/json\r\n"
+            "Accept-Encoding: identity\r\n"
+            "User-Agent: OmarchyChords/1.3\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("ascii")                       # the URL text was checked to be printable ASCII
+        sock = _open_pinned(scheme, host, port, pinned_ip, remaining, ssl_context)
         try:
             try:
-                conn.request(
-                    "GET",
-                    target_path,
-                    headers={
-                        "Accept": "application/json",
-                        "User-Agent": "OmarchyChords/1.0",
-                        "Connection": "close",
-                    },
-                )
-                res = conn.getresponse()
+                sock.settimeout(remaining())
+                sock.sendall(request)
             except socket.timeout as err:
                 raise RhythmError("timeout", "Request timed out") from err
-            except (OSError, http.client.HTTPException) as err:
+            except (OSError, ssl.SSLError) as err:
                 raise RhythmError("network", f"Connection failed: {err}") from err
 
-            if res.status in (301, 302, 303, 307, 308):
-                location = res.getheader("Location")
-                if not location or not location.strip():
+            reader = _DeadlineReader(sock, remaining,
+                                     raw_cap=2 * MAX_RHYTHM_HEADER_BYTES + max_bytes + 64 * 1024)
+            status, headers = _read_head(reader)
+
+            if status in (301, 302, 303, 307, 308):
+                location = headers.get("location", "").strip()
+                if not location:
                     raise RhythmError("http_error", "Redirect missing Location header")
                 if hop == max_redirects:
                     raise RhythmError("too_many_redirects", f"Exceeded maximum redirects ({max_redirects})")
-                current_url = urljoin(current_url, location.strip())
+                _check_url_text(location)
+                try:
+                    current_url = _check_url_text(urljoin(current_url, location))
+                except ValueError as err:
+                    raise RhythmError("invalid_url", f"Malformed redirect: {err}") from err
                 continue
 
-            if res.status != 200:
-                raise RhythmError("http_error", f"Server returned HTTP {res.status}")
+            if status != 200:
+                raise RhythmError("http_error", f"Server returned HTTP {status}")
 
-            raw_len = res.getheader("Content-Length")
-            if raw_len is not None:
-                try:
-                    if int(raw_len.strip()) > max_bytes:
-                        raise RhythmError("response_too_large", f"Response exceeds {max_bytes} bytes")
-                except ValueError:
-                    pass
-
-            chunks: list[bytes] = []
-            total = 0
-            while True:
-                left = remaining()
-                if conn.sock is not None:
-                    try:
-                        conn.sock.settimeout(left)
-                    except OSError:
-                        pass
-                try:
-                    chunk = res.read(min(8192, max_bytes - total + 1))
-                except socket.timeout as err:
-                    raise RhythmError("timeout", "Body read timed out") from err
-                except (OSError, http.client.HTTPException) as err:
-                    raise RhythmError("network", f"Read failed: {err}") from err
-                if not chunk:
-                    break
-                total += len(chunk)
-                if total > max_bytes:
-                    # Abort immediately without draining the rest of the stream.
-                    raise RhythmError("response_too_large", f"Response exceeded {max_bytes} bytes")
-                chunks.append(chunk)
-
-            payload_bytes = b"".join(chunks)
+            payload_bytes = _read_body(reader, headers, max_bytes)
             try:
                 text = payload_bytes.decode("utf-8", errors="strict")
             except UnicodeDecodeError as err:
@@ -3070,11 +3237,14 @@ def fetch_rhythm_presets_from_url(
                 return parse_rhythm_import_json(
                     text,
                     default_source=RhythmSource.WEB,
-                    source_url=current_url if final_scheme == "https" else None,
+                    source_url=current_url if scheme == "https" else None,
                 )
             except ValueError as err:
                 raise RhythmError("invalid_payload", f"Invalid rhythm JSON: {err}") from err
         finally:
-            conn.close()
+            try:
+                sock.close()
+            except OSError:
+                pass
 
     raise RhythmError("too_many_redirects", f"Exceeded maximum redirects ({max_redirects})")

@@ -806,12 +806,17 @@ class ChordsHome:
             return False
         if not presets:
             return False
-        saved = self.model.import_rhythm_presets(presets)
-        if saved:
-            self.model.select_rhythm(saved[0], open_page=False)
-            self.open("rhythm")
-            return True
-        return False
+        # the library writes run off the GTK loop; the Rhythm page opens when they are done
+        from ui.model import spawn
+        model = self.model
+
+        async def run():
+            saved = await model.import_rhythm_presets_async(presets)
+            if saved:
+                model.select_rhythm(saved[0], open_page=False)
+                self.open("rhythm")
+        spawn(run())
+        return True
 
     def dropped(self, files: list[str], raw_text: str | None = None) -> None:
         """A drop: files import (the first one), links dragged from a browser go the way of a paste."""

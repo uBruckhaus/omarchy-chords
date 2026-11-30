@@ -20,8 +20,9 @@ The library and preset files are the same as Maprisma Chords', so a library fold
   note and per-string "Tuned ✓". Tunings: Standard, Drop D, Half-step down, Open G, DADGAD, Cross A, GDAD
   and the bass ones; concert pitch A4 430–450 Hz (432 / 440 / 442 presets); Auto or manual string;
   reference tones per string (plucked guitar, bowed violin, deep bass); keys `1`–`6`, Space, `R`. The
-  microphone is listened to only while the Tuner page is open (YIN pitch detection in the engine process,
-  default PipeWire/Pulse source); leaving the page or hiding the window stops it and any tone.
+  microphone is listened to only after **Listen (Mic)** or Space (YIN pitch detection in the engine process,
+  default PipeWire/Pulse source); pressing it again, leaving the page or hiding the window stops it and any
+  tone.
 - **Rhythm** (new page, `Ctrl+5`): a sample-accurate rhythm player in the engine with synthesized drums,
   clicks and guitar strums (`D` / `U` / `X`) on the song's chords, swing, count-in, Speed Trainer (tempo
   ramp), Tap Tempo (`T`), a groove wheel and a strumming hand, and a 5-lane step sequencer.
@@ -30,8 +31,10 @@ The library and preset files are the same as Maprisma Chords', so a library fold
     Jazz Brushes & Ride, Electronic 808, Woodblock, Tabla & Manjira, Djembe & Shekere, Darbuka & Riq,
     Taiko & Hyōshigi), switchable while it plays.
   - **Extract rhythm** from a song (Beat lane header or the song's ⋮ menu), Save As, and `.rhythm.json`
-    import and export; four built-in starter packs and an optional **HTTPS URL import** (see *Maintainer
-    notes*).
+    import and export (never over an existing file in `~/Documents/Chords`; the Rhythm page's export replaces
+    only your own regular file, through a private temp file); four built-in starter packs and an optional
+    **HTTPS URL import** with one 15 s deadline, a 64 KiB header and 512 KiB body cap and public addresses
+    only (see *Maintainer notes*).
   - **Library › Rhythms** next to Songs: mini groove strips, source and favourite filters, play, delete with
     Undo, export.
   - **Ask AI › Rhythm & groove:** answers can carry a playable preset (Audition, Save to Library,

@@ -82,6 +82,33 @@ def _rhythm_source_label(source) -> str:
     }.get(val, tr("Custom"))
 
 
+def copy_name(name: str, suffix: str = " (Copy)") -> str:
+    """``name`` with ``suffix``, the name shortened so the whole stays within MAX_RHYTHM_NAME_CHARS."""
+    room = max(1, core.MAX_RHYTHM_NAME_CHARS - len(suffix))
+    return f"{(name or '').strip()[:room].rstrip()}{suffix}"
+
+
+def export_rhythm_file(folder: str, name: str, text: str) -> str:
+    """Writes ``text`` as ``<name>.rhythm.json`` into ``folder`` (made 0700 when missing; a link or
+    file there is refused), like the Notes PDF export: a new 0600 file, never over an existing file
+    or through a link, numbered " (2)" … " (999)"; the path written."""
+    core.make_private_folder(folder)
+    core.chmod_path(folder, 0o700)
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name or "").strip("._-")[:80] or "rhythm"
+    data = text.encode("utf-8")
+    stem = os.path.join(folder, safe)
+    n = 2
+    while True:
+        try:
+            core.write_new_private(stem + ".rhythm.json", data)
+            return stem + ".rhythm.json"
+        except FileExistsError:
+            if n > 999:
+                raise
+            stem = os.path.join(folder, f"{safe} ({n})")
+            n += 1
+
+
 def filter_rhythms(presets, *, query: str = "", source=None, favourites_only: bool = False) -> list:
     """In-memory search and source/favourite filtering for Library › Rhythms."""
     q = (query or "").strip().lower()
@@ -758,7 +785,7 @@ class LibraryPage:
         try:
             dup = preset.copy_with(
                 id=m.rhythm_library.generate_id(),
-                name=f"{preset.name} (Copy)",
+                name=copy_name(preset.name),
                 source=core.RhythmSource.CUSTOM,
                 clear_added_at=True,
             )
@@ -772,11 +799,7 @@ class LibraryPage:
     def export_rhythm(self, preset) -> str | None:
         m = self.model
         try:
-            export_dir = m.services.export_dir
-            os.makedirs(export_dir, exist_ok=True)
-            safe = re.sub(r"[^A-Za-z0-9._-]+", "_", preset.name).strip("_") or "rhythm"
-            dest = os.path.join(export_dir, f"{safe}.rhythm.json")
-            core.atomic_private_write(dest, core.export_preset_json(preset))
+            dest = export_rhythm_file(m.services.export_dir, preset.name, core.export_preset_json(preset))
             m.notice(trf("Exported rhythm to {0}", [dest]))
             return dest
         except Exception:  # noqa: BLE001
