@@ -2929,9 +2929,12 @@ def _validate_download_url(
         raise RhythmError("invalid_url", f'Only HTTPS URLs are allowed (got "{parts.scheme}")')
 
     try:
-        port = parts.port or (443 if scheme == "https" else 80)
+        explicit_port = parts.port
     except ValueError as err:
         raise RhythmError("invalid_url", f"Invalid port in URL: {err}") from err
+    if explicit_port == 0:
+        raise RhythmError("invalid_url", "Port 0 is not allowed")
+    port = explicit_port or (443 if scheme == "https" else 80)
 
     bare_host = host.rstrip(".")
     if not bare_host or "%" in bare_host:
@@ -3060,6 +3063,8 @@ def _read_head(reader: _DeadlineReader) -> tuple[int, dict[str, str]]:
         val = value.strip().decode("latin-1")
         if key == "content-length" and key in headers and headers[key] != val:
             raise RhythmError("http_error", "Conflicting Content-Length headers")
+        if key == "transfer-encoding" and key in headers:
+            raise RhythmError("http_error", "Repeated Transfer-Encoding header")
         headers[key] = val
     return int(m.group(1)), headers
 
@@ -3110,26 +3115,37 @@ def _read_body(reader: _DeadlineReader, headers: dict[str, str], max_bytes: int)
 
 
 def _open_pinned(scheme: str, host: str, port: int, pinned_ip: str, remaining: Callable[[], float],
-                 ssl_context: ssl.SSLContext | None):
+                 ssl_context: ssl.SSLContext | None, watchdog: "_DeadlineWatchdog | None" = None):
     """A socket to the already-checked ``pinned_ip`` (never a new DNS lookup); for HTTPS the TLS
-    handshake runs with the hostname for SNI and the certificate check, bounded by the deadline
-    (CPython applies a socket timeout as a deadline across the whole handshake)."""
+    handshake runs with the hostname for SNI and the certificate check. The socket is handed to
+    ``watchdog`` at once: a socket timeout alone does not bound a TLS handshake or record that a
+    server drips byte by byte (CPython restarts it per byte), the watchdog's shutdown does."""
     try:
         raw = socket.create_connection((pinned_ip, port), timeout=remaining())
     except socket.timeout as err:
         raise RhythmError("timeout", "Connection timed out") from err
     except OSError as err:
         raise RhythmError("network", f"Connection failed: {err}") from err
+    if watchdog is not None:
+        watchdog.watch(raw)
     if scheme != "https":
         return raw
+    sock = None
     try:
         ctx = ssl_context or ssl.create_default_context()
         sock = ctx.wrap_socket(raw, server_hostname=host, do_handshake_on_connect=False)
+        if watchdog is not None:
+            watchdog.watch(sock)             # wrap_socket took over the descriptor
         sock.settimeout(remaining())
         sock.do_handshake()
         return sock
     except BaseException as err:
-        raw.close()                              # a failed handshake must not leak the TCP socket
+        for s_ in (sock, raw):               # a failed handshake must not leak the TCP socket
+            if s_ is not None:
+                try:
+                    s_.close()
+                except OSError:
+                    pass
         if isinstance(err, RhythmError):
             raise
         if isinstance(err, socket.timeout):
@@ -3137,6 +3153,47 @@ def _open_pinned(scheme: str, host: str, port: int, pinned_ip: str, remaining: C
         if isinstance(err, (OSError, ssl.SSLError, ValueError)):
             raise RhythmError("network", f"TLS handshake failed: {err}") from err
         raise
+
+
+class _DeadlineWatchdog:
+    """Ends a download at its deadline whatever call is blocking: a timer shuts the watched socket
+    down (``SHUT_RDWR`` on the descriptor, which wakes a blocking ``recv``/``send``/TLS handshake at
+    once); the fetch then reports ``timeout``. The socket is closed by the fetch, never here (closing
+    a descriptor another thread still uses could hit a reused number)."""
+
+    def __init__(self, seconds: float):
+        import threading
+        self._lock = threading.Lock()
+        self._sock = None
+        self.fired = False
+        self._timer = threading.Timer(max(0.0, float(seconds)), self._fire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def watch(self, sock) -> None:
+        with self._lock:
+            self._sock = sock
+            fired = self.fired
+        if fired:
+            self._kill(sock)
+
+    def _fire(self) -> None:
+        with self._lock:
+            self.fired = True
+            sock = self._sock
+        if sock is not None:
+            self._kill(sock)
+
+    @staticmethod
+    def _kill(sock) -> None:
+        try:
+            # the plain socket method: SSLSocket.shutdown would also drop its SSL object
+            socket.socket.shutdown(sock, socket.SHUT_RDWR)
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def cancel(self) -> None:
+        self._timer.cancel()
 
 
 def _host_header(host: str, port: int, scheme: str) -> str:
@@ -3182,7 +3239,26 @@ def fetch_rhythm_presets_from_url(
         return left
 
     current_url = _check_url_text(url)
+    watchdog = _DeadlineWatchdog(float(timeout))
+    try:
+        presets = _fetch_hops(current_url, allow_loopback_for_test=allow_loopback_for_test,
+                              max_bytes=max_bytes, max_redirects=max_redirects, ssl_context=ssl_context,
+                              remaining=remaining, watchdog=watchdog)
+    except (RhythmError, OSError, ssl.SSLError, ValueError) as err:
+        # once the watchdog shut the socket down, whatever came of it (an early end of the answer,
+        # a cut JSON) is the deadline's doing
+        if watchdog.fired:
+            raise RhythmError("timeout", f"Download timed out after {timeout:.0f}s") from err
+        raise
+    finally:
+        watchdog.cancel()
+    if watchdog.fired:                       # an answer cut at the deadline is never used
+        raise RhythmError("timeout", f"Download timed out after {timeout:.0f}s")
+    return presets
 
+
+def _fetch_hops(current_url: str, *, allow_loopback_for_test: bool, max_bytes: int, max_redirects: int,
+                ssl_context, remaining: Callable[[], float], watchdog: _DeadlineWatchdog) -> list:
     for hop in range(max_redirects + 1):
         scheme, host, port, pinned_ip, target_path = _validate_download_url(
             current_url,
@@ -3197,7 +3273,7 @@ def fetch_rhythm_presets_from_url(
             "User-Agent: OmarchyChords/1.3\r\n"
             "Connection: close\r\n\r\n"
         ).encode("ascii")                       # the URL text was checked to be printable ASCII
-        sock = _open_pinned(scheme, host, port, pinned_ip, remaining, ssl_context)
+        sock = _open_pinned(scheme, host, port, pinned_ip, remaining, ssl_context, watchdog)
         try:
             try:
                 sock.settimeout(remaining())

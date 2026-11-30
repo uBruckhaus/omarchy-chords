@@ -216,8 +216,10 @@ executable binaries.
     "Managed by ubruckhaus.chords"; any other file of that name is left alone. The entry's `Exec` and
     `TryExec` name this plugin's `chords-toggle` (quoted and escaped per the desktop-entry spec; a path with a
     line break is refused). Off (removed) with Settings › Window › Show in the app launcher.
-  - Exports (`ui/model.py` → `export()`, `export_notes()`) only on **Export PDF** / **Export notes PDF…**,
-    never over an existing file; F12 (`screenshots.py`) only on the key, switchable off.
+  - Exports (`ui/model.py` → `export()`, `export_notes()`) only on **Export PDF** / **Export notes PDF…**:
+    new 0600 files (`O_EXCL|O_NOFOLLOW`, numbered " (2)" …), never over an existing file or through a link,
+    into `~/Documents/Chords/`, which is made (or set) 0700 and refused when it is a link; F12
+    (`screenshots.py`) only on the key, switchable off.
   - Rhythm exports, only on a click: `ui/library_page.py` → `export_rhythm()` (Library › Rhythms ›
     Export JSON) writes a new 0600 `<name>.rhythm.json` into `~/Documents/Chords/` (folder 0700, numbered
     " (2)" …, never over an existing file or through a link); `ui/rhythm_page.py` → `export_to_path()`
@@ -252,10 +254,12 @@ executable binaries.
   addresses are refused (an IPv4-mapped address is judged by its IPv4 part; an answer that is no address
   refuses the host). The connection then goes to that checked address (no DNS rebinding), the same for each
   redirect (at most 3). One 15 s deadline covers DNS, connect, TLS handshake, request, status line, headers
-  and body: before every read the socket's timeout is set to the time left, so a server sending one byte
-  at a time still ends at 15 s. Headers (and chunked trailers) at most 64 KiB, the body at most 512 KiB,
-  aborted at once. The answer is data: strict JSON schema check, at most 100 presets, names and texts
-  clipped, then saved into the rhythms folder off the window's main loop. The four starter packs are built
+  and body: before every read the socket's timeout is set to the time left, and at the deadline a watchdog
+  shuts the connection down whatever call is blocking (also inside a TLS handshake or a TLS record), so a
+  server sending one byte at a time still ends at 15 s. Port 0 and a repeated Transfer-Encoding are
+  refused. Headers (and chunked trailers) at most 64 KiB, the body at most 512 KiB, aborted at once. The
+  answer is data: strict JSON schema check, at most 100 presets, names and texts clipped, then saved into
+  the rhythms folder off the window's main loop. The four starter packs are built
   in and download nothing; the same packs are also at `https://maprisma.com/chords/rhythms/` for both apps.
 - **Microphone** (engine process, `engine/tuner.py`): `pipewiresrc` on the default *source* (else `pulsesrc`),
   mono 48 kHz, only on the Tuner page after **Listen (Mic)** or Space (`ui/model.py` → `start_tuner()` sends

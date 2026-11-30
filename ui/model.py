@@ -1105,6 +1105,7 @@ class ChordsModel(ChangeNotifier):
                 self.tuner_event = e
                 self._notify_tuner()
         elif kind == "TunerStoppedEvent":
+            self._tuner_mic_maybe_open = False      # the engine closed the microphone itself
             if self.tuner_listening:
                 self.tuner_listening = False
                 self.tuner_event = None
@@ -1127,6 +1128,7 @@ class ChordsModel(ChangeNotifier):
         elif kind == "EngineExitedEvent":
             # nothing to tell the engine: it is gone (a request would start a new one)
             self._loaded = None
+            self._tuner_mic_maybe_open = False
             if self.practice is not None:
                 self.practice.engine_position(self.practice.position.value, False)
             if self.tuner_listening or self.tuner_playing_string is not None:
@@ -2728,8 +2730,7 @@ class ChordsModel(ChangeNotifier):
     # --- export -------------------------------------------------------------------------------------------
     def export(self, pdf: bytes) -> str:
         """`pdf` and the sheet as played (.cho) into the export folder; returns the PDF's path."""
-        folder = self.services.export_dir
-        os.makedirs(folder, mode=0o700, exist_ok=True)
+        folder = self._private_export_folder()
         name = self._safe_name(self.current.title if self.current else "song")
         stem = os.path.join(folder, name)
         n = 2
@@ -2751,8 +2752,7 @@ class ChordsModel(ChangeNotifier):
     def export_notes(self, pdf: bytes, instrument_name: str) -> str:
         """A Notes PDF (ui/notes_pdf) into the export folder: `<title> – <instrument>.pdf`, numbered
         " (2)" … like export(), never over a file, no .cho."""
-        folder = self.services.export_dir
-        core.make_private_folder(folder)
+        folder = self._private_export_folder()
         title = self._safe_name(self.current.title if self.current else "song")
         name = f"{title} – {self._safe_name(instrument_name or 'notes')}"
         stem = os.path.join(folder, name)
@@ -2766,6 +2766,14 @@ class ChordsModel(ChangeNotifier):
                     raise
                 stem = os.path.join(folder, f"{name} ({n})")
                 n += 1
+
+    def _private_export_folder(self) -> str:
+        """The export folder, made 0700 when missing and set to 0700 when it is ours already; a
+        link or a file in its place is refused (FileExistsError), never followed."""
+        folder = self.services.export_dir
+        core.make_private_folder(folder)
+        core.chmod_path(folder, 0o700)
+        return folder
 
     @staticmethod
     def _safe_name(s: str) -> str:
@@ -2908,8 +2916,9 @@ class ChordsModel(ChangeNotifier):
             self.tuner_event = None
         except EngineError as e:
             # a start that failed or timed out on our side may still open the microphone in the
-            # engine a moment later: always tell the engine to stop (idempotent there)
-            self._send_tuner_stop()
+            # engine a moment later: tell the engine to stop (idempotent there) — but a stale start
+            # never stops a newer session that is starting or listening
+            self._stop_after_failed_start(seq)
             if self._disposed or seq != self._tuner_session_seq:
                 return
             self.tuner_listening = False
@@ -2920,7 +2929,7 @@ class ChordsModel(ChangeNotifier):
             else:
                 self.tuner_error = e.message or tr("Could not start the microphone tuner.")
         except Exception:  # noqa: BLE001
-            self._send_tuner_stop()
+            self._stop_after_failed_start(seq)
             if self._disposed or seq != self._tuner_session_seq:
                 return
             self.tuner_listening = False
@@ -2930,6 +2939,10 @@ class ChordsModel(ChangeNotifier):
                 self.tuner_busy = False
             if not self._disposed:
                 self.notify_listeners()
+
+    def _stop_after_failed_start(self, seq: int) -> None:
+        if seq == self._tuner_session_seq or not (self.tuner_listening or self.tuner_busy):
+            self._send_tuner_stop()
 
     def _send_tuner_stop(self) -> None:
         """Fire-and-forget `tuner_stop` (when a start was sent since the last stop and the engine
@@ -3268,7 +3281,9 @@ class ChordsModel(ChangeNotifier):
                 chord_freqs=self.rhythm_chord_freqs, ramp=self._rhythm_ramp_payload(),
                 volume=self.rhythm_volume, kit=getattr(p, "kit", "acoustic"))
             if self._disposed or seq != self._rhythm_seq:
-                if self._engine is not None and not self._disposed:
+                # a stale start stops what it started, never a newer session starting or playing
+                if (self._engine is not None and not self._disposed
+                        and not self.rhythm_playing and not self.rhythm_busy):
                     spawn(self._quiet_rhythm_stop(self._engine))
                 return
             self.rhythm_playing = True
@@ -3634,7 +3649,7 @@ class ChordsModel(ChangeNotifier):
                 self.notice(tr("Could not import the rhythm presets."))
             return []
         if self._disposed:
-            return saved
+            return []                       # nothing may act on a closed window
         return self._rhythm_import_done(saved)
 
     def _rhythm_import_done(self, saved: list) -> list:

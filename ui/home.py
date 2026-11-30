@@ -812,7 +812,7 @@ class ChordsHome:
 
         async def run():
             saved = await model.import_rhythm_presets_async(presets)
-            if saved:
+            if saved and not getattr(model, "_disposed", False):
                 model.select_rhythm(saved[0], open_page=False)
                 self.open("rhythm")
         spawn(run())
