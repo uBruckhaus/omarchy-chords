@@ -304,7 +304,8 @@ executable binaries.
   (port 11434), only when that user unit exists. Nothing else is started, and a unit is never stopped.
 - **Subprocesses** (argv lists, never a shell):
   - The engine: `python3 -I engine/main.py` (`ui/core_bridge.py` → `EngineClient.start()`), JSON lines on
-    its stdin and stdout (request lines at most 64 KiB, answers at most 4 MiB a line). It decodes audio with
+    its stdin and stdout (the engine accepts request lines of at most 2 MiB, the window sends at most 64 KiB;
+    answers at most 4 MiB a line). It decodes audio with
     GStreamer, records the desktop with `pipewiresrc` / `pulsesrc` only while **Listen** runs, listens to the
     microphone only while the Tuner listens, plays tones and rhythms, and runs the analysis.
   - AI agents (`plugin_ai.py` → `ask()`), only after a click on Ask AI (or Enter in the Ask AI page's question

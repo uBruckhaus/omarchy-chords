@@ -81,6 +81,7 @@ class ChordsSettingsPage:
                     dd.ready = True
         ai_dd = self.ai_helper_dd
         if ai_dd is not None:
+            ai_dd.set_sensitive(bool(getattr(self, "_ai_on", True)) and not self.model.ai_busy)
             want_ai = (self.model.settings.get("ai_helper") or "").strip()
             ai_values = getattr(ai_dd, "values", [])
             if want_ai in ai_values and ai_dd.get_selected() != ai_values.index(want_ai):
@@ -298,7 +299,8 @@ class ChordsSettingsPage:
         if saved and all(c[0] != saved for c in choices):
             choices.append((saved, saved))
         helper = self._choice("ai_helper", choices, saved)
-        helper.set_sensitive(on)
+        self._ai_on = on
+        helper.set_sensitive(on and not self.model.ai_busy)     # not while a question runs on the old one
         self.ai_helper_dd = helper
         box.append(_row(tr("AI agent & LLM"), helper,
                         tr("Choose which AI agent or local LLM Ask AI uses for song lookup, chord checks and practice "

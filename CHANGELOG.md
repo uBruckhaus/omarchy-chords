@@ -2,7 +2,7 @@
 
 ## 1.4.2 (2026-12-01)
 
-Listing and documentation update, no behaviour change:
+Listing and documentation update, plus small review fixes:
 
 - New `preview.png` and `docs/screenshots/` (Sheet with the chord preview, Practice, Library, Tuner in Chromatic
   mode with a ukulele, Rhythm, Ask AI with the Helper drop-down) and a new manifest description that names the
@@ -10,14 +10,24 @@ Listing and documentation update, no behaviour change:
 - README: the Ask AI page's Helper drop-down and Refresh button, the export folder checks (an existing folder is
   never chmod'ed; links, other owners and group/world-writable folders are refused; files are created relative to
   the open folder), gzip answers of rhythm-pack downloads (inflated with the same 512 KiB cap), the extra refused
-  address ranges, and the Sheet's chord preview / Practice count-in clicks under *Sound output*.
+  address ranges, and the Sheet's chord preview / Practice count-in clicks under *Sound output*; the engine's
+  2 MiB request-line limit (the window still sends at most 64 KiB).
+
+Review fixes (agy):
+
+- Practice count-in: beats 2…N now send the engine's `click` kind (`click_beat` was refused by the protocol
+  check, so only beat 1 sounded) (`ui/model.py` → `preview_count_in_click()`, `ui/practice_page.py`).
+- Settings › AI: the helper choice is greyed out while a question runs (as on the Ask AI page); a helper id up
+  to plugin_ai's 161 characters can be saved; a setting that could not be saved puts the selectors back.
+- Tuner: Chromatic matching ignores frequencies outside 1 Hz–100 kHz; the export-folder hint quotes the path
+  for the shell.
 
 ## 1.4.1 (2026-12-01)
 
 - **Direct AI Helper & Local LLM selector on the Ask AI page** (`ui/ask_ai_page.py`, `ui/model.py`, `ui/settings_page.py`):
   - Added a compact **Helper** dropdown (`ask-ai-helper-select`) right at the top of the Ask AI page listing
     `Automatic (<resolved helper>)`, every ready CLI agent (e.g. Claude Code, Codex, Gemini, pi), and every
-    ready local LLM (`Ollama · <model> (Local)`, `llama.cpp · <model> (Local)`, `LM Studio · <model> (Local)`,
+    ready local LLM (`Ollama · <model> (Local)`, `Local LLM · <model> (Local)` (llama-server), `LM Studio · <model> (Local)`,
     `pi · <model> (Local)`).
   - Added a **Refresh** icon button beside the dropdown to re-probe running local LLMs and installed agents on demand.
   - Selecting a helper persists `ai_helper` immediately via `model.set_setting("ai_helper", helper_id)`, stays
@@ -42,7 +52,8 @@ Parity with Maprisma Chords 1.7.0 plus deep-review security, accessibility, cont
   (`Slow`, `Medium`, `Fast`) in the Sheet toolbar; smoothly advances the sheet and stops automatically on
   manual scroll, Esc, editing, switching songs or leaving the page.
 - **Engine & protocol parity:** raised engine stdin `MAX_LINE` from 64 KiB to 2 MiB (`engine/protocol.py`)
-  so 30–120 minute songs work without truncation, and aligned Rhythm `MAX_SWING` to `0.5` (`engine/rhythm.py`).
+  (the window itself still sends at most 64 KiB per request and leaves long chord/section lists out of the
+  band request), and aligned Rhythm `MAX_SWING` to `0.5` (`engine/rhythm.py`).
 - **Security & export hardening:**
   - Export folder handling (`chords/files.py`, `ui/model.py`, `ui/library_page.py`, `ui/notes_pdf.py`) no
     longer silently `chmod 700`s existing user directories; opens with `O_DIRECTORY | O_NOFOLLOW`, verifies

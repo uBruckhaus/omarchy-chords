@@ -751,7 +751,7 @@ class PracticePage:
         eng = getattr(self.model, "engine", None)
         hit = getattr(eng, "rhythm_preview_hit", None) if eng is not None else None
         if callable(hit):
-            kind = "click_accent" if beat == 1 else "click_beat"
+            kind = "click_accent" if beat == 1 else "click"
             vel = 0.9 if beat == 1 else 0.72
             try:
                 res = hit(kind=kind, velocity=vel, kit="woodblock")

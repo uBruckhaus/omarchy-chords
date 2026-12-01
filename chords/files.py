@@ -12,6 +12,7 @@ import fcntl
 import os
 import re
 import secrets
+import shlex
 import stat
 import threading
 import unicodedata
@@ -415,7 +416,7 @@ def open_export_folder(path: str) -> int:
         if (st.st_mode & 0o022) != 0:
             raise PermissionError(
                 errno.EACCES,
-                f"Export folder is writable by others; fix with: chmod 700 '{bare}'",
+                f"Export folder is writable by others; fix with: chmod 700 {shlex.quote(bare)}",
                 bare,
             )
     except BaseException:

@@ -264,9 +264,9 @@ def match_chromatic(
         not isinstance(hz, (int, float))
         or isinstance(hz, bool)
         or not math.isfinite(hz)
-        or hz <= 0
+        or not 1.0 <= hz <= 100000.0
         or not math.isfinite(a4_hz)
-        or a4_hz <= 0
+        or not 1.0 <= a4_hz <= 100000.0
     ):
         return None
     detected_midi = round(hz_to_midi_float(hz, a4_hz=a4_hz))

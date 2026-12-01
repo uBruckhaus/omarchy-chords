@@ -660,8 +660,7 @@ class ChordsModel(ChangeNotifier):
             self.services.settings.set(key, value)
         except Exception:  # noqa: BLE001
             self.notice(tr("Could not save the setting."))
-            return
-        self.notify_listeners()
+        self.notify_listeners()      # also after a failed save: selectors show the saved value again
 
     # --- Ask AI: helpers, automatic on, token hint ----------------------------------------------------
     @property
@@ -3638,7 +3637,7 @@ class ChordsModel(ChangeNotifier):
         """Plays one woodblock click for Practice count-in (accent on beat 1, regular click on 2..N)."""
         if self._disposed:
             return
-        kind = "click_accent" if beat == 1 else "click_beat"
+        kind = "click_accent" if beat == 1 else "click"
         vel = 0.9 if beat == 1 else 0.72
         try:
             await self.engine.rhythm_preview_hit(kind=kind, velocity=vel, kit="woodblock")

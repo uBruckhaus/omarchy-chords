@@ -248,7 +248,7 @@ class SettingsStore:
             return isinstance(v, list) and len(v) <= MAX_COLLAPSED_GROUPS and all(
                 valid_collapsed_group_key(x) for x in v)
         if key == "ai_helper":
-            return isinstance(v, str) and len(v) <= 128 and all(c.isprintable() for c in v)
+            return isinstance(v, str) and len(v) <= 192 and all(c.isprintable() for c in v)
         if key == "window_size":
             return isinstance(v, list) and len(v) == 2 and all(_is_int(x) and 0 < x <= 20000 for x in v)
         if key == "window_position":
