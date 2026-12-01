@@ -86,6 +86,41 @@ def _examples(cat: str, hard: str | None = None, has_song: bool = False) -> list
             ("media-playlist-repeat-symbolic", tr("How to practise a tricky solo or chord change with an A–B loop"))]
 
 
+def _is_local_helper(h: dict) -> bool:
+    return h.get("kind") == "local" or h.get("tokens") == "free"
+
+
+def _helper_display_label(h: dict) -> str:
+    name = str(h.get("name") or h.get("id") or "")
+    if _is_local_helper(h):
+        return trf("{0} (Local)", [name])
+    return name
+
+
+def _auto_helper(ready: list[dict]) -> dict | None:
+    if not ready:
+        return None
+    agents = [h for h in ready if h.get("kind", "agent") != "local"]
+    return (agents or ready)[0]
+
+
+def helper_choices(model) -> list[tuple[str, str]]:
+    """(helper_id, display_label) choices for the Ask AI helper drop-down: Automatic first, then
+    every ready CLI agent, then every ready local LLM."""
+    ready = list(model.ai_ready_helpers)
+    agents = [h for h in ready if h.get("kind", "agent") != "local"]
+    locals_ = [h for h in ready if h.get("kind") == "local"]
+    auto = _auto_helper(ready)
+    auto_label = trf("Automatic ({0})", [auto.get("name") or auto.get("id")]) if auto else tr("Automatic")
+    choices: list[tuple[str, str]] = [("", auto_label)]
+    for h in agents + locals_:
+        choices.append((h["id"], _helper_display_label(h)))
+    saved = (model.settings.get("ai_helper") or "").strip()
+    if saved and all(c[0] != saved for c in choices):
+        choices.append((saved, saved))
+    return choices
+
+
 class AskAiPage:
     def __init__(self, model, home):
         self.model = model
@@ -106,6 +141,8 @@ class AskAiPage:
         root.append(scrolled(self.body))
         self.widget = root
 
+        self._helper_choices_sig = None
+        self.helper_bar = self._build_helper_bar()
         self.categories = flow()
         self.instruments = flow(AppSpace.xs)
         self.help_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.xs)
@@ -115,8 +152,8 @@ class AskAiPage:
         self.result = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.md)
         self.token_hint = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self._hint_sig = None
-        for w in (self.token_hint, self.categories, self.instruments, self.help_card, self.context, self.composer,
-                  self.result):
+        for w in (self.helper_bar, self.token_hint, self.categories, self.instruments, self.help_card, self.context,
+                  self.composer, self.result):
             self.body.append(w)
         from ui.suggested_videos import SuggestedVideosCard
         self.videos = SuggestedVideosCard(model, for_song_id=None)
@@ -142,6 +179,81 @@ class AskAiPage:
         GLib.idle_add(lambda: (self.entry.grab_focus(), GLib.SOURCE_REMOVE)[1])
 
     # --- building -------------------------------------------------------------------------------------
+    def _build_helper_bar(self) -> Gtk.Widget:
+        row = Gtk.Box(spacing=AppSpace.sm)
+        row.set_valign(Gtk.Align.CENTER)
+        ic = icon(SPARKLE, 15)
+        ic.add_css_class("chords-accent")
+        row.append(ic)
+        row.append(label(f"{tr('Helper')}:", "chords-dim chords-small chords-strong"))
+        dd = Gtk.DropDown()
+        dd.set_name("ask-ai-helper-select")
+        dd.set_valign(Gtk.Align.CENTER)
+        dd.set_tooltip_text(tr("Choose which AI agent or local LLM Ask AI uses for song lookup, chord checks and "
+                               "practice coaching."))
+        dd.values = []
+        dd.ready = False
+        dd.connect("notify::selected", self._on_helper_selected)
+        self.helper_dropdown = dd
+        row.append(dd)
+        self.helper_refresh_btn = button(None, "view-refresh-symbolic", kind="icon",
+                                         tooltip=tr("Refresh AI agents and local LLMs"),
+                                         on_click=self._refresh_helpers)
+        self.helper_refresh_btn.set_name("ask-ai-helper-refresh")
+        self.helper_refresh_btn.set_valign(Gtk.Align.CENTER)
+        row.append(self.helper_refresh_btn)
+        self.helper_spinner = Gtk.Spinner()
+        self.helper_spinner.set_size_request(16, 16)
+        self.helper_spinner.set_valign(Gtk.Align.CENTER)
+        self.helper_spinner.set_visible(False)
+        row.append(self.helper_spinner)
+        return row
+
+    def _on_helper_selected(self, dd: Gtk.DropDown, _param) -> None:
+        if not getattr(dd, "ready", False) or self.model.ai_busy:
+            return
+        idx = dd.get_selected()
+        values = getattr(dd, "values", [])
+        if not (0 <= idx < len(values)):
+            return
+        chosen = values[idx]
+        saved = (self.model.settings.get("ai_helper") or "").strip()
+        if chosen != saved:
+            self.model.set_setting("ai_helper", chosen)
+
+    def _refresh_helpers(self) -> None:
+        if self.model.ai_busy or self.model.ai_helpers_loading:
+            return
+        self.model.refresh_ai_helpers()
+
+    def _sync_helper_selector(self) -> None:
+        dd = self.helper_dropdown
+        choices = helper_choices(self.model)
+        values = [c[0] for c in choices]
+        labels = [c[1] for c in choices]
+        saved = (self.model.settings.get("ai_helper") or "").strip()
+        target = values.index(saved) if saved in values else 0
+        sig = (tuple(values), tuple(labels))
+        dd.ready = False
+        try:
+            if sig != self._helper_choices_sig:
+                self._helper_choices_sig = sig
+                dd.values = values
+                dd.set_model(Gtk.StringList.new(labels))
+            if dd.get_selected() != target:
+                dd.set_selected(target)
+        finally:
+            dd.ready = True
+        busy = self.model.ai_busy
+        loading = bool(self.model.ai_helpers_loading)
+        dd.set_sensitive(not busy)
+        self.helper_refresh_btn.set_sensitive(not busy and not loading)
+        self.helper_spinner.set_visible(loading)
+        if loading:
+            self.helper_spinner.start()
+        else:
+            self.helper_spinner.stop()
+
     def _fill_static(self) -> None:
         clear(self.categories)
         for cid, ic, name in ASK_AI_CATEGORIES:
@@ -245,7 +357,10 @@ class AskAiPage:
         (this run) and switchable off (Settings › AI › Token hint brings it back)."""
         m = self.model
         helper = m.ai_helper_in_use
-        sig = (m.show_token_hint, helper.get("id") if helper else None)
+        sig = (m.show_token_hint, helper.get("id") if helper else None,
+               helper.get("name") if helper else None,
+               helper.get("kind") if helper else None,
+               helper.get("tokens") if helper else None)
         if sig == self._hint_sig:
             return
         self._hint_sig = sig
@@ -253,7 +368,7 @@ class AskAiPage:
         self.token_hint.set_visible(m.show_token_hint)
         if not m.show_token_hint:
             return
-        local = helper.get("kind") == "local" or helper.get("tokens") == "free"
+        local = _is_local_helper(helper)
         name = helper.get("name") or helper.get("id")
         card = Gtk.Box(spacing=AppSpace.md)
         css(card, "chords-card-accent")
@@ -283,6 +398,7 @@ class AskAiPage:
 
     def refresh(self) -> None:
         m = self.model
+        self._sync_helper_selector()
         self._fill_token_hint()
         running = self.running
         self.loading.set_visible(running)

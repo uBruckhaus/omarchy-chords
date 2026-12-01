@@ -310,6 +310,9 @@ class ChordsApp(Gtk.Application):
         except Exception:  # noqa: BLE001
             self.model.notice(tr("Could not save the setting."))
             return
+        if self.model is not None:
+            self.model._settings_key = None
+            self.model._settings_cache = None
         settings = self.services.settings.read()
         if key == "language":
             configure_language(settings.get("language"))

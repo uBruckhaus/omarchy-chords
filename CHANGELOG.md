@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.1 (2026-12-01)
+
+- **Direct AI Helper & Local LLM selector on the Ask AI page** (`ui/ask_ai_page.py`, `ui/model.py`, `ui/settings_page.py`):
+  - Added a compact **Helper** dropdown (`ask-ai-helper-select`) right at the top of the Ask AI page listing
+    `Automatic (<resolved helper>)`, every ready CLI agent (e.g. Claude Code, Codex, Gemini, pi), and every
+    ready local LLM (`Ollama · <model> (Local)`, `llama.cpp · <model> (Local)`, `LM Studio · <model> (Local)`,
+    `pi · <model> (Local)`).
+  - Added a **Refresh** icon button beside the dropdown to re-probe running local LLMs and installed agents on demand.
+  - Selecting a helper persists `ai_helper` immediately via `model.set_setting("ai_helper", helper_id)`, stays
+    in live sync with Settings › AI, refreshes the token-usage hint banner right away, and stays disabled while
+    an Ask is running (`model.ai_busy`).
+  - Updated all 8 interface languages.
+
 ## 1.4.0 (2026-12-01)
 
 Parity with Maprisma Chords 1.7.0 plus deep-review security, accessibility, contrast and protocol fixes:

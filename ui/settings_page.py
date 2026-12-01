@@ -42,6 +42,7 @@ class ChordsSettingsPage:
         self.ready = False
         self._disposed = False
         self.appearance_dd = None
+        self.ai_helper_dd = None
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         root.add_css_class("chords-page")
         root.append(window_header(tr("Settings"), on_back=home.back, back_tooltip=tr("Back (Esc)")))
@@ -64,20 +65,33 @@ class ChordsSettingsPage:
         theme.on_change(self._theme_hook)
 
     def _sync_appearance(self) -> None:
-        """The Appearance row shows the saved choice (set elsewhere, e.g. the sidebar's light/dark
-        button) without rebuilding the page."""
+        """The Appearance and AI helper rows show the saved choice (set elsewhere, e.g. the sidebar's
+        light/dark button or the Ask AI page) without rebuilding the page."""
+        if self._disposed:
+            return
         dd = self.appearance_dd
-        if self._disposed or dd is None:
-            return
-        want = self.model.settings.get("appearance") or "desktop"
-        values = getattr(dd, "values", [])
-        if want not in values or dd.get_selected() == values.index(want):
-            return
-        dd.ready = False
-        try:
-            dd.set_selected(values.index(want))
-        finally:
-            dd.ready = True
+        if dd is not None:
+            want = self.model.settings.get("appearance") or "desktop"
+            values = getattr(dd, "values", [])
+            if want in values and dd.get_selected() != values.index(want):
+                dd.ready = False
+                try:
+                    dd.set_selected(values.index(want))
+                finally:
+                    dd.ready = True
+        ai_dd = self.ai_helper_dd
+        if ai_dd is not None:
+            want_ai = (self.model.settings.get("ai_helper") or "").strip()
+            ai_values = getattr(ai_dd, "values", [])
+            if want_ai in ai_values and ai_dd.get_selected() != ai_values.index(want_ai):
+                ai_dd.ready = False
+                try:
+                    ai_dd.set_selected(ai_values.index(want_ai))
+                finally:
+                    ai_dd.ready = True
+            elif want_ai not in ai_values and not self._loading:
+                self._helpers = self.model.ai_helpers
+                self._fill_ai(self.model.settings)
 
     def shown(self) -> None:
         """Back on Settings: every row from the saved settings again (the sidebar's light/dark button,
@@ -285,6 +299,7 @@ class ChordsSettingsPage:
             choices.append((saved, saved))
         helper = self._choice("ai_helper", choices, saved)
         helper.set_sensitive(on)
+        self.ai_helper_dd = helper
         box.append(_row(tr("AI agent & LLM"), helper,
                         tr("Choose which AI agent or local LLM Ask AI uses for song lookup, chord checks and practice "
                            "coaching.")))

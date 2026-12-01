@@ -649,7 +649,26 @@ class ChordsModel(ChangeNotifier):
         self._settings_key, self._settings_cache = key, copy.deepcopy(data)
         return data
 
+    def set_setting(self, key: str, value) -> None:
+        """Persist a setting and notify listeners (through ChordsApp.set_setting when attached)."""
+        self._settings_key = None
+        self._settings_cache = None
+        if self.on_setting is not None:
+            self.on_setting(key, value)
+            return
+        try:
+            self.services.settings.set(key, value)
+        except Exception:  # noqa: BLE001
+            self.notice(tr("Could not save the setting."))
+            return
+        self.notify_listeners()
+
     # --- Ask AI: helpers, automatic on, token hint ----------------------------------------------------
+    @property
+    def ai_busy(self) -> bool:
+        """True while any Ask AI request (song lookup, coach, tips or chord check) is running."""
+        return bool(self.asking_ai or self.asking_coach or (self.job is not None and self.job.stage == "ai"))
+
     @property
     def ai_ready_helpers(self) -> list[dict]:
         """The helpers (agents, local LLMs) that can answer now, in plugin_ai's order."""
