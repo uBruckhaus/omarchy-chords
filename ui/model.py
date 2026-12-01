@@ -761,7 +761,7 @@ class ChordsModel(ChangeNotifier):
     def close_token_hint(self, forever: bool = False) -> None:
         self.token_hint_closed = True
         if forever:
-            self.services.settings.set("ai_token_hint", False)
+            self.set_setting("ai_token_hint", False)   # a failed save is a notice, not a crash
         self.refresh()
 
     @fire

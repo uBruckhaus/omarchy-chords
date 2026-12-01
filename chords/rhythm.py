@@ -124,7 +124,11 @@ def _reject_constant(name: str):
 
 
 def _loads(raw: str):
-    return json.loads(raw, parse_constant=_reject_constant)
+    try:
+        return json.loads(raw, parse_constant=_reject_constant)
+    except RecursionError:
+        # deeply nested JSON (a file or download) is malformed input like any other, not a crash
+        raise ValueError("Rhythm JSON is too deeply nested") from None
 
 
 def _pretty(obj) -> str:

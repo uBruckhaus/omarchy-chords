@@ -109,6 +109,20 @@ class AiDefaultsTest(unittest.TestCase):
         self.m.token_hint_closed = False
         self.assertFalse(self.m.show_token_hint, "switched off stays off")
 
+    def test_token_hint_never_again_survives_a_failed_save(self):
+        """1.4.3 Low: "Don't show again" with an unwritable settings file is a notice, not a crash."""
+        self.helpers(AGENT)
+        seen = []
+        self.m.notices.listen(lambda n: seen.append(n.text))
+
+        def broken(key, value):
+            raise PermissionError("read-only settings")
+        self.services.settings.set = broken
+        self.m.close_token_hint(forever=True)      # must not raise
+        self.assertTrue(self.m.token_hint_closed)
+        self.assertFalse(self.m.show_token_hint, "closed for this run even though the save failed")
+        self.assertTrue(seen, "the failed save is reported as a notice")
+
     def test_no_hint_without_a_helper(self):
         self.helpers()
         self.assertFalse(self.m.show_token_hint)

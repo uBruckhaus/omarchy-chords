@@ -23,6 +23,12 @@ Open Lows from the agy reviews of 1.4.2:
   a timed-out agent's whole process group is killed, and a FIFO or foreign run-log lock is skipped instead
   of blocking.
 - CHANGELOG 1.4.1: the example agents name Antigravity CLI instead of Gemini (plugin_ai has no Gemini helper).
+- **Deeply nested JSON is malformed input, not a crash** (`chords/rhythm.py` → `_loads()`,
+  `chords/ai/prompts.py` → `first_json_object()`): a rhythm file or download nested too deeply is refused
+  with the usual "could not import" notice, and such an agent reply counts as "no JSON object".
+- **Ask AI › "Don't show again" survives a settings file that cannot be saved** (`ui/model.py` →
+  `ChordsModel.close_token_hint()` goes through `set_setting()`): a notice instead of an error, and the
+  hint is closed for this run.
 
 ## 1.4.2 (2026-12-01)
 

@@ -111,7 +111,7 @@ def first_json_object(answer: str, max_chars: int = MAX_AI_ANSWER_CHARS) -> dict
             if depth == 0:
                 try:
                     v = _json_loads(s[start:i + 1])
-                except ValueError:
+                except (ValueError, RecursionError):   # malformed or deeply nested agent reply
                     return None
                 return v if isinstance(v, dict) else None
     return None
