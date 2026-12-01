@@ -5,13 +5,14 @@ Chords listen to what your desktop plays: it finds the key, the tempo and the ch
 synced sheet with guitar, piano and bass diagrams. Practice plays the song under scrolling lanes for the
 chords, the beat, the solos and the notation, slower if you like, with an audible count-in and A–B loop. A
 **Tuner** for guitar, violin, bass and ukulele (with Chromatic mode) and a **Rhythm** page with 14 grooves
-and 10 percussion kits help you get ready. Every song stays in your library.
+and 10 percussion kits help you get ready. **Ask AI** answers with the agent or local LLM you pick. Every
+song stays in your library.
 
 Chords is an Omarchy plugin: a guitar icon in the bar opens a normal app window. It is a Python port of
 [Maprisma Chords](https://github.com/maprisma/chords) 1.7.0 with the same features, and it runs on the Python,
 GTK 4 and GStreamer that come with Omarchy, so `omarchy plugin add` is all it needs.
 
-![Chords: Sheet, Practice, Library, Tuner, Rhythm and Notes PDF](preview.png)
+![Chords: Sheet, Practice, Library, Tuner, Rhythm and Ask AI](preview.png)
 
 ## Install
 
@@ -111,15 +112,17 @@ import finds the chords. An import that ends while the window is hidden sends a 
 
 ## Screenshots
 
-Real pages of Chords 1.3.0 (Omarchy's Kanagawa theme), with a synthetic demo song made for these pictures.
+Real pages of Chords 1.4.2, with a synthetic demo song and public-domain songs made for these pictures.
 
 | Sheet | Practice |
 |---|---|
 | ![Sheet: key, tempo, time signature, chord diagrams and the chords bar by bar](docs/screenshots/sheet.png) | ![Practice: big chord, next chord ring, chord, beat, solo and notation lanes](docs/screenshots/practice.png) |
 | **Tuner** | **Rhythm** |
-| ![Tuner: guitar headstock, cents gauge and the strings of the chosen tuning](docs/screenshots/tuner.png) | ![Rhythm: groove wheel, strumming hand and step sequencer](docs/screenshots/rhythm.png) |
+| ![Tuner: ukulele headstock in Chromatic mode, cents gauge and the strings of the chosen tuning](docs/screenshots/tuner.png) | ![Rhythm: groove wheel, strumming hand and step sequencer](docs/screenshots/rhythm.png) |
 | **Library** | **Notes PDF** |
-| ![Library: songs grouped by category, with filters and the Songs / Rhythms switch](docs/screenshots/library.png) | ![Notes PDF: notation and tab of the guitar part](docs/screenshots/notes-pdf.png) |
+| ![Library: import field, filters and the Songs / Rhythms switch](docs/screenshots/library.png) | ![Notes PDF: notation and tab of the guitar part](docs/screenshots/notes-pdf.png) |
+| **Ask AI** | |
+| ![Ask AI: Helper drop-down with a local LLM, token hint and question categories](docs/screenshots/askai.png) | |
 
 ## Requirements
 
@@ -157,7 +160,9 @@ Everything comes with Omarchy; nothing is installed by the plugin.
 - **Ask AI:** it uses an AI agent that is already signed in on this PC (Claude Code, Codex, pi and the
   others listed under *Maintainer notes*) or a local LLM (llama.cpp, Ollama, LM Studio). It is
   **automatic**: on as soon as one of them is ready, until you switch it off in Settings › AI (your choice is
-  kept). Settings › AI lists what was found, with what each helper may do, and lets you pick one.
+  kept). Settings › AI lists what was found, with what each helper may do, and lets you pick one; the Ask AI
+  page has the same choice as a **Helper** drop-down (Automatic, each ready agent, each local LLM) with a
+  Refresh button.
   - Nothing is sent to an AI without a click: Enter in the Library's quick-add field only searches your
     library; the **Ask AI** button asks.
   - The Ask AI page says what a question costs (an online agent's tokens or plan, or free on this PC); the
@@ -222,10 +227,14 @@ executable binaries.
     line break is refused). Off (removed) with Settings › Window › Show in the app launcher.
   - Exports (`ui/model.py` → `export()`, `export_notes()`) only on **Export PDF** / **Export notes PDF…**:
     new 0600 files (`O_EXCL|O_NOFOLLOW`, numbered " (2)" …), never over an existing file or through a link,
-    into `~/Documents/Chords/`, which is made (or set) 0700 and refused when it is a link; F12
+    into `~/Documents/Chords/` (`chords/files.py` → `open_export_folder()`, `write_new_private_at()`): the
+    folder is made 0700 only when missing, an existing one is never chmod'ed but opened with
+    `O_DIRECTORY|O_NOFOLLOW` and refused when it is a link, not yours, or group/world-writable; the files are
+    created relative to that open folder, and a PDF whose `.cho` could not be written is removed again only
+    when it is still the same file (device and inode); F12
     (`screenshots.py`) only on the key, switchable off.
   - Rhythm exports, only on a click: `ui/library_page.py` → `export_rhythm()` (Library › Rhythms ›
-    Export JSON) writes a new 0600 `<name>.rhythm.json` into `~/Documents/Chords/` (folder 0700, numbered
+    Export JSON) writes a new 0600 `<name>.rhythm.json` into `~/Documents/Chords/` (same folder checks, numbered
     " (2)" …, never over an existing file or through a link); `ui/rhythm_page.py` → `export_to_path()`
     (Rhythm › Export) writes the file the desktop's file chooser returned (it asked about replacing): an
     existing entry must be this user's own regular file with one link, and the new content goes to a 0600
@@ -254,14 +263,17 @@ executable binaries.
   printable ASCII characters, no spaces or control characters, also after each redirect), the system's
   certificate check with the host name (SNI). The host's addresses are resolved first (bounded by the
   deadline) and any address that is not public is refused: `is_global` must hold, and loopback, private,
-  link-local, multicast, reserved, documentation, NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), 6to4 and Teredo
-  addresses are refused (an IPv4-mapped address is judged by its IPv4 part; an answer that is no address
+  link-local, multicast, reserved, documentation (incl. `3fff::/20`), NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`),
+  6to4 (incl. the `192.88.99.0/24` relay), Teredo and the IETF protocol block `2001::/23` are refused (an IPv4-mapped address is judged by its IPv4 part; an answer that is no address
   refuses the host). The connection then goes to that checked address (no DNS rebinding), the same for each
   redirect (at most 3). One 15 s deadline covers DNS, connect, TLS handshake, request, status line, headers
   and body: before every read the socket's timeout is set to the time left, and at the deadline a watchdog
   shuts the connection down whatever call is blocking (also inside a TLS handshake or a TLS record), so a
-  server sending one byte at a time still ends at 15 s. Port 0 and a repeated Transfer-Encoding are
-  refused. Headers (and chunked trailers) at most 64 KiB, the body at most 512 KiB, aborted at once. The
+  server sending one byte at a time still ends at 15 s. Port 0 and a repeated Transfer-Encoding or
+  Content-Encoding are refused. Headers (and chunked trailers) at most 64 KiB, the body at most 512 KiB,
+  aborted at once. The request accepts `gzip`; a gzip answer is inflated as a stream and refused as soon as
+  the inflated data passes 512 KiB (also a truncated or corrupt stream or trailing data); any other
+  Content-Encoding is refused. The
   answer is data: strict JSON schema check, at most 100 presets, names and texts clipped, then saved into
   the rhythms folder off the window's main loop. The four starter packs are built
   in and download nothing; the same packs are also at `https://maprisma.com/chords/rhythms/` for both apps.
@@ -275,9 +287,13 @@ executable binaries.
 - **Sound output** (engine process, `engine/tone.py`, `engine/rhythm.py`): reference tones and the rhythm
   player synthesize their sound in Python and play it through GStreamer (`appsrc ! audioconvert !
   audioresample ! autoaudiosink`). No sample files are shipped or loaded; tempo, bars, swing and tone
-  length/frequency are clamped (e.g. 240 BPM, 12 beats per bar, tones at most 5 s).
+  length/frequency are clamped (e.g. 240 BPM, 12 beats per bar, tones at most 5 s). The Sheet's chord
+  preview (speaker icon) and Practice's count-in clicks use the same one-hit preview (`ui/model.py` →
+  `preview_chord_freqs()`, `preview_count_in_click()`; at most 6 frequencies, each 25–2000 Hz), only on a
+  click or while Practice counts in.
 - **Local LLMs** (`plugin_ai.py` → `helpers()`, `local_http()`): when the window starts and on
-  Settings › AI › Refresh, Chords asks `127.0.0.1` / `::1` on ports 8080 (llama-server), 11434 (Ollama) and
+  Settings › AI › Refresh or the Ask AI page's Refresh button (`ui/ask_ai_page.py` → `_refresh_helpers()`,
+  not while a question runs), Chords asks `127.0.0.1` / `::1` on ports 8080 (llama-server), 11434 (Ollama) and
   1234 (LM Studio) for their model lists, and sends a question there only when you ask. A port is used only
   when every socket listening on it belongs to you or to a system service (owner from `/proc/net/tcp` and
   `tcp6`); another account's listener makes it unused. Plain loopback HTTP without a proxy, one deadline per
@@ -319,9 +335,10 @@ executable binaries.
   loaded). Without that package nothing changes for installation; the built-in classifier is used.
 - **Standard installation:** no manual step. `omarchy plugin add` gives a working plugin with the packages
   listed under *Requirements*; the optional ones only improve instrument detection or enable Ask AI.
-- **preview.png** and `docs/screenshots/` are real renders of the Chords 1.3.0 window (GTK's own snapshot of
-  the window on a private offscreen display) with a synthetic demo song; the Notes PDF is page 1 of a real
-  export of that song.
+- **preview.png** and `docs/screenshots/` are real renders of the Chords 1.4.2 window (GTK's own snapshot of
+  the window on a private offscreen display) with a synthetic demo song and public-domain songs; the Ask AI
+  helper list shows example helpers, and the Tuner shows an injected pitch (no microphone was used). The Notes
+  PDF is page 1 of a real export of the 1.3.0 demo song.
 
 ## Development
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.2 (2026-12-01)
+
+Listing and documentation update, no behaviour change:
+
+- New `preview.png` and `docs/screenshots/` (Sheet with the chord preview, Practice, Library, Tuner in Chromatic
+  mode with a ukulele, Rhythm, Ask AI with the Helper drop-down) and a new manifest description that names the
+  tuner modes and the Ask AI helper choice.
+- README: the Ask AI page's Helper drop-down and Refresh button, the export folder checks (an existing folder is
+  never chmod'ed; links, other owners and group/world-writable folders are refused; files are created relative to
+  the open folder), gzip answers of rhythm-pack downloads (inflated with the same 512 KiB cap), the extra refused
+  address ranges, and the Sheet's chord preview / Practice count-in clicks under *Sound output*.
+
 ## 1.4.1 (2026-12-01)
 
 - **Direct AI Helper & Local LLM selector on the Ask AI page** (`ui/ask_ai_page.py`, `ui/model.py`, `ui/settings_page.py`):
