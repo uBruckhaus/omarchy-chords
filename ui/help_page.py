@@ -236,7 +236,7 @@ def paint_capo(cr, w, h, t, s):
     _rrect(cr, rx - 39, h * .32 - 15, 78, 30, 8)
     cr.fill()
     _text(cr, "F#m", rx, h * .32, s["on_surface_variant"] if easy else s["on_primary"], 13)
-    _text(cr, "↓", rx, h * .51, s["primary"], 14)
+    _text(cr, "↓", rx, h * .51, s.get("primary_text", s["primary"]), 14)
     _c(cr, s["primary"] if easy else s["surface_container_high"])
     _rrect(cr, rx - 39, h * .70 - 15, 78, 30, 8)
     cr.fill()
@@ -277,7 +277,7 @@ def paint_sheet(cr, w, h, t, s):
     cr.set_line_width(1.4)
     _rrect(cr, rx - 36, h * .36 - 16, 72, 32, 8)
     cr.stroke()
-    _text(cr, "PDF", rx, h * .36, s["primary"], 12)
+    _text(cr, "PDF", rx, h * .36, s.get("primary_text", s["primary"]), 12)
     _c(cr, s["surface_container_highest"])
     _rrect(cr, rx - 36, h * .66 - 14, 72, 28, 8)
     cr.fill()
@@ -324,7 +324,8 @@ def paint_rhythm(cr, w, h, t, s):
             _c(cr, s["surface_container_highest"])
         cr.arc(px, py, r, 0, 2 * math.pi)
         cr.fill()
-        _text(cr, str(b + 1), px, py, s["on_primary"] if on else s["on_surface"], 9.5)
+        on_fg = s.get("on_tertiary", theme.on_color(s["tertiary"])) if is_one else s["on_primary"]
+        _text(cr, str(b + 1), px, py, on_fg if on else s["on_surface"], 9.5)
     _text(cr, "5/4", wheel_cx, cy, s["on_surface"], 11)
 
     right_left = w * .50
@@ -360,6 +361,69 @@ def paint_rhythm(cr, w, h, t, s):
         cr.fill()
 
 
+def paint_tuner(cr, w, h, t, s):
+    """7. Tuner: mini semicircular cents gauge with a settling needle and string pills."""
+    cx, cy = w * .34, h * .76
+    r = min(h * .58, w * .26)
+    sweep = math.pi * .82
+    start_a = -math.pi * .5 - sweep * .5
+    run = s.get("running", s["primary"])
+    on_run = s.get("on_running", theme.on_color(run))
+
+    # Track arc
+    cr.set_line_cap(1)
+    _c(cr, s["outline_variant"], .55)
+    cr.set_line_width(6.0)
+    cr.arc(cx, cy, r, start_a, start_a + sweep)
+    cr.stroke()
+
+    # In-tune green sweet spot
+    sweet = sweep * .12
+    _c(cr, run, .85)
+    cr.set_line_width(7.5)
+    cr.arc(cx, cy, r, -math.pi * .5 - sweet, -math.pi * .5 + sweet)
+    cr.stroke()
+
+    # Oscillating needle settling into tune
+    cents = math.sin(t * 2 * math.pi * 2) * (1.0 - 0.72 * (0.5 + 0.5 * math.sin(t * 2 * math.pi)))
+    in_tune = abs(cents) < 0.14
+    needle_a = -math.pi * .5 + cents * (sweep * .45)
+    col = run if in_tune else s["primary"]
+    _line(cr, cx, cy, cx + math.cos(needle_a) * (r - 2), cy + math.sin(needle_a) * (r - 2), col, 2.5)
+    _c(cr, col)
+    cr.arc(cx, cy, 4.5, 0, 2 * math.pi)
+    cr.fill()
+    _text(cr, "A2", cx, cy + 16, run if in_tune else s.get("primary_text", s["primary"]), 12)
+
+    # Right side: 6 string pills with active string glowing
+    right_x = w * .60
+    right_w = w - right_x - 16
+    labels = ("E2", "A2", "D3", "G3", "B3", "E4")
+    active = int(t * 6) % 6
+    cw = (right_w - 12) / 3
+    for i, name in enumerate(labels):
+        col_i, row_i = i % 3, i // 3
+        px = right_x + col_i * (cw + 6)
+        py = h * .24 + row_i * 36
+        on = i == active
+        tuned = i < active
+        if on:
+            _c(cr, run if in_tune else s["primary"])
+        elif tuned:
+            _c(cr, run, .24)
+        else:
+            _c(cr, s["surface_container_highest"])
+        _rrect(cr, px, py, cw, 26, 6)
+        cr.fill()
+        if not on:
+            _c(cr, s["outline_variant"])
+            cr.set_line_width(1.0)
+            _rrect(cr, px, py, cw, 26, 6)
+            cr.stroke()
+        fg = (on_run if in_tune else s["on_primary"]) if on else s["on_surface"]
+        _text(cr, name, px + cw / 2, py + 13, fg, 10)
+
+
 class _Preview(Gtk.DrawingArea):
     def __init__(self, page: "HelpPage", painter):
         super().__init__()
@@ -379,13 +443,14 @@ class _Preview(Gtk.DrawingArea):
 def SHORTCUTS() -> tuple:  # noqa: N802 - a table, built in the language in effect
     """Every key Chords has (the Help card and Ctrl+?)."""
     return (
-        (tr("Space"), tr("Play or pause Practice")),
+        (tr("Space"), tr("Play or pause Practice, or toggle Tuner mic")),
         ("← / →", tr("Jump to the previous or next chord")),
         ("P / N", tr("Jump to the previous or next phrase")),
         ("[ / ]", tr("5 % slower or faster (also − / +)")),
         ("L", tr("Set loop start A, then end B, then clear it")),
         (tr("Shift+L"), tr("Clear the loop")),
-        (tr("Home") + " / R", tr("Restart (from A when a loop is set)")),
+        (tr("Home") + " / R", tr("Restart Practice (or replay reference tone on Tuner)")),
+        ("1…6", tr("Pluck a reference string (on the Tuner page)")),
         ("T", tr("Tap tempo (on the Rhythm page)")),
         (tr("Shift+drag"), tr("Loop the chords dragged over (on a Timeline lane)")),
         (tr("Ctrl+O"), tr("Open an audio file or chord sheet")),
@@ -397,7 +462,7 @@ def SHORTCUTS() -> tuple:  # noqa: N802 - a table, built in the language in effe
         ("Ctrl+?", tr("Show the keyboard shortcuts")),
         ("F12", tr("Save a screenshot")),
         ("Ctrl+W", tr("Hide the window")),
-        (tr("Esc"), tr("Close dialog, go back or hide window")),
+        (tr("Esc"), tr("Close dialog, stop auto-scroll, go back or hide window")),
     )
 
 
@@ -431,11 +496,14 @@ class HelpPage:
                 "flute, keys) and notation scroll under the play line, with optional bass and drums cards. Stack or "
                 "split side by side."), paint_timeline),
             ("media-playlist-repeat-symbolic", tr("Slow down and loop tricky bars"),
-             tr("Practise at 50 % or 75 % speed without changing the pitch, drag the lanes to scrub, and set an A–B "
+             tr("Practise at 40 %–120 % speed without changing the pitch, drag the lanes to scrub, and set an A–B "
                 "loop over hard transitions."), paint_loop),
             ("starred-symbolic", tr("Easy capo and transpose"),
              tr("Turn on Easy to pick a capo that replaces hard barre chords with simple open shapes — the song still "
                 "sounds in its original key."), paint_capo),
+            ("audio-input-microphone-symbolic", tr("Tune guitar, violin, bass and ukulele"),
+             tr("Use your microphone for live pitch detection or tap any peg to hear a reference tone, with preset "
+                "tunings, Chromatic mode and adjustable A4 concert pitch."), paint_tuner),
             ("audio-x-generic-symbolic", tr("Practise rhythms, grooves and strumming"),
              tr("Train timing with built-in grooves (3/4, 4/4, 5/4, 6/8, 7/8), extract rhythms from songs, generate "
                 "patterns with Ask AI, import web packs, or build your own in the 5-lane sequencer with Tap Tempo and "

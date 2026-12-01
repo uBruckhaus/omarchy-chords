@@ -291,7 +291,8 @@ class SequencerTest(unittest.TestCase):
 
 class ValidationTest(unittest.TestCase):
     def test_start_parameters(self):
-        c = rhythm.parse_start({"bpm": 90, "beats_per_bar": 7, "beat_unit": 8, "subdivision": 3, "swing": 0.65,
+        self.assertEqual(rhythm.MAX_SWING, 0.5)
+        c = rhythm.parse_start({"bpm": 90, "beats_per_bar": 7, "beat_unit": 8, "subdivision": 3, "swing": 0.5,
                                 "count_in_bars": 2, "volume": 0.4, "ramp_bars": 4, "ramp_step_bpm": 5,
                                 "ramp_max_bpm": 140, "mutes": {"strum": True}, "chord_freqs": [110, 220],
                                 "steps": [{"strum": "U", "kick": True, "click": 0.3}, {"strum": ""}, {}]})
@@ -319,6 +320,7 @@ class ValidationTest(unittest.TestCase):
             {"bpm": 120, "steps": [{}], "beats_per_bar": 4.5},
             {"bpm": 120, "steps": [{}], "beat_unit": 6},
             {"bpm": 120, "steps": [{}], "subdivision": 5},
+            {"bpm": 120, "steps": [{}], "swing": 0.55},
             {"bpm": 120, "steps": [{}], "swing": 0.7},
             {"bpm": 120, "steps": [{}], "count_in_bars": 3},
             {"bpm": 120, "steps": [{}], "volume": 1.5},

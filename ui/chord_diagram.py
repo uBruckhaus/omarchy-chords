@@ -198,6 +198,7 @@ LIGHT_SCHEME = {
 def _from_shell_palette(p: dict, dark: bool) -> dict:
     """ui/theme.py's palette (background, foreground, accent, muted, …) as the Material-like keys
     the painters were written for."""
+    from ui.theme import on_color
     bg = p.get("background") or ("#13181a" if dark else "#fbfaf8")
     fg = p.get("foreground") or ("#d6dadc" if dark else "#1c1f21")
     accent = p.get("accent") or ("#d9a066" if dark else "#b5651d")
@@ -206,15 +207,18 @@ def _from_shell_palette(p: dict, dark: bool) -> dict:
     high = p.get("surface_high") or lerp_color(bg, fg, .12)
     outline = p.get("outline") or lerp_color(fg, bg, .6)
     red = p.get("red") or "#e06c75"
+    green = p.get("green") or "#8fbf8f"
     return {
         "brightness": "dark" if dark else "light",
         "primary": accent,
-        "on_primary": bg if dark else "#ffffff",
+        "on_primary": on_color(accent),
+        "primary_text": p.get("accent_text") or accent,
         "secondary": muted,
-        "on_secondary": bg,
+        "on_secondary": on_color(muted),
         "secondary_container": p.get("selection") or high,
         "on_secondary_container": fg,
-        "tertiary": p.get("green") or "#8fbf8f",
+        "tertiary": green,
+        "on_tertiary": on_color(green),
         "surface": bg,
         "on_surface": fg,
         "on_surface_variant": muted,
@@ -225,6 +229,7 @@ def _from_shell_palette(p: dict, dark: bool) -> dict:
         "outline": outline,
         "outline_variant": lerp_color(outline, bg, .45),
         "error": red,
+        "on_error": on_color(red),
         "error_container": lerp_color(red, bg, .75),
         "on_error_container": fg,
         "fresh": p.get("yellow") or p.get("orange") or "#c88800",

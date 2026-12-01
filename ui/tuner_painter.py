@@ -17,6 +17,7 @@ import cairo
 
 from chords.theory import NoteNaming
 from chords.tuner import IN_TUNE_TOLERANCE_CENTS, TunerDirection, TunerInstrument, TuningPreset
+from ui import theme
 from ui.chord_diagram import (
     color_scheme,
     draw_text,
@@ -54,6 +55,10 @@ class InstrumentStageGeometry:
             self.nut_y = h * 0.56
             self.head_top_y = h * 0.10
             self.neck_half_w = _safe_clamp(min(w * 0.095, h * 0.088), 16.0, min(58.0, w * 0.18))
+        elif instrument == TunerInstrument.ukulele:
+            self.nut_y = h * 0.52
+            self.head_top_y = h * 0.10
+            self.neck_half_w = _safe_clamp(min(w * 0.120, h * 0.105), 18.0, min(68.0, w * 0.20))
         elif instrument == TunerInstrument.bass:
             self.nut_y = h * 0.54
             self.head_top_y = h * 0.09
@@ -86,14 +91,24 @@ class InstrumentStageGeometry:
         self.peg_is_left: list[bool] = []
 
         head_h = self.nut_y - self.head_top_y
-        if instrument == TunerInstrument.guitar:
-            head_hw = _safe_clamp(self.neck_half_w * 1.48, 30.0, min(126.0, w * 0.30))
-            peg_out = _safe_clamp(head_hw + 34.0, head_hw + 14.0, w * 0.40)
-            rows = (
-                self.nut_y - head_h * 0.24,
-                self.nut_y - head_h * 0.54,
-                self.nut_y - head_h * 0.82,
+        if instrument in (TunerInstrument.guitar, TunerInstrument.ukulele):
+            head_hw = _safe_clamp(
+                self.neck_half_w * (1.36 if instrument == TunerInstrument.ukulele else 1.48),
+                26.0,
+                min(110.0 if instrument == TunerInstrument.ukulele else 126.0, w * 0.30),
             )
+            peg_out = _safe_clamp(head_hw + 32.0, head_hw + 14.0, w * 0.40)
+            if instrument == TunerInstrument.ukulele:
+                rows = (
+                    self.nut_y - head_h * 0.30,
+                    self.nut_y - head_h * 0.72,
+                )
+            else:
+                rows = (
+                    self.nut_y - head_h * 0.24,
+                    self.nut_y - head_h * 0.54,
+                    self.nut_y - head_h * 0.82,
+                )
             half = (self.string_count + 1) // 2
             for i in range(self.string_count):
                 left = i < half
@@ -194,14 +209,18 @@ class TunerAnimState:
         self.voiced: bool = False
 
 
-def _state_color(direction: TunerDirection | None, scheme: dict, tuned_color) -> tuple[float, float, float, float]:
+def _state_hex(direction: TunerDirection | None, scheme: dict, tuned_color: str) -> str:
     if direction == TunerDirection.in_tune:
-        return rgba(tuned_color)
+        return tuned_color
     if direction == TunerDirection.flat:
-        return rgba(FLAT_COLOR)
+        return FLAT_COLOR
     if direction == TunerDirection.sharp:
-        return rgba(SHARP_COLOR)
-    return rgba(scheme["primary"])
+        return SHARP_COLOR
+    return scheme["primary"]
+
+
+def _state_color(direction: TunerDirection | None, scheme: dict, tuned_color) -> tuple[float, float, float, float]:
+    return rgba(_state_hex(direction, scheme, tuned_color))
 
 
 def _headstock_path(cr: cairo.Context, g: InstrumentStageGeometry) -> None:
@@ -212,8 +231,12 @@ def _headstock_path(cr: cairo.Context, g: InstrumentStageGeometry) -> None:
     cx = g.cx
 
     cr.new_path()
-    if g.instrument == TunerInstrument.guitar:
-        hw = _safe_clamp(nw * 1.48, 30.0, min(126.0, g.width * 0.30))
+    if g.instrument in (TunerInstrument.guitar, TunerInstrument.ukulele):
+        hw = _safe_clamp(
+            nw * (1.36 if g.instrument == TunerInstrument.ukulele else 1.48),
+            26.0,
+            min(110.0 if g.instrument == TunerInstrument.ukulele else 126.0, g.width * 0.30),
+        )
         cr.move_to(cx - nw, nut)
         cr.curve_to(cx - nw * 1.15, nut - h * 0.14, cx - hw, nut - h * 0.22, cx - hw * 0.96, nut - h * 0.52)
         cr.curve_to(cx - hw * 0.94, top + h * 0.14, cx - hw * 0.88, top + h * 0.04, cx - hw * 0.64, top + 4.0)
@@ -302,7 +325,8 @@ def draw_instrument_stage(
     active_idx = anim.active_string if anim.active_string is not None else (
         playing_string if playing_string is not None else locked_string
     )
-    active_rgba = _state_color(anim.direction if anim.voiced else None, sc, tuned_col)
+    active_hex = _state_hex(anim.direction if anim.voiced else None, sc, tuned_col)
+    active_rgba = rgba(active_hex)
 
     cr.save()
     cr.rectangle(0, 0, width, height)
@@ -354,6 +378,8 @@ def draw_instrument_stage(
 
     if instrument == TunerInstrument.guitar:
         wood = ("#6b422b", "#47291a", "#28150c", "#231915") if dark else ("#8a583b", "#613a24", "#3e2213", "#32241e")
+    elif instrument == TunerInstrument.ukulele:
+        wood = ("#9f6334", "#72411d", "#45240e", "#2b1d15") if dark else ("#c5844c", "#955b2c", "#623716", "#3d2a1f")
     elif instrument == TunerInstrument.violin:
         wood = ("#b56a28", "#844112", "#4a1f06", "#1a191c") if dark else ("#cc7d32", "#9c5118", "#5d2a09", "#222024")
     else:
@@ -394,7 +420,7 @@ def draw_instrument_stage(
     cr.stroke()
 
     # Instrument-specific carved headstock details.
-    if instrument == TunerInstrument.guitar:
+    if instrument in (TunerInstrument.guitar, TunerInstrument.ukulele):
         cr.set_source_rgba(0.0, 0.0, 0.0, 0.10)
         cr.set_line_width(1.0)
         for k in range(-2, 3):
@@ -402,18 +428,19 @@ def draw_instrument_stage(
             cr.move_to(gx, g.head_top_y + 14.0)
             cr.line_to(gx * 0.96 + g.cx * 0.04, g.nut_y - 4.0)
             cr.stroke()
-        # Truss-rod bell cover.
-        cr.new_path()
-        cr.move_to(g.cx, g.nut_y - 28.0)
-        cr.curve_to(g.cx + 9.0, g.nut_y - 18.0, g.cx + 11.0, g.nut_y - 10.0, g.cx + 10.0, g.nut_y - 3.0)
-        cr.line_to(g.cx - 10.0, g.nut_y - 3.0)
-        cr.curve_to(g.cx - 11.0, g.nut_y - 10.0, g.cx - 9.0, g.nut_y - 18.0, g.cx, g.nut_y - 28.0)
-        cr.close_path()
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.36)
-        cr.fill_preserve()
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.16)
-        cr.set_line_width(0.8)
-        cr.stroke()
+        if instrument == TunerInstrument.guitar:
+            # Truss-rod bell cover.
+            cr.new_path()
+            cr.move_to(g.cx, g.nut_y - 28.0)
+            cr.curve_to(g.cx + 9.0, g.nut_y - 18.0, g.cx + 11.0, g.nut_y - 10.0, g.cx + 10.0, g.nut_y - 3.0)
+            cr.line_to(g.cx - 10.0, g.nut_y - 3.0)
+            cr.curve_to(g.cx - 11.0, g.nut_y - 10.0, g.cx - 9.0, g.nut_y - 18.0, g.cx, g.nut_y - 28.0)
+            cr.close_path()
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.36)
+            cr.fill_preserve()
+            cr.set_source_rgba(1.0, 1.0, 1.0, 0.16)
+            cr.set_line_width(0.8)
+            cr.stroke()
     elif instrument == TunerInstrument.violin:
         box_top = g.head_top_y + (g.nut_y - g.head_top_y) * 0.34
         box_w = g.neck_half_w * 0.62
@@ -511,6 +538,9 @@ def draw_instrument_stage(
         elif instrument == TunerInstrument.violin:
             base_w = 1.8 - frac * 0.75
             idle_hex = "#c8cdd6" if i == 0 else ("#e6c875" if i == 3 else "#d9dfe8")
+        elif instrument == TunerInstrument.ukulele:
+            base_w = 2.0 - abs(frac - 0.33) * 0.5
+            idle_hex = "#efe9dd"
         else:
             base_w = 2.5 - frac * 1.35
             idle_hex = "#d8a86c" if i < 3 else "#dce3ec"
@@ -682,7 +712,7 @@ def draw_instrument_stage(
                 cue_x = _safe_clamp(peg_x - cue_w * 0.5, 4.0, max(4.0, width - cue_w - 4.0))
                 cue_y = max(4.0, peg_y - arc_r - cue_h - 4.0)
                 fill_rrect(cr, cue_x, cue_y, cue_w, cue_h, cue_h * 0.5, active_rgba)
-                draw_text(cr, cue, cue_x + 5.0, cue_y + 2.0, 10.0, "#ffffff", bold=True)
+                draw_text(cr, cue, cue_x + 5.0, cue_y + 2.0, 10.0, theme.on_color(active_hex), bold=True)
 
         # Animated peg handle.
         tilt = (anim.peg_angle * 0.42) if (is_active and not reduced) else 0.0
@@ -703,7 +733,7 @@ def draw_instrument_stage(
         pill_x = _safe_clamp(pill_x, 4.0, max(4.0, width - pill_w - 4.0))
         pill_y = peg_y - pill_h * 0.5
         badge_col = active_rgba if is_active else (rgba(tuned_col) if is_tuned else rgba(sc["surface_container_highest"]))
-        txt_col = "#ffffff" if (is_active or is_tuned) else sc["on_surface"]
+        txt_col = theme.on_color(active_hex) if is_active else (theme.on_color(tuned_col) if is_tuned else sc["on_surface"])
         fill_rrect(cr, pill_x, pill_y, pill_w, pill_h, pill_h * 0.5, badge_col)
         if not is_active and not is_tuned:
             stroke_rrect(cr, pill_x, pill_y, pill_w, pill_h, pill_h * 0.5, sc["outline_variant"], 1.0)
@@ -743,7 +773,7 @@ def _draw_peg_handle(
     is_tuned: bool,
     accent: tuple[float, float, float, float],
 ) -> None:
-    if instrument == TunerInstrument.guitar:
+    if instrument in (TunerInstrument.guitar, TunerInstrument.ukulele):
         gpat = cairo.LinearGradient(-7.0, -11.0, 7.0, 11.0)
         if is_active:
             gpat.add_color_stop_rgba(0.0, *lerp_color(accent, "#ffffff", 0.35))

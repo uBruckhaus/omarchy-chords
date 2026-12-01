@@ -55,7 +55,7 @@ TONE_RATE = 48000
 CHUNK_S = 0.010
 AHEAD_S = 0.060
 SINK_ENV = "CHORDS_ENGINE_AUDIO_SINK"
-INSTRUMENTS = ("guitar", "violin", "bass")
+INSTRUMENTS = ("guitar", "violin", "bass", "ukulele")
 
 _TWO_PI = 2.0 * math.pi
 
@@ -230,6 +230,13 @@ def guitar(hz: float, secs: float, rate: int) -> array:
     return x
 
 
+def ukulele(hz: float, secs: float, rate: int) -> array:
+    """Ukulele: a bright, quick-decaying nylon plucked string."""
+    x = karplus_strong(hz, secs, rate, 0.72, 2.2, False, 0x5EED_4C4E)
+    envelope(x, int(0.004 * rate), int(END_FADE_S * rate))
+    return x
+
+
 def synthesize(instrument: str, hz: float, secs: float, rate: int = TONE_RATE) -> array:
     """One reference note, mono at ``rate``, peak :data:`TONE_PEAK`, exactly
     ``round(secs · rate)`` samples long."""
@@ -239,6 +246,8 @@ def synthesize(instrument: str, hz: float, secs: float, rate: int = TONE_RATE) -
         x = bass(hz, secs, rate)
     elif instrument == "guitar":
         x = guitar(hz, secs, rate)
+    elif instrument == "ukulele":
+        x = ukulele(hz, secs, rate)
     else:
         raise ValueError(f"unknown instrument {instrument!r}")
     normalize(x, TONE_PEAK)

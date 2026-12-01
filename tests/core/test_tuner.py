@@ -14,6 +14,7 @@ from chords.tuner import (
     TunerInstrument,
     default_preset_for,
     hz_to_midi_float,
+    match_chromatic,
     match_preset_string,
     midi_to_hz,
     preset_by_id,
@@ -35,6 +36,42 @@ class TunerCoreTests(unittest.TestCase):
         b5 = preset_by_id("bass_standard_5")
         self.assertEqual([s.label() for s in b5.strings], ["B0", "E1", "A1", "D2", "G2"])
         self.assertAlmostEqual(b5.strings[0].hz(), 30.8677, places=2)
+
+        u = default_preset_for(TunerInstrument.ukulele)
+        self.assertEqual([s.label() for s in u.strings], ["G4", "C4", "E4", "A4"])
+        self.assertEqual([s.string_number for s in u.strings], [4, 3, 2, 1])
+
+        ul = preset_by_id("ukulele_low_g")
+        self.assertEqual([s.label() for s in ul.strings], ["G3", "C4", "E4", "A4"])
+        self.assertAlmostEqual(ul.strings[0].hz(), 196.0, places=1)
+
+    def test_chromatic_matching_across_full_range(self):
+        # Exact A4 (440 Hz)
+        m = match_chromatic(hz=440.0)
+        self.assertIsNotNone(m)
+        assert m is not None
+        self.assertEqual(m.detected_midi, 69)
+        self.assertEqual(m.string.index, -1)
+        self.assertEqual(m.direction, TunerDirection.in_tune)
+        self.assertAlmostEqual(m.cents, 0.0, places=2)
+
+        # Low B0 (30.87 Hz) slightly flat, and high F6 (1396.9 Hz) slightly sharp
+        low_hz = midi_to_hz(23) * (2.0 ** (-15.0 / 1200.0))
+        low = match_chromatic(hz=low_hz)
+        assert low is not None
+        self.assertEqual(low.detected_midi, 23)
+        self.assertEqual(low.direction, TunerDirection.flat)
+        self.assertAlmostEqual(low.cents, -15.0, places=1)
+
+        hi_hz = midi_to_hz(89) * (2.0 ** (12.0 / 1200.0))
+        hi = match_chromatic(hz=hi_hz)
+        assert hi is not None
+        self.assertEqual(hi.detected_midi, 89)
+        self.assertEqual(hi.direction, TunerDirection.sharp)
+        self.assertAlmostEqual(hi.cents, 12.0, places=1)
+
+        self.assertIsNone(match_chromatic(hz=0.0))
+        self.assertIsNone(match_chromatic(hz=math.nan))
 
     def test_note_naming_conventions(self):
         g = default_preset_for(TunerInstrument.guitar)
@@ -89,6 +126,7 @@ class TunerCoreTests(unittest.TestCase):
         self.assertEqual(SETTING_DEFAULTS["tuner_a4_hz"], 440)
         self.assertTrue(SettingsStore.valid("timeline_beat", True))
         self.assertTrue(SettingsStore.valid("tuner_instrument", "violin"))
+        self.assertTrue(SettingsStore.valid("tuner_instrument", "ukulele"))
         self.assertFalse(SettingsStore.valid("tuner_instrument", "banjo"))
         self.assertTrue(SettingsStore.valid("tuner_a4_hz", 442))
         self.assertFalse(SettingsStore.valid("tuner_a4_hz", 400))

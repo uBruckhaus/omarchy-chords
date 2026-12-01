@@ -391,7 +391,7 @@ class SynthesisTest(unittest.TestCase):
                     self.assertTrue(abs(x[0]) < 0.02 and abs(x[-1]) < 0.02, f"{inst} {hz} edges")
         self.assertEqual(len(tone.synthesize("violin", 440.0, 1.0, 44100)), 44100)
         with self.assertRaises(ValueError):
-            tone.synthesize("ukulele", 440.0, 1.0)
+            tone.synthesize("kazoo", 440.0, 1.0)
 
     def test_dominant_frequency_is_the_requested_note(self):
         for inst in tone.INSTRUMENTS:
@@ -786,7 +786,7 @@ class EngineTunerToneTest(unittest.TestCase):
     def test_play_tone_validation(self):
         h = self.harness()
         bad = [{}, {"hz": 24.9}, {"hz": 2000.1}, {"hz": "440"}, {"hz": None}, {"hz": True},
-               {"hz": 440, "instrument": "ukulele"}, {"hz": 440, "instrument": 5},
+               {"hz": 440, "instrument": "kazoo"}, {"hz": 440, "instrument": 5},
                {"hz": 440, "duration": 0.19}, {"hz": 440, "duration": 5.01}, {"hz": 440, "duration": "2"}]
         for rid, params in enumerate(bad, 1):
             h.send({"id": rid, "cmd": "play_tone", **params})

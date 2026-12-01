@@ -105,7 +105,7 @@ _CHOICES = {
     "paper": {"a4", "letter"},
     "library_sort": {"added", "title", "lastPlayed"},
     "chord_mode": {"guitar", "piano", "bass"},
-    "tuner_instrument": {"guitar", "violin", "bass"},
+    "tuner_instrument": {"guitar", "violin", "bass", "ukulele"},
     "note_capture": {"standard", "high", "max"},
     "practice_speed_range": {"normal", "wide"},
     "library_group": {"none", "artist", "style", "category"},

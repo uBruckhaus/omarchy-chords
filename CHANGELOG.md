@@ -1,5 +1,47 @@
 # Changelog
 
+## 1.4.0 (2026-12-01)
+
+Parity with Maprisma Chords 1.7.0 plus deep-review security, accessibility, contrast and protocol fixes:
+
+- **Audible Chord Preview ("Hear this chord")** on Sheet (`ui/sheet_page.py`, `ui/model.py`): clicking the
+  speaker button in the chord fingering preview strums the displayed voicing (respecting capo, transpose,
+  Open/Barre voicing, piano/bass chord tones, and concert pitch A4) through the engine.
+- **Audible Practice Count-In** (`ui/practice_page.py`, `ui/model.py`): each count-in beat plays a woodblock
+  click (accented on beat 1, regular click on beats 2..N) before playback begins.
+- **Chromatic Mode + Ukulele in Tuner** (`chords/tuner.py`, `engine/tone.py`, `ui/tuner_page.py`,
+  `ui/tuner_painter.py`): added **Ukulele** (Standard `G4 C4 E4 A4` + Low-G `G3 C4 E4 A4`) with a 2+2
+  headstock and nylon reference tone, plus a **Chromatic** toggle alongside `Auto` that tracks any pitch
+  across the full 28–1400 Hz range.
+- **Hands-Free Sheet Auto-Scroll** (`ui/sheet_page.py`): compact **Auto-scroll** toggle and speed selector
+  (`Slow`, `Medium`, `Fast`) in the Sheet toolbar; smoothly advances the sheet and stops automatically on
+  manual scroll, Esc, editing, switching songs or leaving the page.
+- **Engine & protocol parity:** raised engine stdin `MAX_LINE` from 64 KiB to 2 MiB (`engine/protocol.py`)
+  so 30–120 minute songs work without truncation, and aligned Rhythm `MAX_SWING` to `0.5` (`engine/rhythm.py`).
+- **Security & export hardening:**
+  - Export folder handling (`chords/files.py`, `ui/model.py`, `ui/library_page.py`, `ui/notes_pdf.py`) no
+    longer silently `chmod 700`s existing user directories; opens with `O_DIRECTORY | O_NOFOLLOW`, verifies
+    owner UID and non-group/world-writable mode via `fstat` (refusing shared directories with an actionable
+    `chmod 700` message), uses a bounded `O_EXCL` retry loop, rolls back `.pdf` via `dir_fd` + inode check
+    if companion `.cho` creation fails, and strips `\x7f-\x9f` and invisible/bidi characters (e.g. U+202E)
+    consistently while keeping spaces and UTF-8 letters.
+  - Rhythm-pack URL downloads (`chords/rhythm.py`) add bounded streaming gzip decompression (512 KiB cap on
+    both wire and inflated bytes; unknown `Content-Encoding` rejected), block `192.88.99.0/24`, `2001::/23`
+    and `3fff::/20`, and send `User-Agent: OmarchyChords/1.4`.
+  - Fixed `ui_util.clipboard_text()` returning `""` instead of `None` on oversized (> 8 KiB) clipboards.
+  - Gated `CHORDS_NOTIFY_LOG` on `self.offscreen` with `O_NOFOLLOW` (`ui/app.py`).
+- **Accessibility, contrast & UI polish:**
+  - Added true WCAG `on_color()` helper (`ui/theme.py`, crossover luminance ~0.179) and applied it across
+    `on_primary`, `on_secondary`, `on_tertiary`, `on_error`, `.chords-filled.chords-running`,
+    `.chords-danger-filled`, Rhythm pads/headers, Tuner badges, Help previews and chord diagrams.
+  - Added `:focus-visible` keyboard outlines for buttons, nav items, chips, dropdowns, switches, checkboxes
+    and rhythm pads.
+  - Fixed Tuner mic error banner to use `chords-card-error` and added `.chords-running` styling for the
+    active Tuner Listen button.
+  - Updated Help (added Tuner card, Tuner shortcuts `1…6` / `Space` / `R`, and 40 %–120 % speed text),
+    Ask AI (`hardest_chord` now checks `shape_for(c).barre`), About › Your data (mentions `rhythms/`,
+    optional web rhythm packs and local-only Tuner mic), and all 8 interface languages.
+
 ## 1.3.2 (2026-11-30)
 
 - **The last stop paths go through the live engine** (`ui/model.py` → `_live_engine()`): cancelling a

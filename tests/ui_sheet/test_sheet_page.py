@@ -177,6 +177,87 @@ class SheetPageTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.services.export_dir)), ["Easy Song.cho", "Easy Song.pdf"])
         self.assertTrue(self.services.export_dir.startswith(self.home.dir))
 
+    def test_chord_preview_hear_button_and_freqs_respect_capo_voicing_a4_and_mode(self):
+        from chords.theory import Chord
+        from ui.chord_diagram import shape_for
+        from ui.sheet_page import chord_preview_freqs
+
+        em = Chord.parse("Em")
+        open_freqs = chord_preview_freqs(em, mode="guitar", shape=shape_for(em, prefer_open=True), capo=0, a4_hz=440.0)
+        capo2_freqs = chord_preview_freqs(em, mode="guitar", shape=shape_for(em, prefer_open=True), capo=2, a4_hz=440.0)
+        self.assertEqual(len(open_freqs), 6)
+        # Capo +2 raises every string by 2 semitones (factor 2^(2/12)).
+        self.assertAlmostEqual(capo2_freqs[0] / open_freqs[0], 2.0 ** (2 / 12), places=3)
+        # A4 = 442 scales frequencies proportionally.
+        a442 = chord_preview_freqs(em, mode="guitar", shape=shape_for(em, prefer_open=True), capo=0, a4_hz=442.0)
+        self.assertAlmostEqual(a442[0] / open_freqs[0], 442.0 / 440.0, places=4)
+        # Piano and Bass modes produce valid 1..6 frequencies in 25..2000 Hz.
+        piano_f = chord_preview_freqs(em, mode="piano")
+        bass_f = chord_preview_freqs(em, mode="bass")
+        self.assertTrue(1 <= len(piano_f) <= 6 and all(25.0 <= f <= 2000.0 for f in piano_f))
+        self.assertTrue(1 <= len(bass_f) <= 6 and all(25.0 <= f <= 2000.0 for f in bass_f))
+
+        # Clicking "Hear this chord" in the chord preview triggers preview_chord_freqs.
+        page = self.open(add_sheet(self.services.library, SHEET_TEXT))
+        heard = []
+        self.model.preview_chord_freqs = lambda freqs, **_kw: heard.append(list(freqs))
+        click(find(page.widget, "chord-pill"))
+        self.loop.pump(.1)
+        hear_btn = find(page.widget, "chord-preview-hear")
+        self.assertIsNotNone(hear_btn)
+        click(hear_btn)
+        self.loop.pump(.05)
+        self.assertEqual(len(heard), 1)
+        self.assertTrue(len(heard[0]) >= 3)
+
+    def test_sheet_autoscroll_starts_ticks_and_stops_on_manual_scroll_or_esc(self):
+        from gi.repository import Gdk
+        tall_song = "{title: Tall Song}\n" + "\n".join(
+            f"[G]Verse line {i} with [C]chords and [D]lyrics" for i in range(60)
+        )
+        page = self.open(add_sheet(self.services.library, tall_song))
+        self.loop.pump(.05)
+        as_btn = find(page.widget, "sheet-autoscroll")
+        sp_dd = find(page.widget, "sheet-autoscroll-speed")
+        self.assertIsNotNone(as_btn)
+        self.assertIsNotNone(sp_dd)
+        adj = page.sheet_scroller.get_vadjustment()
+        self.assertGreater(adj.get_upper() - adj.get_page_size(), 50.0)
+        page.set_autoscroll_speed("fast")
+        page.start_autoscroll()
+        self.assertTrue(page.autoscroll_active)
+        self.loop.pump(.15)
+        self.assertGreater(adj.get_value(), 0.0)
+        # Esc stops auto-scroll.
+        self.assertTrue(page.on_key(Gdk.KEY_Escape))
+        self.assertFalse(page.autoscroll_active)
+        # Manual scroll (external vadjustment change) stops auto-scroll.
+        page.start_autoscroll()
+        self.assertTrue(page.autoscroll_active)
+        adj.set_value(adj.get_value() + 20.0)
+        self.assertFalse(page.autoscroll_active)
+        # Leaving the page stops auto-scroll.
+        page.start_autoscroll()
+        page.hidden()
+        self.assertFalse(page.autoscroll_active)
+
+    def test_practice_count_in_triggers_audible_clicks(self):
+        from ui.practice_page import PracticePage
+        self.services.settings.set("practice_count_in", True)
+        self.open(add_audio_song(self.services.library))
+        self.model.open_practice()
+        clicks = []
+        self.model.preview_count_in_click = lambda beat: clicks.append(beat)
+        pp = PracticePage(self.model)
+        try:
+            pp._start_count_in()
+            self.assertEqual(clicks, [1])
+            pp._count_beat()
+            self.assertEqual(clicks, [1, 2])
+            pp._cancel_count_in()
+        finally:
+            pp.dispose()
+
 
 if __name__ == "__main__":
     unittest.main()

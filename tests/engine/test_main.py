@@ -46,11 +46,13 @@ class MainTest(unittest.TestCase):
         self.assertEqual(p.stdout.decode().strip(), f"chords-engine {v}")
 
     def test_framing_ids_and_errors(self):
-        long_line = b'{"id":5,"cmd":"hello","pad":"' + b"x" * (70 * 1024) + b'"}\n'
+        big_ok_line = b'{"id":5,"cmd":"hello","pad":"' + b"x" * (128 * 1024) + b'"}\n'
+        long_line = b'{"id":6,"cmd":"hello","pad":"' + b"x" * (2 * 1024 * 1024 + 1024) + b'"}\n'
         req = (b'{"id":1,"cmd":"hello"}\n'
                b'{"id":"two","cmd":"fly"}\n'
                b'garbage\n'
                b'\n'
+               + big_ok_line
                + long_line +
                b'{"id":3.5,"cmd":"analyse"}\r\n'
                b'{"id":4,"cmd":"cancel"}\n'
@@ -60,15 +62,16 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         by_id = {json.dumps(v.get("id")): v for v in out}
         self.assertTrue(by_id["1"]["ok"])
+        self.assertTrue(by_id["5"]["ok"])
         self.assertEqual(by_id['"two"']["error"]["code"], "unknown_cmd")
         self.assertEqual(by_id["3.5"]["error"]["code"], "no_track")
         self.assertIs(by_id["4"]["cancelled"], False)
         self.assertEqual(by_id["9"], {"id": 9, "ok": True})
         self.assertNotIn("10", by_id, "nothing is read after quit")
         nulls = [v for v in out if v.get("id") is None]
-        self.assertEqual(len(nulls), 2)  # garbage + the long line
+        self.assertEqual(len(nulls), 2)  # garbage + the > 2 MiB line
         self.assertTrue(all(v["error"]["code"] == "bad_request" for v in nulls))
-        self.assertTrue(any("longer than 65536" in v["error"]["message"] for v in nulls))
+        self.assertTrue(any("longer than 2097152" in v["error"]["message"] for v in nulls))
         # Every line is one JSON object with sorted keys.
         for v in out:
             self.assertIsInstance(v, dict)

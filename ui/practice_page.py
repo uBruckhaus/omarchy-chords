@@ -732,12 +732,45 @@ class PracticePage:
         sp = max(.1, float(getattr(p, "speed", 1.0) or 1.0))
         return max(.2, min(2.0, beat / sp))
 
+    def _play_count_in_click(self, beat: int) -> None:
+        """Plays a woodblock click on each count-in beat (accent on 1, regular click on 2..N)."""
+        import inspect
+        fn = getattr(self.model, "preview_count_in_click", None)
+        if callable(fn):
+            try:
+                res = fn(beat)
+                if inspect.iscoroutine(res):
+                    try:
+                        from ui.model import spawn
+                        spawn(res)
+                    except Exception:  # noqa: BLE001
+                        res.close()
+            except Exception:  # noqa: BLE001
+                pass
+            return
+        eng = getattr(self.model, "engine", None)
+        hit = getattr(eng, "rhythm_preview_hit", None) if eng is not None else None
+        if callable(hit):
+            kind = "click_accent" if beat == 1 else "click_beat"
+            vel = 0.9 if beat == 1 else 0.72
+            try:
+                res = hit(kind=kind, velocity=vel, kit="woodblock")
+                if inspect.iscoroutine(res):
+                    try:
+                        from ui.model import spawn
+                        spawn(res)
+                    except Exception:  # noqa: BLE001
+                        res.close()
+            except Exception:  # noqa: BLE001
+                pass
+
     def _start_count_in(self) -> None:
         p = self.c
         self._cancel_count_in()
         n = beats_per_bar(p)
         self._count = {"beat": 1, "of": n, "source": None}
         self._show_count()
+        self._play_count_in_click(1)
         self._count["source"] = GLib.timeout_add(int(self.count_in_interval() * 1000), self._count_beat)
         self._replace_transport()
 
@@ -753,6 +786,7 @@ class PracticePage:
             self._replace_transport()   # never left on the count-in's Stop symbol
             return False
         self._show_count()
+        self._play_count_in_click(c["beat"])
         return True
 
     def _cancel_count_in(self, refresh: bool = True) -> None:

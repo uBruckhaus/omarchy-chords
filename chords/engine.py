@@ -281,7 +281,7 @@ TONE_HZ_MIN = 25.0
 TONE_HZ_MAX = 2000.0
 TONE_DURATION_MIN = 0.2
 TONE_DURATION_MAX = 5.0
-TONE_INSTRUMENTS = frozenset({"guitar", "violin", "bass"})
+TONE_INSTRUMENTS = frozenset({"guitar", "violin", "bass", "ukulele"})
 RHYTHM_STOP_REASONS = frozenset({"audio_error", "stopped", "replaced", "error"})
 RHYTHM_PREVIEW_KINDS = frozenset({
     "kick", "snare", "hat", "hat_open", "click_accent", "click", "click_sub",

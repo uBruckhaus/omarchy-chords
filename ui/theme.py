@@ -60,6 +60,14 @@ def contrast(a: str, b: str) -> float:
     return (hi + 0.05) / (lo + 0.05)
 
 
+def on_color(hex_color: str) -> str:
+    """Black or white text with the higher WCAG contrast ratio on ``hex_color``
+    (crossover relative luminance ~0.179, guaranteeing at least 4.58:1 contrast)."""
+    if not valid_hex(hex_color):
+        return "#ffffff"
+    return "#000000" if contrast("#000000", hex_color) >= contrast("#ffffff", hex_color) else "#ffffff"
+
+
 def readable_accent(accent: str, bg: str, fg: str, minimum: float = 3.0) -> str:
     """The accent, moved toward the text colour until it stands out from the background
     (a light theme accent on Light appearance, or a dark one on Dark)."""
@@ -152,8 +160,8 @@ def _resolve() -> None:
         return lerp(bg, fg, t)
     p = {
         "background": bg, "foreground": fg, "accent": accent,
-        # black or white, whichever reads better on the accent (a mid-grey accent needs black)
-        "on_accent": "#000000" if contrast("#000000", accent) >= contrast("#ffffff", accent) else "#ffffff",
+        # black or white, whichever has higher WCAG contrast on the accent
+        "on_accent": on_color(accent),
         "muted": muted,
         "selection": colors.get("selection") if valid_hex(colors.get("selection")) else step(.2),
         "red": colors.get("red") if valid_hex(colors.get("red")) else "#e5484d",
@@ -165,6 +173,10 @@ def _resolve() -> None:
         "dim": lerp(muted, fg, .35),
         "border_width": 1.0,
     }
+    p["on_green"] = on_color(p["green"])
+    p["on_red"] = on_color(p["red"])
+    p["on_orange"] = on_color(p["orange"])
+    p["on_yellow"] = on_color(p["yellow"])
     style = skin_style(_state["skin"])
     if style is not None:
         wb, tint = style.window_bg, style.bg_tint
@@ -247,24 +259,27 @@ def color_scheme() -> dict:
     """The palette under Material ColorScheme names (snake_case), for code that draws."""
     p = colors()
     fg, bg, ac = p["foreground"], p["background"], p["accent"]
+    sec = lerp(ac, fg, .35)
     return {
         "brightness": "dark" if is_dark() else "light",
-        "primary": ac, "on_primary": p["on_accent"],
+        "primary": ac, "on_primary": on_color(ac),
         # the accent for text (4.5:1); `primary` is for fills, rings and lines (3:1)
         "primary_text": p.get("accent_text", ac),
-        "secondary": lerp(ac, fg, .35), "on_secondary": p["on_accent"],
+        "secondary": sec, "on_secondary": on_color(sec),
         "secondary_container": p["secondary_container"], "on_secondary_container": fg,
-        "tertiary": p["orange"], "on_tertiary": "#000000" if luminance(p["orange"]) > .4 else "#ffffff",
+        "tertiary": p["orange"], "on_tertiary": on_color(p["orange"]),
         "surface": bg, "on_surface": fg, "on_surface_variant": p["dim"],
         "surface_container_lowest": p["surface_lowest"], "surface_container_low": p["surface"],
         "surface_container": p["surface_container"], "surface_container_high": p["surface_high"],
         "surface_container_highest": p["surface_highest"],
         "outline": lerp(bg, fg, .35), "outline_variant": p["outline"],
-        "error": p["red"], "on_error": "#ffffff",
+        "error": p["red"], "on_error": on_color(p["red"]),
         "error_container": lerp(bg, p["red"], .25), "on_error_container": fg,
         "inverse_surface": fg, "on_inverse_surface": bg,
         # MarkColors
-        "running": p["green"], "update": p["orange"], "fresh": p["yellow"],
+        "running": p["green"], "on_running": on_color(p["green"]),
+        "update": p["orange"], "on_update": on_color(p["orange"]),
+        "fresh": p["yellow"], "on_fresh": on_color(p["yellow"]),
     }
 
 
@@ -308,9 +323,10 @@ def css() -> str:
     p = colors()
     r, c, s = radius(), control(), small()
     pill = min(r, 16)
-    bg, fg, ac, on_ac = p["background"], p["foreground"], p["accent"], p["on_accent"]
+    bg, fg, ac, on_ac = p["background"], p["foreground"], p["accent"], on_color(p["accent"])
     at = p.get("accent_text", ac)       # the accent as text colour
     dim, red, green, yellow = p["dim"], p["red"], p["green"], p["yellow"]
+    on_red, on_green = on_color(red), on_color(green)
     low, cont, high, highest, outline = p["surface"], p["surface_container"], p["surface_high"], p["surface_highest"], p["outline"]
     lowest, sel = p["surface_lowest"], p["selection"]
     bw = p["border_width"]
@@ -395,7 +411,18 @@ separator.chords-rule {{ background: {outline}; min-height: 1px; min-width: 1px;
 .chords-root button.chords-group-head {{ background: transparent; border: none; border-radius: 0; padding: 6px 12px;
     min-height: 36px; }}
 .chords-root button.chords-group-head:hover {{ background: alpha({fg}, 0.05); }}
-.chords-root button.chords-filled.chords-danger-filled {{ background: {red}; color: {bg}; }}
+.chords-root button.chords-filled.chords-running {{ background: {green}; color: {on_green}; }}
+.chords-root button.chords-filled.chords-running:hover {{ background: alpha({green}, 0.86); }}
+.chords-root button.chords-filled.chords-danger-filled {{ background: {red}; color: {on_red}; }}
+.chords-root button:focus-visible,
+.chords-root togglebutton:focus-visible,
+.chords-root button.chords-nav:focus-visible,
+.chords-root button.chords-chip:focus-visible,
+.chords-root togglebutton.chords-chip:focus-visible,
+.chords-root dropdown > button:focus-visible,
+.chords-root menubutton > button:focus-visible,
+.chords-root switch:focus-visible,
+.chords-root checkbutton:focus-visible {{ outline: 2px solid {ac}; outline-offset: 1px; }}
 .chords-cat-tag {{ border: 1px solid {outline}; border-radius: {s}px; padding: 1px 7px; font-size: 11px; }}
 .chords-root entry, .chords-root textview.chords-field, .chords-root spinbutton {{ background: {cont}; color: {fg}; border-radius: {c}px;
     border: 1px solid transparent; box-shadow: none; min-height: 32px; outline: none; }}

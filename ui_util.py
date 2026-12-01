@@ -26,31 +26,33 @@ def plain_text(text, limit: int = 500) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def read_bounded_output(argv: list[str], max_bytes: int = MAX_COMMAND_OUTPUT_BYTES,
-                        timeout: float = 10.0) -> tuple[bytes, bool]:
-    """Run argv (no shell); stdout with a hard byte cap and deadline. ok only on exit 0 in bounds."""
+def _read_bounded_output_ex(argv: list[str], max_bytes: int = MAX_COMMAND_OUTPUT_BYTES,
+                            timeout: float = 10.0) -> tuple[bytes, bool, bool]:
+    """Run argv (no shell); stdout with a hard byte cap and deadline.
+    Returns ``(data, ok, over)`` where ``over`` is True when stdout exceeded ``max_bytes``."""
     try:
         proc = subprocess.Popen(list(argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL)
     except (OSError, ValueError):
-        return b"", False
+        return b"", False, False
     chunks: list[bytes] = []
-    state = {"total": 0, "over": False}
+    state = {"total": 0, "over": False, "err": False}
 
     def reader():
         try:
             while True:
-                chunk = proc.stdout.read(65536)
+                want = min(65536, max_bytes - state["total"] + 1)
+                chunk = proc.stdout.read(want)
                 if not chunk:
                     break
-                state["total"] += len(chunk)
-                if state["total"] > max_bytes:
+                if state["total"] + len(chunk) > max_bytes:
                     state["over"] = True
                     proc.kill()
                     break
+                state["total"] += len(chunk)
                 chunks.append(chunk)
         except (OSError, ValueError):
-            state["over"] = True
+            state["err"] = True
 
     thread = threading.Thread(target=reader, daemon=True)
     thread.start()
@@ -68,8 +70,15 @@ def read_bounded_output(argv: list[str], max_bytes: int = MAX_COMMAND_OUTPUT_BYT
         proc.stdout.close()
     except OSError:
         pass
-    ok = code == 0 and not timed_out and not state["over"]
-    return b"".join(chunks), ok
+    ok = code == 0 and not timed_out and not state["over"] and not state["err"]
+    return b"".join(chunks), ok, state["over"]
+
+
+def read_bounded_output(argv: list[str], max_bytes: int = MAX_COMMAND_OUTPUT_BYTES,
+                        timeout: float = 10.0) -> tuple[bytes, bool]:
+    """Run argv (no shell); stdout with a hard byte cap and deadline. ok only on exit 0 in bounds."""
+    out, ok, _over = _read_bounded_output_ex(argv, max_bytes=max_bytes, timeout=timeout)
+    return out, ok
 
 
 def cursor_position() -> tuple[int, int] | None:
@@ -111,10 +120,12 @@ def notify(title: str, body: str = "") -> bool:
 
 def clipboard_text() -> str | None:
     """The clipboard's text, at most MAX_PASTE_TEXT_BYTES (None when longer), '' when empty."""
-    out, ok = read_bounded_output(["wl-paste", "--no-newline", "--type", "text"],
-                                  max_bytes=MAX_PASTE_TEXT_BYTES, timeout=2.0)
+    out, ok, over = _read_bounded_output_ex(["wl-paste", "--no-newline", "--type", "text"],
+                                            max_bytes=MAX_PASTE_TEXT_BYTES, timeout=2.0)
+    if over:
+        return None
     if not ok:
-        return None if len(out) >= MAX_PASTE_TEXT_BYTES else ""
+        return ""
     return _CONTROL.sub(" ", out.decode("utf-8", "replace"))
 
 

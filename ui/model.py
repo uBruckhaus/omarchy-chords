@@ -481,6 +481,7 @@ class ChordsModel(ChangeNotifier):
         self.tuner_event = None
         self.tuner_error: str | None = None
         self.tuner_locked_string: int | None = None
+        self.tuner_chromatic = False
         self.tuner_tuned_strings: set[int] = set()
         self.tuner_playing_string: int | None = None
         self.tuner_repeat_tone = False
@@ -2750,16 +2751,14 @@ class ChordsModel(ChangeNotifier):
 
     # --- export -------------------------------------------------------------------------------------------
     def export(self, pdf: bytes) -> str:
-        """`pdf` and the sheet as played (.cho) into the export folder; returns the PDF's path."""
-        folder = self._private_export_folder()
+        """`pdf` and the sheet as played (.cho) into the export folder; returns the PDF's path.
+        Uses O_DIRECTORY|O_NOFOLLOW on the folder (never silently chmods existing user dirs) and
+        bounded O_EXCL creation with rollback of the PDF if writing the companion .cho fails."""
+        folder = self.services.export_dir
         name = self._safe_name(self.current.title if self.current else "song")
-        stem = os.path.join(folder, name)
-        n = 2
-        while os.path.lexists(stem + ".pdf") or os.path.lexists(stem + ".cho"):
-            stem = os.path.join(folder, f"{name} ({n})")
-            n += 1
-        core.write_new_private(stem + ".pdf", bytes(pdf))
+        pdf_bytes = bytes(pdf)
         s = self.sheet
+        cho_bytes: bytes | None = None
         if s is not None:
             # the solos as tab blocks after the chords, played as the sheet is (the core's export)
             melody = self.analysis.melody if self.analysis else None
@@ -2767,47 +2766,58 @@ class ChordsModel(ChangeNotifier):
                                       melody_transpose=None if melody is None else self.options.transpose,
                                       capo=s.capo, simplify_tempo_bpm=self._easy_tempo,
                                       bar_starts=self.analysis.downbeats if self.analysis else [])
-            core.write_new_private(stem + ".cho", cho.encode("utf-8"))
-        return stem + ".pdf"
+            cho_bytes = cho.encode("utf-8")
+        dir_fd = core.open_export_folder(folder)
+        try:
+            for n in range(1, 1000):
+                base = name if n == 1 else f"{name} ({n})"
+                pdf_name = base + ".pdf"
+                cho_name = base + ".cho"
+                try:
+                    pdf_id = core.write_new_private_at(dir_fd, pdf_name, pdf_bytes)
+                except FileExistsError:
+                    continue
+                if cho_bytes is not None:
+                    try:
+                        core.write_new_private_at(dir_fd, cho_name, cho_bytes)
+                    except FileExistsError:
+                        core.unlink_if_same_at(dir_fd, pdf_name, pdf_id)
+                        continue
+                    except BaseException:
+                        core.unlink_if_same_at(dir_fd, pdf_name, pdf_id)
+                        raise
+                return os.path.join(folder, pdf_name)
+            raise FileExistsError(17, "Too many existing export files", folder)
+        finally:
+            os.close(dir_fd)
 
     def export_notes(self, pdf: bytes, instrument_name: str) -> str:
         """A Notes PDF (ui/notes_pdf) into the export folder: `<title> – <instrument>.pdf`, numbered
         " (2)" … like export(), never over a file, no .cho."""
-        folder = self._private_export_folder()
+        folder = self.services.export_dir
         title = self._safe_name(self.current.title if self.current else "song")
         name = f"{title} – {self._safe_name(instrument_name or 'notes')}"
-        stem = os.path.join(folder, name)
-        n = 2
-        while True:
-            try:
-                core.write_new_private(stem + ".pdf", bytes(pdf))
-                return stem + ".pdf"
-            except FileExistsError:
-                if n > 999:
-                    raise
-                stem = os.path.join(folder, f"{name} ({n})")
-                n += 1
-
-    def _private_export_folder(self) -> str:
-        """The export folder, made 0700 when missing and set to 0700 when it is ours already; a
-        link or a file in its place is refused (FileExistsError), never followed."""
-        folder = self.services.export_dir
-        core.make_private_folder(folder)
-        core.chmod_path(folder, 0o700)
-        return folder
+        pdf_bytes = bytes(pdf)
+        dir_fd = core.open_export_folder(folder)
+        try:
+            for n in range(1, 1000):
+                base = name if n == 1 else f"{name} ({n})"
+                filename = base + ".pdf"
+                try:
+                    core.write_new_private_at(dir_fd, filename, pdf_bytes)
+                    return os.path.join(folder, filename)
+                except FileExistsError:
+                    continue
+            raise FileExistsError(17, "Too many existing export files", folder)
+        finally:
+            os.close(dir_fd)
 
     @staticmethod
     def _safe_name(s: str) -> str:
-        """A file-name part: no slashes or control characters, at most 80 characters and
+        """A file-name part: no slashes, control or bidi characters, at most 80 characters and
         SAFE_NAME_BYTES bytes in UTF-8 (a title in CJK or emoji must still fit the 255-byte
         name limit with the instrument and a " (999)" next to it)."""
-        t = re.sub(r"[/\\\x00-\x1f]", " ", s or "").strip()
-        if not t or t.startswith("."):
-            return "song"
-        t = t[:80]
-        while len(t.encode("utf-8")) > SAFE_NAME_BYTES:
-            t = t[:-1]
-        return t.rstrip() or "song"
+        return core.safe_export_name(s or "", fallback="song", max_chars=80, max_bytes=SAFE_NAME_BYTES)
 
     # --- tuner (Stimmung / Tone Tuning) ------------------------------------------------------------------
     @property
@@ -2884,10 +2894,23 @@ class ChordsModel(ChangeNotifier):
 
     def set_tuner_locked_string(self, index: int | None) -> None:
         nxt = index if (index is not None and 0 <= index < len(self.tuner_preset.strings)) else None
-        if self.tuner_locked_string == nxt:
-            return
+        changed = self.tuner_locked_string != nxt
         self.tuner_locked_string = nxt
-        self.notify_listeners()
+        if nxt is not None and self.tuner_chromatic:
+            self.tuner_chromatic = False
+            changed = True
+        if changed:
+            self.notify_listeners()
+
+    def set_tuner_chromatic(self, enabled: bool) -> None:
+        val = bool(enabled)
+        changed = self.tuner_chromatic != val
+        self.tuner_chromatic = val
+        if val and self.tuner_locked_string is not None:
+            self.tuner_locked_string = None
+            changed = True
+        if changed:
+            self.notify_listeners()
 
     def set_tuner_repeat_tone(self, repeat: bool) -> None:
         if self.tuner_repeat_tone == repeat:
@@ -3561,7 +3584,8 @@ class ChordsModel(ChangeNotifier):
         if not self.rhythm_playing and preview_kind is not None:
             spawn(self.preview_rhythm_hit(preview_kind))
 
-    async def preview_rhythm_hit(self, kind: str, *, velocity: float = 0.85, kit: str | None = None) -> None:
+    async def preview_rhythm_hit(self, kind: str, *, velocity: float = 0.85, kit: str | None = None,
+                                 chord_freqs: list[float] | None = None) -> None:
         kinds = getattr(core, "RHYTHM_PREVIEW_KINDS", None)
         if self._disposed or (kinds is not None and kind not in kinds):
             return
@@ -3571,10 +3595,35 @@ class ChordsModel(ChangeNotifier):
             return
         velocity = max(0.0, min(1.0, float(velocity) * volume))
         use_kit = kit if kit is not None else self.rhythm_kit
+        freqs = self.rhythm_chord_freqs if chord_freqs is None else list(chord_freqs)
         try:
             await self.engine.rhythm_preview_hit(
-                kind=kind, velocity=velocity, chord_freqs=self.rhythm_chord_freqs, kit=use_kit)
+                kind=kind, velocity=velocity, chord_freqs=freqs, kit=use_kit)
         except Exception:  # noqa: BLE001 - no sound output: the grid still edits
+            pass
+
+    async def preview_chord_freqs(self, chord_freqs: list[float], *, velocity: float = 0.85) -> None:
+        """Strums a chord once on the engine for Sheet chord preview ("Hear this chord")."""
+        if self._disposed:
+            return
+        freqs = [round(float(f), 3) for f in chord_freqs if isinstance(f, (int, float)) and 25.0 <= float(f) <= 2000.0][:6]
+        if not freqs:
+            return
+        try:
+            await self.engine.rhythm_preview_hit(kind="strum_d", velocity=max(0.0, min(1.0, float(velocity))),
+                                                 chord_freqs=freqs)
+        except Exception:  # noqa: BLE001 - no sound output
+            pass
+
+    async def preview_count_in_click(self, beat: int) -> None:
+        """Plays one woodblock click for Practice count-in (accent on beat 1, regular click on 2..N)."""
+        if self._disposed:
+            return
+        kind = "click_accent" if beat == 1 else "click_beat"
+        vel = 0.9 if beat == 1 else 0.72
+        try:
+            await self.engine.rhythm_preview_hit(kind=kind, velocity=vel, kit="woodblock")
+        except Exception:  # noqa: BLE001 - no sound output
             pass
 
     def save_active_rhythm(self, *, name: str | None = None, as_new: bool = False):

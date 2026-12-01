@@ -20,6 +20,7 @@ from chords.tuner import (  # noqa: E402
     TunerInstrument,
     TuningPreset,
     format_midi_note,
+    match_chromatic,
     match_preset_string,
     preset_by_id,
     presets_for_instrument,
@@ -41,6 +42,7 @@ def _instrument_label(inst: TunerInstrument) -> str:
         TunerInstrument.guitar: tr("Guitar"),
         TunerInstrument.violin: tr("Violin"),
         TunerInstrument.bass: tr("Bass"),
+        TunerInstrument.ukulele: tr("Ukulele"),
     }[inst]
 
 
@@ -49,6 +51,7 @@ def _instrument_icon(inst: TunerInstrument) -> str:
         TunerInstrument.guitar: "audio-x-generic-symbolic",
         TunerInstrument.violin: "folder-music-symbolic",
         TunerInstrument.bass: "audio-volume-high-symbolic",
+        TunerInstrument.ukulele: "audio-x-generic-symbolic",
     }[inst]
 
 
@@ -57,6 +60,7 @@ def _instrument_hint(inst: TunerInstrument) -> str:
         TunerInstrument.guitar: tr("Pluck an open string or tap any tuning peg to hear its reference tone."),
         TunerInstrument.violin: tr("Bow an open string steadily or tap any wooden peg to hear its reference tone."),
         TunerInstrument.bass: tr("Pluck a bass string cleanly near the neck or tap any cloverleaf key for its tone."),
+        TunerInstrument.ukulele: tr("Pluck an open ukulele string or tap any peg to hear its reference tone."),
     }[inst]
 
 
@@ -74,6 +78,8 @@ def _preset_label(preset: TuningPreset) -> str:
         "bass_drop_d_4": tr("Drop D (4-string)"),
         "bass_eb_4": tr("Half-step down (4-string)"),
         "bass_standard_5": tr("Standard (5-string)"),
+        "ukulele_standard": tr("Standard (GCEA)"),
+        "ukulele_low_g": tr("Low-G"),
     }.get(preset.id, preset.name)
 
 
@@ -236,15 +242,11 @@ class TunerPage:
         _disable_flow_child_focus(self._controls_bar)
 
         # Error banner (hidden unless error).
-        self._error_box = Gtk.Box(spacing=AppSpace.sm)
-        self._error_box.add_css_class("chords-card")
+        self._error_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self._error_box.add_css_class("chords-card-error")
         self._error_box.set_name("tuner-error")
         self._error_box.set_visible(False)
-        self._error_lbl = label("", "chords-small", wrap=True)
-        self._error_lbl.set_margin_start(AppSpace.md)
-        self._error_lbl.set_margin_end(AppSpace.md)
-        self._error_lbl.set_margin_top(AppSpace.sm)
-        self._error_lbl.set_margin_bottom(AppSpace.sm)
+        self._error_lbl = label("", "chords-small chords-error", wrap=True)
         self._error_box.append(self._error_lbl)
 
         # Left card: Animated Instrument Stage (fills full height!).
@@ -325,13 +327,21 @@ class TunerPage:
         str_hdr = Gtk.Box(spacing=AppSpace.xs, margin_start=AppSpace.md, margin_end=AppSpace.md, margin_top=AppSpace.sm)
         str_title = label(tr("Strings"), "chords-strong")
         str_title.set_hexpand(True)
-        self._auto_btn = button(tr("Auto"), kind="chip", on_click=lambda: self.model.set_tuner_locked_string(None))
+        self._auto_btn = button(tr("Auto"), kind="chip", on_click=self._on_auto)
         self._auto_btn.set_name("tuner-auto-chip")
+        self._chromatic_btn = button(
+            tr("Chromatic"),
+            kind="chip",
+            on_click=lambda: self.model.set_tuner_chromatic(not getattr(self.model, "tuner_chromatic", False)),
+            tooltip=tr("Detect any note chromatically across the full range (28–1400 Hz)"),
+        )
+        self._chromatic_btn.set_name("tuner-chromatic-chip")
         self._repeat_btn = button(tr("Repeat tone"), "media-playlist-repeat-symbolic", kind="chip",
                                   on_click=lambda: self.model.set_tuner_repeat_tone(not self.model.tuner_repeat_tone))
         self._repeat_btn.set_name("tuner-repeat-chip")
         str_hdr.append(str_title)
         str_hdr.append(self._auto_btn)
+        str_hdr.append(self._chromatic_btn)
         str_hdr.append(self._repeat_btn)
         self._strings_card.append(str_hdr)
 
@@ -444,6 +454,12 @@ class TunerPage:
         ev = m.tuner_event
         if not m.tuner_listening or m.tuner_suppress_mic or ev is None or not ev.voiced or ev.hz is None:
             return None
+        if getattr(m, "tuner_chromatic", False):
+            return match_chromatic(
+                hz=ev.hz,
+                a4_hz=float(m.tuner_a4_hz),
+                prefer_flat=m.tuner_preset.prefer_flat,
+            )
         return match_preset_string(
             hz=ev.hz,
             preset=m.tuner_preset,
@@ -549,16 +565,17 @@ class TunerPage:
 
         # Update animation state & 350 ms hold for reduced-motion/offscreen mode.
         reduced = self._is_reduced_or_offscreen()
+        chromatic = bool(getattr(m, "tuner_chromatic", False))
         if match is not None:
             self._anim.voiced = True
-            self._anim.active_string = match.string.index
+            self._anim.active_string = None if chromatic else match.string.index
             self._anim.direction = match.direction
             self._target_cents = match.gauge_cents
             if reduced:
                 self._anim.needle_cents = self._target_cents
                 self._anim.lock_glow = 1.0 if match.in_tune else 0.0
                 self._anim.amplitude = 0.7
-                if match.in_tune:
+                if match.in_tune and not chromatic and match.string.index >= 0:
                     idx = match.string.index
                     if self._reduced_hold_idx != idx:
                         self._cancel_reduced_hold()
@@ -585,7 +602,7 @@ class TunerPage:
             self._cancel_reduced_hold()
             self._anim.voiced = False
             self._anim.direction = None
-            self._anim.active_string = m.tuner_locked_string
+            self._anim.active_string = None if chromatic else m.tuner_locked_string
             self._target_cents = 0.0
             self._in_tune_hold = 0.0
             if reduced:
@@ -594,11 +611,13 @@ class TunerPage:
                 self._anim.lock_glow = 0.0
 
         # Readouts & status text.
-        active_idx = match.string.index if match is not None else (
-            playing if playing is not None else m.tuner_locked_string
+        active_idx = (None if chromatic else match.string.index) if match is not None else (
+            playing if playing is not None else (None if chromatic else m.tuner_locked_string)
         )
         active_str = preset.strings[active_idx] if (active_idx is not None and 0 <= active_idx < len(preset.strings)) else None
-        if active_str is not None:
+        if chromatic and match is not None:
+            self._note_lbl.set_label(format_midi_note(match.detected_midi, naming=naming, prefer_flat=preset.prefer_flat))
+        elif active_str is not None:
             self._note_lbl.set_label(active_str.label(naming=naming))
         elif match is not None:
             self._note_lbl.set_label(format_midi_note(match.detected_midi, naming=naming))
@@ -624,7 +643,9 @@ class TunerPage:
             if playing is not None and active_str is not None:
                 self._status_lbl.set_label(trf("Playing reference {0}", [active_str.label(naming=naming)]))
             elif m.tuner_listening:
-                self._status_lbl.set_label(tr("Listening — play an open string…"))
+                self._status_lbl.set_label(
+                    tr("Chromatic — play any note…") if chromatic else tr("Listening — play an open string…")
+                )
             else:
                 self._status_lbl.set_label(tr("Tap a string to hear it, or press Listen (Mic)."))
 
@@ -636,11 +657,15 @@ class TunerPage:
         else:
             self._mic_bar.set_visible(False)
 
-        # Auto & Repeat chips.
-        if m.tuner_locked_string is None:
+        # Auto, Chromatic & Repeat chips.
+        if not chromatic and m.tuner_locked_string is None:
             self._auto_btn.add_css_class("chords-chip-on")
         else:
             self._auto_btn.remove_css_class("chords-chip-on")
+        if chromatic:
+            self._chromatic_btn.add_css_class("chords-chip-on")
+        else:
+            self._chromatic_btn.remove_css_class("chords-chip-on")
         if m.tuner_repeat_tone:
             self._repeat_btn.add_css_class("chords-chip-on")
         else:
@@ -771,7 +796,7 @@ class TunerPage:
             self._anim.lock_glow = min(1.0, self._anim.lock_glow + dt * 4.5)
             self._in_tune_hold += dt
             idx = self._anim.active_string
-            if self._in_tune_hold >= 0.35 and idx is not None and self._last_locked_tuned_idx != idx:
+            if self._in_tune_hold >= 0.35 and idx is not None and idx >= 0 and self._last_locked_tuned_idx != idx:
                 self._last_locked_tuned_idx = idx
                 self._anim.ripple = 0.02
                 m.mark_tuner_string_tuned(idx)
@@ -836,6 +861,10 @@ class TunerPage:
 
     def _on_toggle_listen(self) -> None:
         spawn(self.model.toggle_tuner())
+
+    def _on_auto(self) -> None:
+        self.model.set_tuner_chromatic(False)
+        self.model.set_tuner_locked_string(None)
 
     def _on_reset(self) -> None:
         self.model.reset_tuner_progress()

@@ -344,9 +344,12 @@ class ChordsSettingsPage:
         self.tagger_label = label(self.tagger_text(), "chords-dim chords-small", wrap=True)
         box.append(self.tagger_label)
         box.append(_item(tr("Your data"), tr(
-            "Songs: ~/.local/share/omarchy-chords/library (only you can read it); settings: ~/.config/omarchy/chords; "
-            "exports: ~/Documents/Chords; screenshots: ~/Pictures/Chords. What leaves this PC: a YouTube link you paste "
-            "is fetched from YouTube; with Ask AI on, your request goes to the AI agent you chose above.")))
+            "Songs: ~/.local/share/omarchy-chords/library (only you can read it); rhythm presets: "
+            "~/.local/share/omarchy-chords/rhythms; settings: ~/.config/omarchy/chords; exports: "
+            "~/Documents/Chords; screenshots: ~/Pictures/Chords. Tuner microphone audio is analysed locally "
+            "and never recorded or sent. What leaves this PC: a YouTube link you paste is fetched from "
+            "YouTube; optional web rhythm packs you import are downloaded over HTTPS; with Ask AI on, "
+            "your request goes to the AI agent you chose above.")))
         return section_card(tr("About"), box)
 
     def dispose(self) -> None:

@@ -275,12 +275,12 @@ class ChordsApp(Gtk.Application):
             self.desktop_notice(tr("Chords"), n.text)
 
     def desktop_notice(self, title: str, body: str) -> None:
-        if self.offscreen and not os.environ.get("CHORDS_NOTIFY_LOG"):
-            return
-        log = os.environ.get("CHORDS_NOTIFY_LOG")
-        if log:         # tests: written to a file instead of the desktop
-            with open(log, "a", encoding="utf-8") as f:
-                f.write(json.dumps([title, body]) + "\n")
+        if self.offscreen:
+            log = os.environ.get("CHORDS_NOTIFY_LOG")
+            if log:         # tests: written to a file instead of the desktop
+                fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+                with os.fdopen(fd, "a", encoding="utf-8") as f:
+                    f.write(json.dumps([title, body]) + "\n")
             return
         ui_util.notify(title, body)
 

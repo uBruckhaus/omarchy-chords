@@ -2,7 +2,7 @@ import io
 import json
 import unittest
 
-from engine.protocol import (EOF, TOO_LONG_LINE, BadLine, EngineError, Out, encode, error_reply, event,
+from engine.protocol import (EOF, MAX_LINE, TOO_LONG_LINE, BadLine, EngineError, Out, encode, error_reply, event,
                              ok_reply, parse_request, read_bounded_line, round3)
 
 
@@ -125,6 +125,20 @@ class ProtocolTest(unittest.TestCase):
         v = _json.loads(line)
         self.assertEqual(v["title"], "a\ufffdb \U0001f3b8")
         self.assertEqual(v["id"], 1)
+
+
+    def test_max_line_accepts_large_songs_up_to_2mib(self):
+        self.assertEqual(MAX_LINE, 2 * 1024 * 1024)
+        # 256 KiB line (larger than old 64 KiB cap) succeeds with default MAX_LINE.
+        big = '{"id":1,"cmd":"x","pad":"' + ("a" * (256 * 1024)) + '"}'
+        r = io.BufferedReader(io.BytesIO((big + "\n").encode("utf-8")))
+        self.assertEqual(read_bounded_line(r), big)
+        self.assertIs(read_bounded_line(r), EOF)
+        # Just over 2 MiB is still rejected.
+        over = b"z" * (MAX_LINE + 1) + b"\nok\n"
+        r2 = io.BufferedReader(io.BytesIO(over))
+        self.assertIs(read_bounded_line(r2), TOO_LONG_LINE)
+        self.assertEqual(read_bounded_line(r2), "ok")
 
 
 if __name__ == "__main__":

@@ -10,9 +10,11 @@ from __future__ import annotations
 import errno
 import fcntl
 import os
+import re
 import secrets
 import stat
 import threading
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -21,15 +23,18 @@ __all__ = [
     "chmod_path", "make_private_folder", "require_private_folder", "own_regular_file",
     "file_type", "read_regular_bytes", "read_regular_no_follow", "atomic_private_write_bytes",
     "atomic_private_write", "write_new_private", "copy_private_file", "exclusive_lock", "FileLock",
+    "open_export_folder", "write_new_private_at", "unlink_if_same_at", "safe_export_name",
 ]
 
 _O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+_O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
 _O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 _O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
 _O_NOCTTY = getattr(os, "O_NOCTTY", 0)
 _O_PATH = getattr(os, "O_PATH", 0)
 _COPY_CHUNK = 1024 * 1024
 _TEMP_ATTEMPTS = 16
+_EXPORT_BAD_CHARS = re.compile(r"[/\\\x00-\x1f\x7f-\x9f]")
 
 
 def _text(path) -> str:
@@ -369,6 +374,85 @@ def write_new_private(path: str, data: bytes) -> None:
                 os.unlink(path)
             except OSError:
                 pass
+
+
+def safe_export_name(text: str, *, fallback: str = "song", max_chars: int = 80, max_bytes: int = 120) -> str:
+    """Sanitize a user-facing export filename stem consistently:
+    strips path separators, C0/C1 control chars (``\\x00-\\x1f``, ``\\x7f-\\x9f``), and invisible/bidi
+    format characters (e.g. U+202E RLO, U+200B ZWSP), while preserving spaces and UTF-8 letters."""
+    raw = str(text or "")
+    # Drop Unicode format / bidi / control / surrogate / private-use / unassigned invisibles.
+    cleaned = "".join(
+        " " if _EXPORT_BAD_CHARS.match(ch) else ("" if unicodedata.category(ch) in ("Cf", "Cs", "Co", "Cn") else ch)
+        for ch in raw
+    )
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned or cleaned.startswith("."):
+        return fallback
+    cleaned = cleaned[:max_chars]
+    while len(cleaned.encode("utf-8")) > max_bytes:
+        cleaned = cleaned[:-1]
+    cleaned = cleaned.rstrip()
+    if not cleaned or cleaned.startswith("."):
+        return fallback
+    return cleaned
+
+
+def open_export_folder(path: str) -> int:
+    """Creates ``path`` with 0700 only when missing (never silently ``chmod``s an existing user
+    directory), opens it with ``O_DIRECTORY | O_NOFOLLOW``, and verifies via ``fstat`` that it is
+    owned by the current user and not group/world-writable."""
+    bare = _bare_or_error(path)
+    if file_type(bare) == "notFound":
+        make_private_folder(bare)
+    fd = os.open(bare, os.O_RDONLY | _O_DIRECTORY | _O_NOFOLLOW | _O_CLOEXEC)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISDIR(st.st_mode):
+            raise NotADirectoryError(errno.ENOTDIR, "Export path is not a directory", bare)
+        if st.st_uid != os.getuid():
+            raise PermissionError(errno.EACCES, f"Export folder is not owned by you: {bare}", bare)
+        if (st.st_mode & 0o022) != 0:
+            raise PermissionError(
+                errno.EACCES,
+                f"Export folder is writable by others; fix with: chmod 700 '{bare}'",
+                bare,
+            )
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def unlink_if_same_at(dir_fd: int, filename: str, identity: tuple[int, int]) -> None:
+    """Unlinks ``filename`` in ``dir_fd`` only if its ``(st_dev, st_ino)`` still matches ``identity``."""
+    try:
+        st = os.lstat(filename, dir_fd=dir_fd)
+        if (st.st_dev, st.st_ino) == identity:
+            os.unlink(filename, dir_fd=dir_fd)
+    except OSError:
+        pass
+
+
+def write_new_private_at(dir_fd: int, filename: str, data: bytes) -> tuple[int, int]:
+    """Creates a new 0600 file ``filename`` inside open directory ``dir_fd`` (``O_CREAT|O_EXCL|O_NOFOLLOW``),
+    fsyncs it, and returns its ``(st_dev, st_ino)`` identity. Rolls back via inode check on write failure."""
+    if not filename or "/" in filename or "\x00" in filename or filename in (".", ".."):
+        raise OSError(errno.EINVAL, "Invalid export filename", filename)
+    fd = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_NOFOLLOW | _O_CLOEXEC, 0o600, dir_fd=dir_fd)
+    ok = False
+    identity: tuple[int, int] | None = None
+    try:
+        st = os.fstat(fd)
+        identity = (st.st_dev, st.st_ino)
+        _write_all(fd, bytes(data))
+        os.fsync(fd)
+        ok = True
+        return identity
+    finally:
+        os.close(fd)
+        if not ok and identity is not None:
+            unlink_if_same_at(dir_fd, filename, identity)
 
 
 class FileLock:

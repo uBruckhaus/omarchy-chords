@@ -3,12 +3,12 @@
 Find the chords of any song and practise along with it. Drop an audio file, paste a YouTube link or let
 Chords listen to what your desktop plays: it finds the key, the tempo and the chords, and shows them as a
 synced sheet with guitar, piano and bass diagrams. Practice plays the song under scrolling lanes for the
-chords, the beat, the solos and the notation, slower if you like, with an A–B loop. A **Tuner** for guitar,
-violin and bass and a **Rhythm** page with 14 grooves and 10 percussion kits help you get ready. Every song
-stays in your library.
+chords, the beat, the solos and the notation, slower if you like, with an audible count-in and A–B loop. A
+**Tuner** for guitar, violin, bass and ukulele (with Chromatic mode) and a **Rhythm** page with 14 grooves
+and 10 percussion kits help you get ready. Every song stays in your library.
 
 Chords is an Omarchy plugin: a guitar icon in the bar opens a normal app window. It is a Python port of
-[Maprisma Chords](https://github.com/maprisma/chords) 1.6.2 with the same features, and it runs on the Python,
+[Maprisma Chords](https://github.com/maprisma/chords) 1.7.0 with the same features, and it runs on the Python,
 GTK 4 and GStreamer that come with Omarchy, so `omarchy plugin add` is all it needs.
 
 ![Chords: Sheet, Practice, Library, Tuner, Rhythm and Notes PDF](preview.png)
@@ -48,6 +48,10 @@ once the plugin folder is gone). Your songs, settings and exports stay where the
     simplify the sheet.
   - **½× / 2×** fixes a tempo that was heard at half or double speed.
   - **Edit** the sheet as ChordPro with a live preview.
+  - **Hear this chord:** click any chord to open its fingering preview and click the speaker icon to strum
+    the displayed voicing (respecting capo, transpose, Open/Barre voicing, piano/bass chord tones and A4).
+  - **Auto-scroll:** hands-free scrolling down the sheet (`Slow`, `Medium`, `Fast`), stopping automatically on
+    manual scroll, Esc or leaving the page.
   - **Export PDF** (A4 or Letter) saves the sheet together with a ChordPro file; **Export notes PDF…**
     writes the notation and tab of one instrument (the lead line, a guitar part).
 - **Practice:**
@@ -60,18 +64,18 @@ once the plugin folder is gone). Your songs, settings and exports stay where the
     to 120 % (presets 40, 50, 75, 100 and 120 %): slower for hard passages, faster to push yourself. Back
     on 50–100 %, a speed outside it plays at 50 or 100 %; the song keeps its own speed for the wide range.
   - **A–B loop** (button, **L**, or Shift+drag across the lanes), previous / next phrase, an optional
-    count-in, and per-instrument mutes.
+    audible woodblock count-in, and per-instrument mutes.
   - Keys: Space plays and pauses, ← / → go a chord back or on, [ / ] (or − / +) slower and faster, L sets
     the loop, R or Home restarts, P / N jump to the previous / next phrase.
   - **Beat lane** (on, right under Chords): bar numbers, Beat 1, the beats and the `&` off-beats, the BPM
     and a "What is a beat?" explanation. **Hide sidebar** gives the lanes the whole width.
 - **Time signature:** the analysis finds 2/4, 3/4, 4/4, 5/4, 6/8, 7/4 and 7/8 (Take Five is 5/4, a waltz
   3/4). The `4/4 ▾` on the Sheet and in the Beat lane changes it for a song; notation and the Notes PDF follow.
-- **Tuner** (no song needed): Guitar, Violin and Bass (4 or 5 strings) on an animated headstock, with a
-  cents gauge, "Tuned ✓" per string, tunings such as Drop D, Open G, DADGAD, Cross A or Half-step down,
-  A4 from 430 to 450 Hz, Auto or manual string, and a reference tone per string. It listens to your
-  microphone only after you press **Listen (Mic)** (or Space) on the Tuner page, and stops when you press it
-  again, leave the page or hide the window.
+- **Tuner** (no song needed): Guitar, Violin, Bass (4 or 5 strings) and Ukulele (Standard GCEA + Low-G) on an
+  animated headstock, with a cents gauge, "Tuned ✓" per string, tunings such as Drop D, Open G, DADGAD, Cross A
+  or Half-step down, A4 from 430 to 450 Hz, Auto, Chromatic (28–1400 Hz) or manual string, and a reference tone
+  per string. It listens to your microphone only after you press **Listen (Mic)** (or Space) on the Tuner page,
+  and stops when you press it again, leave the page or hide the window.
 - **Rhythm:** practise strumming and timing on their own. 14 grooves (Rock, Folk, Blues Shuffle, Take Five
   5/4, Waltz 3/4, 6/8, Reggae, Bossa Nova, Funk 16ths, 7/8 …) played with one of 10 percussion kits
   (Acoustic, Cajón, Latin, Jazz Brushes, 808, Woodblock, Tabla, Djembe, Darbuka, Taiko) and guitar

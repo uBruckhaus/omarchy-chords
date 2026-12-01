@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 #: Longest accepted request line in bytes (newline excluded).
-MAX_LINE = 64 * 1024
+MAX_LINE = 2 * 1024 * 1024
 
 # Machine-readable error codes sent in ``error.code``.
 UNSUPPORTED_FORMAT = "unsupported_format"

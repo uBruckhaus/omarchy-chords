@@ -9,19 +9,72 @@ preview at the bottom.
 
 from __future__ import annotations
 
+import inspect
 import math
 import re
+import time
 
 from gi.repository import GLib, Gtk
 
 from ui.bass_diagram import BASS_STRING_NAMES, bass_shape_for_chord
 from ui.chord_diagram import (text_accent, ChordDiagram, chord_name, color_scheme, key_name, naming_of, shape_for, to_hex, tr,
                               trf, duration_label)
-from ui.piano_diagram import PianoChordDiagram, piano_notes_readout
+from ui.piano_diagram import PianoChordDiagram, piano_keys_for_chord, piano_notes_readout
 from ui.timeline_view import (SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XL, SPACE_XS, WrapBox, _icon_button, _label, call,
                               clear_box, diagram_for, listen, segmented, unlisten)
 
 # --- logic (tests use these directly) ------------------------------------------------------------
+
+_GUITAR_OPEN_MIDI = (40, 45, 50, 55, 59, 64)   # E2 A2 D3 G3 B3 E4
+_BASS_OPEN_MIDI = (28, 33, 38, 43)             # E1 A1 D2 G2
+AUTOSCROLL_SPEEDS: tuple[tuple[str, str, float], ...] = (
+    ("slow", "Slow", 18.0),
+    ("medium", "Medium", 34.0),
+    ("fast", "Fast", 56.0),
+)
+
+
+def chord_preview_freqs(chord, *, mode: str = "guitar", shape=None, capo: int = 0, a4_hz: float = 440.0) -> list[float]:
+    """Sounding frequencies (Hz, low to high, at most 6) for ``chord`` in the chosen diagram mode,
+    respecting capo, displayed Open/Barre guitar voicing, and concert pitch A4."""
+    a4 = float(a4_hz) if isinstance(a4_hz, (int, float)) and not isinstance(a4_hz, bool) and 430.0 <= float(a4_hz) <= 450.0 else 440.0
+    capo_shift = max(0, int(capo or 0))
+    midis: list[int] = []
+    if mode == "piano":
+        midis = [48 + k + capo_shift for k in piano_keys_for_chord(chord)][:6]
+    elif mode == "bass":
+        bshape = bass_shape_for_chord(chord)
+        if bshape is not None:
+            for i, fret in enumerate(bshape.frets[:4]):
+                if fret >= 0:
+                    midis.append(_BASS_OPEN_MIDI[i] + fret + capo_shift)
+        if not midis:
+            midis = [36 + chord.root.pitch_class + capo_shift]
+    else:
+        gshape = shape if shape is not None else shape_for(chord)
+        if gshape is not None:
+            for i, fret in enumerate(list(gshape.frets)[:6]):
+                if fret >= 0:
+                    midis.append(_GUITAR_OPEN_MIDI[i] + fret + capo_shift)
+        if not midis:
+            midis = [48 + k + capo_shift for k in piano_keys_for_chord(chord)][:6]
+    freqs = [round(a4 * (2.0 ** ((m - 69) / 12.0)), 3) for m in midis]
+    return [f for f in freqs if 25.0 <= f <= 2000.0][:6]
+
+
+def _fire(fn, *args, **kw) -> None:
+    if not callable(fn):
+        return
+    try:
+        res = fn(*args, **kw)
+        if inspect.iscoroutine(res):
+            try:
+                from ui.model import spawn
+                spawn(res)
+            except Exception:  # noqa: BLE001
+                res.close()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def bars_per_row(width: float) -> int:
@@ -562,6 +615,11 @@ class GuitarHandlingPreview(Gtk.Box):
             chips.append(segmented([(True, tr("Open"), None, None), (False, tr("Barre"), None, None)], self.prefer_open,
                                    self._voicing, name="preview-voicing-toggle"))
         top.append(chips)
+        hear = _icon_button("audio-volume-high-symbolic", tr("Hear this chord"), flat=False)
+        hear.set_name("chord-preview-hear")
+        hear.set_valign(Gtk.Align.START)
+        hear.connect("clicked", lambda *_: self._hear_chord(mode, shape))
+        top.append(hear)
         if page.on_ask_ai is not None:
             ask = _button(tr("Ask AI"), _ai_icon(), name="chord-preview-ask",
                           on_click=lambda: page.on_ask_ai(category="chords", prompt=trf(
@@ -606,6 +664,21 @@ class GuitarHandlingPreview(Gtk.Box):
             body.append(details)
         scroller.set_child(body)
         self.append(scroller)
+
+    def _hear_chord(self, mode: str, shape) -> None:
+        m = self.page.model
+        a4 = getattr(m, "tuner_a4_hz", 440) or 440
+        freqs = chord_preview_freqs(self.chord, mode=mode, shape=shape, capo=self.capo, a4_hz=a4)
+        if not freqs:
+            return
+        fn = getattr(m, "preview_chord_freqs", None)
+        if callable(fn):
+            _fire(fn, freqs)
+            return
+        eng = getattr(m, "engine", None)
+        hit = getattr(eng, "rhythm_preview_hit", None) if eng is not None else None
+        if callable(hit):
+            _fire(hit, kind="strum_d", velocity=0.85, chord_freqs=freqs)
 
     def _voicing(self, prefer_open: bool) -> None:
         self.prefer_open = prefer_open
@@ -655,6 +728,14 @@ class SheetPage:
         self._debounce = None
         self._disposed = False
         self._videos_card = None
+        self.autoscroll_active = False
+        self.autoscroll_speed = "medium"
+        self._autoscroll_timer = 0
+        self._autoscroll_last_t = 0.0
+        self._autoscroll_applying = False
+        self._autoscroll_btn = None
+        self._autoscroll_syncing = False
+        self._autoscroll_song_id = getattr(model, "current_id", None)
         self.editor_buffer = None
         self.preview_box = None
         self.preview_song = None
@@ -693,10 +774,12 @@ class SheetPage:
         self.refresh(force=True)
 
     def hidden(self) -> None:
+        self.stop_autoscroll()
         self._cancel_debounce()
         self._save_if_dirty()
 
     def reset_for_close(self) -> None:
+        self.stop_autoscroll()
         self._save_if_dirty()
         if self.ai_menu is not None:
             self.ai_menu.popdown()
@@ -707,6 +790,9 @@ class SheetPage:
     def on_key(self, keyval, state=0) -> bool:
         from gi.repository import Gdk
         if keyval == Gdk.KEY_Escape:
+            if self.autoscroll_active:
+                self.stop_autoscroll()
+                return True
             if self.ai_menu is not None and self.ai_menu.get_visible():
                 self.ai_menu.popdown()
                 return True
@@ -728,12 +814,105 @@ class SheetPage:
     handle_key = on_key
 
     def dispose(self) -> None:
+        self.stop_autoscroll()
         self._cancel_debounce()
         self._save_if_dirty()
         self._disposed = True
         unlisten(self.model, self._changed)
         _off_theme_change(self._theme_hook)
         self._drop_videos_card()
+
+    # --- hands-free auto-scroll -----------------------------------------------------------------
+
+    def _autoscroll_rate(self) -> float:
+        for key, _lbl, px_s in AUTOSCROLL_SPEEDS:
+            if key == self.autoscroll_speed:
+                return px_s
+        return 34.0
+
+    def start_autoscroll(self) -> None:
+        if self._disposed or getattr(self.model, "editing", False) or self.sheet_scroller is None:
+            return
+        self.autoscroll_active = True
+        self._autoscroll_song_id = getattr(self.model, "current_id", None)
+        self._autoscroll_last_t = time.monotonic()
+        if not self._autoscroll_timer:
+            self._autoscroll_timer = GLib.timeout_add(33, self._autoscroll_tick)
+        self._sync_autoscroll_btn()
+
+    def stop_autoscroll(self) -> None:
+        if self._autoscroll_timer:
+            try:
+                GLib.source_remove(self._autoscroll_timer)
+            except Exception:  # noqa: BLE001
+                pass
+            self._autoscroll_timer = 0
+        was = self.autoscroll_active
+        self.autoscroll_active = False
+        if was:
+            self._sync_autoscroll_btn()
+
+    def set_autoscroll_speed(self, speed: str) -> None:
+        if any(k == speed for k, _l, _r in AUTOSCROLL_SPEEDS):
+            self.autoscroll_speed = speed
+
+    def _sync_autoscroll_btn(self) -> None:
+        btn = self._autoscroll_btn
+        if btn is None:
+            return
+        self._autoscroll_syncing = True
+        try:
+            if btn.get_active() != self.autoscroll_active:
+                btn.set_active(self.autoscroll_active)
+        finally:
+            self._autoscroll_syncing = False
+
+    def _on_autoscroll_toggled(self, active: bool) -> None:
+        if self._autoscroll_syncing:
+            return
+        if active:
+            self.start_autoscroll()
+        else:
+            self.stop_autoscroll()
+
+    def _autoscroll_tick(self) -> bool:
+        if self._disposed or not self.autoscroll_active or self.sheet_scroller is None or getattr(self.model, "editing", False):
+            self._autoscroll_timer = 0
+            self.autoscroll_active = False
+            self._sync_autoscroll_btn()
+            return False
+        now = time.monotonic()
+        dt = max(0.005, min(0.25, now - self._autoscroll_last_t))
+        self._autoscroll_last_t = now
+        adj = self.sheet_scroller.get_vadjustment()
+        max_val = max(0.0, adj.get_upper() - adj.get_page_size())
+        cur = adj.get_value()
+        if max_val <= 0.0 or cur >= max_val - 0.5:
+            self._autoscroll_timer = 0
+            self.autoscroll_active = False
+            self._sync_autoscroll_btn()
+            return False
+        nxt = min(max_val, cur + self._autoscroll_rate() * dt)
+        self._autoscroll_applying = True
+        try:
+            adj.set_value(nxt)
+        finally:
+            self._autoscroll_applying = False
+        if nxt >= max_val - 0.5:
+            self._autoscroll_timer = 0
+            self.autoscroll_active = False
+            self._sync_autoscroll_btn()
+            return False
+        return True
+
+    def _on_vadj_changed(self, _adj) -> None:
+        if self.autoscroll_active and not self._autoscroll_applying:
+            self.stop_autoscroll()
+
+    def _on_manual_scroll(self, *_args) -> bool:
+        if self.autoscroll_active:
+            self.stop_autoscroll()
+        return False
 
     def _drop_videos_card(self) -> None:
         """The suggested-videos card listens to the model: it is ended explicitly (GTK 4 never
@@ -768,11 +947,15 @@ class SheetPage:
         if self._disposed:
             return
         m = self.model
+        if m.current_id != self._autoscroll_song_id:
+            self.stop_autoscroll()
+            self._autoscroll_song_id = m.current_id
         # another song was opened while editing: the draft goes to its own song first
         if self._was_editing and m.current_id != self._editing_id:
             self._save_if_dirty()
             self._was_editing = False
         if m.editing and not self._was_editing:
+            self.stop_autoscroll()
             self._start_editing()
         # the editor closed (Back, Esc): what was typed is kept
         if not m.editing and self._was_editing:
@@ -917,7 +1100,15 @@ class SheetPage:
             self.widget.append(self.preview_panel)
         if self.sheet_scroller is not None and scroll:
             adj = self.sheet_scroller.get_vadjustment()
-            GLib.idle_add(lambda: (None if self._disposed else adj.set_value(scroll), False)[1])
+            def _restore():
+                if not self._disposed:
+                    self._autoscroll_applying = True
+                    try:
+                        adj.set_value(scroll)
+                    finally:
+                        self._autoscroll_applying = False
+                return False
+            GLib.idle_add(_restore)
 
     def _header(self, b, sheet) -> Gtk.Widget:
         m = self.model
@@ -1065,6 +1256,29 @@ class SheetPage:
         meter = time_signature_choice(m)
         if meter is not None:
             bar.append(meter)
+        self._autoscroll_btn = None
+        if not m.editing:
+            as_box = Gtk.Box(spacing=4)
+            as_box.set_valign(Gtk.Align.CENTER)
+            as_btn = chip("sheet-autoscroll", "go-down-symbolic", tr("Auto-scroll"), self.autoscroll_active,
+                          self._on_autoscroll_toggled,
+                          tr("Hands-free scroll down the sheet (stops on manual scroll or Esc)"))
+            self._autoscroll_btn = as_btn
+            as_box.append(as_btn)
+            speed_keys = [k for k, _l, _r in AUTOSCROLL_SPEEDS]
+            speed_dd = Gtk.DropDown.new_from_strings([tr(l) for _k, l, _r in AUTOSCROLL_SPEEDS])
+            speed_dd.set_name("sheet-autoscroll-speed")
+            speed_dd.set_valign(Gtk.Align.CENTER)
+            speed_dd.set_tooltip_text(tr("Auto-scroll speed"))
+            speed_dd.update_property([Gtk.AccessibleProperty.LABEL], [tr("Auto-scroll speed")])
+            try:
+                speed_dd.set_selected(speed_keys.index(self.autoscroll_speed))
+            except ValueError:
+                speed_dd.set_selected(1)
+            speed_dd.connect("notify::selected", lambda d, _p: self.set_autoscroll_speed(
+                speed_keys[d.get_selected()] if 0 <= d.get_selected() < len(speed_keys) else "medium"))
+            as_box.append(speed_dd)
+            bar.append(as_box)
         if sheet.capo > 0 and sheet.sounding_key is not None:
             note = _label(trf("Capo {0}: you play these shapes, it sounds in {1}.",
                               [sheet.capo, key_name(sheet.sounding_key, self.naming)]), "chords-dim", "caption", wrap=True)
@@ -1168,6 +1382,11 @@ class SheetPage:
         if solo is not None:
             col.append(solo)
         sw.set_child(col)
+        sw.get_vadjustment().connect("value-changed", self._on_vadj_changed)
+        scroll_ctrl = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
+        scroll_ctrl.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        scroll_ctrl.connect("scroll", self._on_manual_scroll)
+        sw.add_controller(scroll_ctrl)
         self.sheet_scroller = sw
         return sw
 

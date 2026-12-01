@@ -211,36 +211,42 @@ _CSS_USERS = 0
 def _rhythm_css() -> str:
     sc = theme.color_scheme()
     pr, on_pr = sc["primary"], sc["on_primary"]
+    at = sc.get("primary_text", pr)
     run, warm, fresh = sc["running"], sc["update"], sc["fresh"]
+    on_run = theme.on_color(run)
+    on_warm = theme.on_color(warm)
+    on_fresh = theme.on_color(fresh)
     cont, high, outline = sc["surface_container"], sc["surface_container_high"], sc["outline_variant"]
     fg, dim, err = sc["on_surface"], sc["on_surface_variant"], sc["error"]
+    on_dim = theme.on_color(dim)
     return f"""
 .chords-root button.rhythm-pad {{ min-width: 24px; min-height: 24px; padding: 0; margin: 0;
     border-radius: 5px; background: {cont}; border: 1px solid alpha({outline}, 0.55); color: {dim};
     font-size: 11px; font-weight: 800; }}
 .chords-root button.rhythm-pad.rhythm-beat {{ background: {high}; }}
 .chords-root button.rhythm-pad:hover {{ border-color: {pr}; }}
+.chords-root button.rhythm-pad:focus-visible {{ outline: 2px solid {pr}; outline-offset: 1px; }}
 .chords-root button.rhythm-pad.rhythm-active {{ border: 2px solid {run}; }}
 .chords-root button.rhythm-pad.rhythm-lane-strum.rhythm-lvl-d {{ background: alpha({pr}, 0.9); color: {on_pr}; }}
-.chords-root button.rhythm-pad.rhythm-lane-strum.rhythm-lvl-u {{ background: alpha({run}, 0.9); color: #ffffff; }}
-.chords-root button.rhythm-pad.rhythm-lane-strum.rhythm-lvl-x {{ background: alpha({warm}, 0.9); color: #ffffff; }}
+.chords-root button.rhythm-pad.rhythm-lane-strum.rhythm-lvl-u {{ background: alpha({run}, 0.9); color: {on_run}; }}
+.chords-root button.rhythm-pad.rhythm-lane-strum.rhythm-lvl-x {{ background: alpha({warm}, 0.9); color: {on_warm}; }}
 .chords-root button.rhythm-pad.rhythm-lane-kick.rhythm-lvl-soft {{ background: alpha({pr}, 0.55); color: {on_pr}; }}
 .chords-root button.rhythm-pad.rhythm-lane-kick.rhythm-lvl-full {{ background: alpha({pr}, 0.92); color: {on_pr}; }}
-.chords-root button.rhythm-pad.rhythm-lane-snare.rhythm-lvl-soft {{ background: alpha({warm}, 0.55); color: #ffffff; }}
-.chords-root button.rhythm-pad.rhythm-lane-snare.rhythm-lvl-full {{ background: alpha({warm}, 0.92); color: #ffffff; }}
+.chords-root button.rhythm-pad.rhythm-lane-snare.rhythm-lvl-soft {{ background: alpha({warm}, 0.55); color: {on_warm}; }}
+.chords-root button.rhythm-pad.rhythm-lane-snare.rhythm-lvl-full {{ background: alpha({warm}, 0.92); color: {on_warm}; }}
 .chords-root button.rhythm-pad.rhythm-lane-hat.rhythm-lvl-soft {{ background: alpha({dim}, 0.45); color: {fg}; }}
-.chords-root button.rhythm-pad.rhythm-lane-hat.rhythm-lvl-full {{ background: alpha({dim}, 0.8); color: {cont}; }}
-.chords-root button.rhythm-pad.rhythm-lane-click.rhythm-lvl-soft {{ background: alpha({fresh}, 0.5); color: #000000; }}
-.chords-root button.rhythm-pad.rhythm-lane-click.rhythm-lvl-full {{ background: alpha({fresh}, 0.9); color: #000000; }}
+.chords-root button.rhythm-pad.rhythm-lane-hat.rhythm-lvl-full {{ background: alpha({dim}, 0.8); color: {on_dim}; }}
+.chords-root button.rhythm-pad.rhythm-lane-click.rhythm-lvl-soft {{ background: alpha({fresh}, 0.5); color: {on_fresh}; }}
+.chords-root button.rhythm-pad.rhythm-lane-click.rhythm-lvl-full {{ background: alpha({fresh}, 0.9); color: {on_fresh}; }}
 .chords-root button.rhythm-pad.rhythm-muted {{ opacity: 0.4; }}
 .rhythm-head {{ border-radius: 5px; padding: 1px 0; font-size: 11px; color: {dim}; }}
 .rhythm-head.rhythm-beat {{ color: {fg}; font-weight: 800; }}
-.rhythm-head.rhythm-downbeat {{ background: alpha({pr}, 0.14); color: {pr}; font-weight: 800; }}
-.rhythm-head.rhythm-active {{ background: {run}; color: #ffffff; }}
-.rhythm-head.rhythm-active.rhythm-downbeat {{ background: {warm}; color: #ffffff; }}
+.rhythm-head.rhythm-downbeat {{ background: alpha({pr}, 0.14); color: {at}; font-weight: 800; }}
+.rhythm-head.rhythm-active {{ background: {run}; color: {on_run}; }}
+.rhythm-head.rhythm-active.rhythm-downbeat {{ background: {warm}; color: {on_warm}; }}
 .rhythm-lane-name.rhythm-muted {{ color: alpha({dim}, 0.5); text-decoration: line-through; }}
 .chords-root button.rhythm-mute.rhythm-muted, .chords-root button.rhythm-mute.rhythm-muted image {{ color: {err}; }}
-.chords-root button.chords-filled.rhythm-running {{ background: {run}; color: #ffffff; }}
+.chords-root button.chords-filled.rhythm-running {{ background: {run}; color: {on_run}; }}
 .chords-card.rhythm-stage-playing {{ border-color: alpha({run}, 0.6); }}
 .rhythm-bpm {{ font-size: 30px; font-weight: 900; font-family: monospace; }}
 .rhythm-bpm.rhythm-running-text {{ color: {run}; }}

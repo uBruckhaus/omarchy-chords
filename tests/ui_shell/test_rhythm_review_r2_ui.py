@@ -131,12 +131,23 @@ class RoundTwoModelTests(unittest.TestCase):
     def test_sheet_export_folder_is_private_and_never_a_link(self):
         m = self.model(FakeEngine())
         folder = m.services.export_dir
+        # Existing 0o755 user directory is allowed and NOT silently chmodded (Marketplace rule 10a).
         os.makedirs(folder, mode=0o755)
         os.chmod(folder, 0o755)
         path = m.export(b"%PDF-1.4 test")
-        self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o755)
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
         self.assertNotEqual(m.export(b"%PDF-1.4 again"), path)          # numbered, never over it
+        # Group-writable export folder is refused with an actionable chmod 700 message and untouched.
+        os.chmod(folder, 0o775)
+        try:
+            with self.assertRaises(PermissionError) as ctx:
+                m.export(b"%PDF-1.4 shared")
+            self.assertIn("chmod 700", str(ctx.exception))
+            self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o775)
+        finally:
+            os.chmod(folder, 0o700)
+        # Symlinked export folder is refused.
         real = os.path.join(self.home.dir, "elsewhere")
         os.mkdir(real)
         os.rename(folder, folder + ".old")
@@ -147,6 +158,32 @@ class RoundTwoModelTests(unittest.TestCase):
             m.export_notes(b"%PDF-1.4 link", "Guitar")
         self.assertEqual(os.listdir(real), [])
         m.dispose()
+
+    def test_sheet_export_rolls_back_pdf_when_cho_fails(self):
+        from unittest import mock
+        from chords.files import write_new_private_at as real_write
+
+        async def go():
+            m = self.model(FakeEngine())
+            await m.import_text("{title: Rollback Song}\n[G]Hello")
+            folder = m.services.export_dir
+            calls = []
+
+            def flaky_write(dir_fd, filename, data):
+                calls.append(filename)
+                if filename.endswith(".cho"):
+                    raise OSError(28, "No space left on device")
+                return real_write(dir_fd, filename, data)
+
+            with mock.patch("ui.model.core.write_new_private_at", side_effect=flaky_write):
+                with self.assertRaises(OSError):
+                    m.export(b"%PDF-1.4 rollback")
+            self.assertEqual(calls, ["Rollback Song.pdf", "Rollback Song.cho"])
+            # The PDF must have been rolled back via dir_fd + inode check.
+            self.assertEqual(os.listdir(folder), [])
+            m.dispose()
+
+        _run(go())
 
 
 if __name__ == "__main__":

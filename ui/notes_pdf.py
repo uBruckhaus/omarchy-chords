@@ -894,9 +894,8 @@ def render_notes_page(source: NotesSource, paper: str = "a4", page: int = 1, sca
 # --- saving ------------------------------------------------------------------------------------
 
 def _safe(s: str) -> str:
-    t = re.sub(r"[/\\\x00-\x1f\x7f]", " ", s or "").strip()
-    t = re.sub(r"\s+", " ", t)
-    return "" if not t or t.startswith(".") else t[:80]
+    from chords.files import safe_export_name
+    return safe_export_name(s or "", fallback="")
 
 
 def notes_file_name(title: str, instrument_name: str) -> str:
@@ -910,20 +909,22 @@ def save_notes_pdf(model, data: bytes, source: NotesSource) -> str:
     fn = getattr(model, "export_notes", None)
     if callable(fn):
         return fn(data, source.instrument_name)
-    from chords.files import make_private_folder, write_new_private
+    from chords.files import open_export_folder, write_new_private_at
     folder = model.services.export_dir
-    make_private_folder(folder)
-    stem = os.path.join(folder, notes_file_name(source.title, source.instrument_name))
-    path, n = stem + ".pdf", 2
-    while True:
-        try:
-            write_new_private(path, data)
-            return path
-        except FileExistsError:
-            path = f"{stem} ({n}).pdf"
-            n += 1
-            if n > 999:
-                raise
+    name = notes_file_name(source.title, source.instrument_name)
+    dir_fd = open_export_folder(folder)
+    try:
+        for n in range(1, 1000):
+            base = name if n == 1 else f"{name} ({n})"
+            filename = f"{base}.pdf"
+            try:
+                write_new_private_at(dir_fd, filename, data)
+                return os.path.join(folder, filename)
+            except FileExistsError:
+                continue
+        raise FileExistsError(17, "Too many existing export files", folder)
+    finally:
+        os.close(dir_fd)
 
 
 def export_notes_pdf(model, instrument: str, settings: dict | None = None) -> str | None:

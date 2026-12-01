@@ -120,7 +120,7 @@ class TunerWindowTests(unittest.TestCase):
             self.assertEqual(m.tuner_instrument, TunerInstrument.guitar)
             self.assertEqual(len(m.tuner_preset.strings), 6)
 
-            # Switch to Violin and Bass (5-string).
+            # Switch to Violin, Bass (5-string), and Ukulele (Standard + Low-G).
             m.set_tuner_instrument(TunerInstrument.violin)
             self.assertEqual(len(m.tuner_preset.strings), 4)
             self.assertEqual(app.services.settings.read()["tuner_instrument"], "violin")
@@ -128,6 +128,15 @@ class TunerWindowTests(unittest.TestCase):
             m.set_tuner_instrument(TunerInstrument.bass)
             m.set_tuner_preset(preset_by_id("bass_standard_5"))
             self.assertEqual(len(m.tuner_preset.strings), 5)
+
+            m.set_tuner_instrument(TunerInstrument.ukulele)
+            self.assertEqual([s.label() for s in m.tuner_preset.strings], ["G4", "C4", "E4", "A4"])
+            self.assertEqual(app.services.settings.read()["tuner_instrument"], "ukulele")
+            m.set_tuner_preset(preset_by_id("ukulele_low_g"))
+            self.assertEqual([s.label() for s in m.tuner_preset.strings], ["G3", "C4", "E4", "A4"])
+
+            # Error banner uses chords-card-error class.
+            self.assertTrue(page._error_box.has_css_class("chords-card-error"))
 
             # Back to Guitar, adjust A4 to 442 then 440, play & stop reference tone.
             m.set_tuner_instrument(TunerInstrument.guitar)
@@ -161,6 +170,17 @@ class TunerWindowTests(unittest.TestCase):
 
             await asyncio.sleep(0.42)
             self.assertIn(1, m.tuner_tuned_strings)
+
+            # Chromatic mode tracks any pitch across the full range without locking to a preset string.
+            m.set_tuner_chromatic(True)
+            await asyncio.sleep(0.02)
+            self.assertTrue(page._chromatic_btn.has_css_class("chords-chip-on"))
+            self.assertFalse(page._auto_btn.has_css_class("chords-chip-on"))
+            eng.emit_tuner(hz=261.63, midi=60, cents=0.0, clarity=0.96, rms=0.19)  # C4
+            await asyncio.sleep(0.02)
+            self.assertEqual(page._note_lbl.get_label(), "C4")
+            self.assertEqual(page._status_lbl.get_label(), "In tune!")
+            m.set_tuner_chromatic(False)
 
             # Responsive layout toggle wide <-> narrow works cleanly.
             page._apply_layout_mode(wide=False)

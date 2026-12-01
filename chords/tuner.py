@@ -1,5 +1,5 @@
-"""Instrument tuner definitions, tuning presets, pitch math, and string matching
-for Guitar, Violin, and Bass (1:1 port of packages/maprisma_chords_core/lib/src/tuner.dart).
+"""Instrument tuner definitions, tuning presets, pitch math, chromatic matching, and string matching
+for Guitar, Violin, Bass, and Ukulele (1:1 port of packages/maprisma_chords_core/lib/src/tuner.dart).
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ __all__ = [
     "format_midi_note",
     "TunerMatch",
     "match_preset_string",
+    "match_chromatic",
 ]
 
 MIN_TUNER_A4_HZ: float = 430.0
@@ -41,6 +42,7 @@ class TunerInstrument(enum.Enum):
     guitar = "guitar"
     violin = "violin"
     bass = "bass"
+    ukulele = "ukulele"
 
     @property
     def id(self) -> str:
@@ -139,6 +141,9 @@ TUNER_PRESETS: tuple[TuningPreset, ...] = (
         "bass_eb_4", TunerInstrument.bass, "Half-step down (4-string)", (27, 32, 37, 42), prefer_flat=True
     ),
     TuningPreset.make("bass_standard_5", TunerInstrument.bass, "Standard (5-string)", (23, 28, 33, 38, 43)),
+    # Ukulele (4-string: re-entrant High-G + Low-G)
+    TuningPreset.make("ukulele_standard", TunerInstrument.ukulele, "Standard (GCEA)", (67, 60, 64, 69)),
+    TuningPreset.make("ukulele_low_g", TunerInstrument.ukulele, "Low-G", (55, 60, 64, 69)),
 )
 
 
@@ -239,6 +244,44 @@ def match_preset_string(
         direction = TunerDirection.sharp
     return TunerMatch(
         string=target,
+        hz=float(hz),
+        target_hz=target_hz,
+        cents=cents,
+        gauge_cents=gauge_cents,
+        detected_midi=detected_midi,
+        direction=direction,
+    )
+
+
+def match_chromatic(
+    *,
+    hz: float,
+    a4_hz: float = DEFAULT_TUNER_A4_HZ,
+    prefer_flat: bool = False,
+) -> TunerMatch | None:
+    """Chromatic pitch match against the nearest equal-temperament semitone across the full range."""
+    if (
+        not isinstance(hz, (int, float))
+        or isinstance(hz, bool)
+        or not math.isfinite(hz)
+        or hz <= 0
+        or not math.isfinite(a4_hz)
+        or a4_hz <= 0
+    ):
+        return None
+    detected_midi = round(hz_to_midi_float(hz, a4_hz=a4_hz))
+    target_hz = midi_to_hz(detected_midi, a4_hz=a4_hz)
+    cents = cents_between(hz, target_hz)
+    gauge_cents = max(-50.0, min(50.0, cents))
+    if abs(cents) <= IN_TUNE_TOLERANCE_CENTS:
+        direction = TunerDirection.in_tune
+    elif cents < 0:
+        direction = TunerDirection.flat
+    else:
+        direction = TunerDirection.sharp
+    synthetic = TunerString(index=-1, string_number=0, midi=detected_midi, prefer_flat=prefer_flat)
+    return TunerMatch(
+        string=synthetic,
         hz=float(hz),
         target_hz=target_hz,
         cents=cents,

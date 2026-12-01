@@ -47,19 +47,17 @@ def _hint(cat: str) -> str:
     }.get(cat, tr("Ask your practice coach…"))
 
 
-OPEN_CHORDS = {"C", "D", "E", "G", "A", "Am", "Em", "Dm", "E7", "A7", "D7", "G7", "C7", "B7", "Cmaj7", "Fmaj7",
-               "Dsus2", "Dsus4", "Asus2", "Asus4", "Esus4", "Am7", "Em7", "Dm7"}
-
-
 def hardest_chord(model) -> str | None:
-    """The open song's first chord that is no open-position shape (a barre for most players), as the
-    sheet shows it; None without a song or when every chord is an easy one."""
+    """The open song's first chord whose default guitar shape requires a barre, as the
+    sheet shows it; None without a song or when every chord is an open shape."""
     s = getattr(model, "sheet", None)
     if s is None:
         return None
+    from ui.chord_diagram import shape_for
     naming = naming_of(model.settings.get("note_names"))
     for c in s.played.distinct_chords:
-        if str(c) not in OPEN_CHORDS:
+        shape = shape_for(c)
+        if shape is not None and shape.barre is not None:
             return chord_name(c, naming)
     return None
 

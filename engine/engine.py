@@ -1163,7 +1163,7 @@ class Engine:
         if inst is None:
             inst = "guitar"
         if not isinstance(inst, str) or inst not in tone.INSTRUMENTS:
-            raise EngineError(BAD_REQUEST, '`instrument` must be "guitar", "violin" or "bass"')
+            raise EngineError(BAD_REQUEST, '`instrument` must be "guitar", "violin", "bass" or "ukulele"')
         duration = req.f64_param("duration")
         if duration is None:
             duration = tone.DEFAULT_DURATION

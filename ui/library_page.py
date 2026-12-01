@@ -89,24 +89,24 @@ def copy_name(name: str, suffix: str = " (Copy)") -> str:
 
 
 def export_rhythm_file(folder: str, name: str, text: str) -> str:
-    """Writes ``text`` as ``<name>.rhythm.json`` into ``folder`` (made 0700 when missing; a link or
-    file there is refused), like the Notes PDF export: a new 0600 file, never over an existing file
-    or through a link, numbered " (2)" … " (999)"; the path written."""
-    core.make_private_folder(folder)
-    core.chmod_path(folder, 0o700)
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", name or "").strip("._-")[:80] or "rhythm"
+    """Writes ``text`` as ``<name>.rhythm.json`` into ``folder`` (created 0700 when missing, never
+    silently chmodded if existing; symlinks and group/world-writable directories are refused), as a
+    new 0600 file via ``O_EXCL`` numbered " (2)" … " (999)"; returns the path written."""
+    safe = core.safe_export_name(name or "", fallback="rhythm")
     data = text.encode("utf-8")
-    stem = os.path.join(folder, safe)
-    n = 2
-    while True:
-        try:
-            core.write_new_private(stem + ".rhythm.json", data)
-            return stem + ".rhythm.json"
-        except FileExistsError:
-            if n > 999:
-                raise
-            stem = os.path.join(folder, f"{safe} ({n})")
-            n += 1
+    dir_fd = core.open_export_folder(folder)
+    try:
+        for n in range(1, 1000):
+            base = safe if n == 1 else f"{safe} ({n})"
+            filename = f"{base}.rhythm.json"
+            try:
+                core.write_new_private_at(dir_fd, filename, data)
+                return os.path.join(folder, filename)
+            except FileExistsError:
+                continue
+        raise FileExistsError(17, "Too many existing rhythm export files", folder)
+    finally:
+        os.close(dir_fd)
 
 
 def filter_rhythms(presets, *, query: str = "", source=None, favourites_only: bool = False) -> list:

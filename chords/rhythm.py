@@ -18,6 +18,7 @@ import shutil
 import socket
 import ssl
 import time
+import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -2801,6 +2802,7 @@ _BLOCKED_V4_NETS = (
     ipaddress.ip_network("172.16.0.0/12"),     # private
     ipaddress.ip_network("192.0.0.0/24"),
     ipaddress.ip_network("192.0.2.0/24"),
+    ipaddress.ip_network("192.88.99.0/24"),    # 6to4 relay anycast (RFC 7526)
     ipaddress.ip_network("192.168.0.0/16"),    # private
     ipaddress.ip_network("198.18.0.0/15"),     # benchmarking
     ipaddress.ip_network("198.51.100.0/24"),   # documentation
@@ -2815,9 +2817,11 @@ _BLOCKED_V6_NETS = (
     ipaddress.ip_network("64:ff9b::/96"),      # NAT64 well-known prefix (RFC 6052): reaches IPv4 inside
     ipaddress.ip_network("64:ff9b:1::/48"),    # local-use NAT64 (RFC 8215)
     ipaddress.ip_network("100::/64"),          # discard
+    ipaddress.ip_network("2001::/23"),         # IETF protocol assignments (incl. Teredo)
     ipaddress.ip_network("2001::/32"),         # Teredo (tunnels to an IPv4 host)
     ipaddress.ip_network("2001:db8::/32"),     # documentation
     ipaddress.ip_network("2002::/16"),         # 6to4 (tunnels to an IPv4 host)
+    ipaddress.ip_network("3fff::/20"),         # documentation (RFC 9637)
     ipaddress.ip_network("fc00::/7"),          # ULA
     ipaddress.ip_network("fe80::/10"),         # link-local
     ipaddress.ip_network("fec0::/10"),         # site-local
@@ -3065,6 +3069,8 @@ def _read_head(reader: _DeadlineReader) -> tuple[int, dict[str, str]]:
             raise RhythmError("http_error", "Conflicting Content-Length headers")
         if key == "transfer-encoding" and key in headers:
             raise RhythmError("http_error", "Repeated Transfer-Encoding header")
+        if key == "content-encoding" and key in headers:
+            raise RhythmError("http_error", "Repeated Content-Encoding header")
         headers[key] = val
     return int(m.group(1)), headers
 
@@ -3112,6 +3118,38 @@ def _read_body(reader: _DeadlineReader, headers: dict[str, str], max_bytes: int)
     if len(data) > max_bytes:
         raise RhythmError("response_too_large", f"Response exceeded {max_bytes} bytes")
     return data
+
+
+def _decode_content_encoding(payload: bytes, headers: dict[str, str], max_bytes: int) -> bytes:
+    """Bounded streaming gzip decompression: both the wire payload and the inflated bytes are
+    capped at ``max_bytes`` (512 KiB by default). Unknown ``Content-Encoding`` values are rejected."""
+    ce = headers.get("content-encoding", "").strip().lower()
+    if ce in ("", "identity"):
+        return payload
+    if ce not in ("gzip", "x-gzip"):
+        raise RhythmError("http_error", f"Unsupported Content-Encoding: {ce!r}")
+    dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    out = bytearray()
+    chunk_size = 16 * 1024
+    try:
+        for i in range(0, len(payload), chunk_size):
+            part = payload[i:i + chunk_size]
+            budget = max_bytes - len(out)
+            piece = dec.decompress(part, budget + 1)
+            out += piece
+            if len(out) > max_bytes or dec.unconsumed_tail:
+                raise RhythmError("response_too_large", f"Decompressed response exceeds {max_bytes} bytes")
+        tail = dec.flush(max_bytes - len(out) + 1)
+        out += tail
+        if len(out) > max_bytes:
+            raise RhythmError("response_too_large", f"Decompressed response exceeds {max_bytes} bytes")
+        if not dec.eof:
+            raise RhythmError("invalid_payload", "Truncated gzip response")
+        if dec.unused_data:
+            raise RhythmError("invalid_payload", "Unexpected trailing data in gzip response")
+    except zlib.error as err:
+        raise RhythmError("invalid_payload", f"Corrupt gzip response: {err}") from err
+    return bytes(out)
 
 
 def _open_pinned(scheme: str, host: str, port: int, pinned_ip: str, remaining: Callable[[], float],
@@ -3279,8 +3317,8 @@ def _fetch_hops(current_url: str, *, allow_loopback_for_test: bool, max_bytes: i
             f"GET {target_path} HTTP/1.1\r\n"
             f"Host: {_host_header(host, port, scheme)}\r\n"
             "Accept: application/json\r\n"
-            "Accept-Encoding: identity\r\n"
-            "User-Agent: OmarchyChords/1.3\r\n"
+            "Accept-Encoding: gzip, identity\r\n"
+            "User-Agent: OmarchyChords/1.4\r\n"
             "Connection: close\r\n\r\n"
         ).encode("ascii")                       # the URL text was checked to be printable ASCII
         sock = _open_pinned(scheme, host, port, pinned_ip, remaining, ssl_context, watchdog)
@@ -3313,7 +3351,8 @@ def _fetch_hops(current_url: str, *, allow_loopback_for_test: bool, max_bytes: i
             if status != 200:
                 raise RhythmError("http_error", f"Server returned HTTP {status}")
 
-            payload_bytes = _read_body(reader, headers, max_bytes)
+            raw_bytes = _read_body(reader, headers, max_bytes)
+            payload_bytes = _decode_content_encoding(raw_bytes, headers, max_bytes)
             try:
                 text = payload_bytes.decode("utf-8", errors="strict")
             except UnicodeDecodeError as err:
