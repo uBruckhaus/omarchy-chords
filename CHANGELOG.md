@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.4.3 (2026-12-01)
+
+Open Lows from the agy reviews of 1.4.2:
+
+- **Settings snap back when a setting cannot be saved** (`ui/app.py` → `ChordsApp.set_setting()`,
+  `ui/model.py` → `ChordsModel.set_setting()`, `ui/settings_page.py` → `ChordsSettingsPage.set()`):
+  `set_setting` now says whether the setting was saved and tells the model's listeners either way, and
+  Settings rebuilds its rows from the stored settings after a failed save, so every drop-down (Language,
+  Corners, Note names, Paper, Timeline interval, Note capture …) and switch shows the stored value again;
+  the Ask AI page's Helper follows too.
+- **Settings › AI › Refresh is greyed out while an Ask AI question runs** (`ui/settings_page.py` →
+  `_on_refresh_clicked()`, `_sync_appearance()`), as on the Ask AI page; a click that slips through is ignored.
+- **Exports write off the GTK main loop** (new `ui/export_worker.py`; `ui/pdf_export.py` → `export_sheet()`,
+  `ui/notes_pdf.py` → `export_notes_pdf()` / `notes_writer()`, `ui/model.py` → `export_writer()` /
+  `export_notes_writer()`, `ui/library_page.py` → `LibraryPage.export_rhythm()`, `ui/rhythm_page.py` →
+  `RhythmPage.export_to_path()`): the PDF, ChordPro and JSON are made from the open song on the loop, then
+  the export folder checks and the file writes run in a worker thread; the "Saved as …" or error notice
+  comes back on the loop. A slow or hung folder no longer freezes the window.
+- `plugin_ai.py` synced with the shared library (e807040): malformed local-LLM replies (non-ASCII status
+  or length digits, deeply nested JSON) stay an AskError, only an existing systemd user unit is started,
+  a timed-out agent's whole process group is killed, and a FIFO or foreign run-log lock is skipped instead
+  of blocking.
+- CHANGELOG 1.4.1: the example agents name Antigravity CLI instead of Gemini (plugin_ai has no Gemini helper).
+
 ## 1.4.2 (2026-12-01)
 
 Listing and documentation update, plus small review fixes:
@@ -26,7 +50,7 @@ Review fixes (agy):
 
 - **Direct AI Helper & Local LLM selector on the Ask AI page** (`ui/ask_ai_page.py`, `ui/model.py`, `ui/settings_page.py`):
   - Added a compact **Helper** dropdown (`ask-ai-helper-select`) right at the top of the Ask AI page listing
-    `Automatic (<resolved helper>)`, every ready CLI agent (e.g. Claude Code, Codex, Gemini, pi), and every
+    `Automatic (<resolved helper>)`, every ready CLI agent (e.g. Claude Code, Codex, Antigravity CLI, pi), and every
     ready local LLM (`Ollama · <model> (Local)`, `Local LLM · <model> (Local)` (llama-server), `LM Studio · <model> (Local)`,
     `pi · <model> (Local)`).
   - Added a **Refresh** icon button beside the dropdown to re-probe running local LLMs and installed agents on demand.

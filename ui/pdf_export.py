@@ -361,23 +361,32 @@ def home_short(path: str) -> str:
     return "~" + path[len(home):] if home and path.startswith(home + os.sep) else path
 
 
-def export_sheet(model, settings: dict | None = None) -> str | None:
-    """Builds the PDF of the open song, saves it with the .cho (``model.export``) and says where."""
+def export_sheet(model, settings: dict | None = None):
+    """Builds the PDF (and the .cho) of the open song on the GTK loop, writes both in the export
+    worker (off the loop, ``model.export_writer``) and then says where. Returns a Task that
+    resolves to the PDF's path, or None."""
+    from ui.export_worker import finished, write_off_loop
     sheet, base = model.sheet, model.base
     if sheet is None or base is None:
-        return None
+        return finished(None)
     if settings is None:
         settings = getattr(model, "settings", None) or {}
     from ui.chord_diagram import naming_of
+
+    def failed(e):
+        model.notice(trf("The PDF could not be saved: {0}", [e]))
+        return None
     try:
         solos = model.solo_tabs_for(width=PDF_TAB_WIDTH) if hasattr(model, "solo_tabs_for") else []
         data = build_sheet_pdf(sheet, base, paper=settings.get("paper") or "a4",
                                left_handed=settings.get("left_handed") is True,
                                naming=naming_of(settings.get("note_names")), tempo=getattr(model, "shown_tempo", None),
                                solos=solos, title=getattr(getattr(model, "current", None), "title", None))
-        path = model.export(data)
+        write = model.export_writer(data)
+    except Exception as e:  # noqa: BLE001 - shown to the user
+        return finished(failed(e))
+
+    def saved(path):
         model.notice(trf("Saved as {0} (and the .cho next to it)", [home_short(path)]))
         return path
-    except Exception as e:  # noqa: BLE001 - shown to the user
-        model.notice(trf("The PDF could not be saved: {0}", [e]))
-        return None
+    return write_off_loop(write, saved, failed)

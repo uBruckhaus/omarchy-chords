@@ -143,7 +143,7 @@ class PdfTest(unittest.TestCase):
             loop.run(model.open(entry.id))
             notices = []
             model.notices.listen(lambda n: notices.append(getattr(n, "text", n)))
-            path = export_sheet(model)
+            path = loop.run(export_sheet(model))
             self.assertIsNotNone(path)
             self.assertTrue(path.startswith(home.dir), "never the real ~/Documents")
             folder = services.export_dir

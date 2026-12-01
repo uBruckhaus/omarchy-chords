@@ -1571,7 +1571,8 @@ class SheetPage:
 
     # --- export ---------------------------------------------------------------------------------
 
-    def export(self) -> str | None:
+    def export(self):
+        """Export PDF: written off the GTK loop; a Task resolving to the path (or None)."""
         from ui.pdf_export import export_sheet
         return export_sheet(self.model, self.settings)
 
@@ -1608,6 +1609,7 @@ class SheetPage:
         mb.set_popover(pop)
         return mb
 
-    def export_notes(self, instrument: str) -> str | None:
+    def export_notes(self, instrument: str):
+        """Export notes PDF: written off the GTK loop; a Task resolving to the path (or None)."""
         from ui.notes_pdf import export_notes_pdf
         return export_notes_pdf(self.model, instrument, self.settings)

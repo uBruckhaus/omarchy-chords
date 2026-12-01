@@ -89,6 +89,52 @@ def fire(fn):
     return wrapper
 
 
+def _write_sheet_export(folder: str, name: str, pdf_bytes: bytes, cho_bytes: bytes | None) -> str:
+    """Export PDF (and the .cho next to it) into `folder` as new 0600 files numbered " (2)" …;
+    the .cho failing takes the PDF back. Plain file work: runs in the export worker thread."""
+    dir_fd = core.open_export_folder(folder)
+    try:
+        for n in range(1, 1000):
+            base = name if n == 1 else f"{name} ({n})"
+            pdf_name = base + ".pdf"
+            cho_name = base + ".cho"
+            try:
+                pdf_id = core.write_new_private_at(dir_fd, pdf_name, pdf_bytes)
+            except FileExistsError:
+                continue
+            if cho_bytes is not None:
+                try:
+                    core.write_new_private_at(dir_fd, cho_name, cho_bytes)
+                except FileExistsError:
+                    core.unlink_if_same_at(dir_fd, pdf_name, pdf_id)
+                    continue
+                except BaseException:
+                    core.unlink_if_same_at(dir_fd, pdf_name, pdf_id)
+                    raise
+            return os.path.join(folder, pdf_name)
+        raise FileExistsError(17, "Too many existing export files", folder)
+    finally:
+        os.close(dir_fd)
+
+
+def _write_notes_export(folder: str, name: str, pdf_bytes: bytes) -> str:
+    """A Notes PDF into `folder` as a new 0600 file numbered " (2)" …, never over a file. Plain
+    file work: runs in the export worker thread."""
+    dir_fd = core.open_export_folder(folder)
+    try:
+        for n in range(1, 1000):
+            base = name if n == 1 else f"{name} ({n})"
+            filename = base + ".pdf"
+            try:
+                core.write_new_private_at(dir_fd, filename, pdf_bytes)
+                return os.path.join(folder, filename)
+            except FileExistsError:
+                continue
+        raise FileExistsError(17, "Too many existing export files", folder)
+    finally:
+        os.close(dir_fd)
+
+
 class ChangeNotifier:
     def __init__(self):
         self._listeners: list = []
@@ -649,18 +695,22 @@ class ChordsModel(ChangeNotifier):
         self._settings_key, self._settings_cache = key, copy.deepcopy(data)
         return data
 
-    def set_setting(self, key: str, value) -> None:
-        """Persist a setting and notify listeners (through ChordsApp.set_setting when attached)."""
+    def set_setting(self, key: str, value) -> bool:
+        """Persist a setting and notify listeners (through ChordsApp.set_setting when attached);
+        False when it could not be saved (the listeners are told anyway: selectors show the saved
+        value again)."""
         self._settings_key = None
         self._settings_cache = None
         if self.on_setting is not None:
-            self.on_setting(key, value)
-            return
+            return self.on_setting(key, value) is not False
         try:
             self.services.settings.set(key, value)
+            ok = True
         except Exception:  # noqa: BLE001
             self.notice(tr("Could not save the setting."))
+            ok = False
         self.notify_listeners()      # also after a failed save: selectors show the saved value again
+        return ok
 
     # --- Ask AI: helpers, automatic on, token hint ----------------------------------------------------
     @property
@@ -2769,9 +2819,16 @@ class ChordsModel(ChangeNotifier):
 
     # --- export -------------------------------------------------------------------------------------------
     def export(self, pdf: bytes) -> str:
-        """`pdf` and the sheet as played (.cho) into the export folder; returns the PDF's path.
-        Uses O_DIRECTORY|O_NOFOLLOW on the folder (never silently chmods existing user dirs) and
-        bounded O_EXCL creation with rollback of the PDF if writing the companion .cho fails."""
+        """`pdf` and the sheet as played (.cho) into the export folder; returns the PDF's path
+        (written here and now: the window uses :meth:`export_writer` and writes off the loop)."""
+        return self.export_writer(pdf)()
+
+    def export_writer(self, pdf: bytes):
+        """Reads what the export needs from the open song now (on the GTK loop) and returns the
+        function that writes it (safe in a worker thread: it touches no model state): `pdf` and the
+        sheet as played (.cho) into the export folder, returning the PDF's path. Uses
+        O_DIRECTORY|O_NOFOLLOW on the folder (never silently chmods existing user dirs) and bounded
+        O_EXCL creation with rollback of the PDF if writing the companion .cho fails."""
         folder = self.services.export_dir
         name = self._safe_name(self.current.title if self.current else "song")
         pdf_bytes = bytes(pdf)
@@ -2785,50 +2842,20 @@ class ChordsModel(ChangeNotifier):
                                       capo=s.capo, simplify_tempo_bpm=self._easy_tempo,
                                       bar_starts=self.analysis.downbeats if self.analysis else [])
             cho_bytes = cho.encode("utf-8")
-        dir_fd = core.open_export_folder(folder)
-        try:
-            for n in range(1, 1000):
-                base = name if n == 1 else f"{name} ({n})"
-                pdf_name = base + ".pdf"
-                cho_name = base + ".cho"
-                try:
-                    pdf_id = core.write_new_private_at(dir_fd, pdf_name, pdf_bytes)
-                except FileExistsError:
-                    continue
-                if cho_bytes is not None:
-                    try:
-                        core.write_new_private_at(dir_fd, cho_name, cho_bytes)
-                    except FileExistsError:
-                        core.unlink_if_same_at(dir_fd, pdf_name, pdf_id)
-                        continue
-                    except BaseException:
-                        core.unlink_if_same_at(dir_fd, pdf_name, pdf_id)
-                        raise
-                return os.path.join(folder, pdf_name)
-            raise FileExistsError(17, "Too many existing export files", folder)
-        finally:
-            os.close(dir_fd)
+        return functools.partial(_write_sheet_export, folder, name, pdf_bytes, cho_bytes)
 
     def export_notes(self, pdf: bytes, instrument_name: str) -> str:
-        """A Notes PDF (ui/notes_pdf) into the export folder: `<title> – <instrument>.pdf`, numbered
-        " (2)" … like export(), never over a file, no .cho."""
+        """A Notes PDF (ui/notes_pdf) into the export folder now; returns its path (the window
+        uses :meth:`export_notes_writer` and writes off the loop)."""
+        return self.export_notes_writer(pdf, instrument_name)()
+
+    def export_notes_writer(self, pdf: bytes, instrument_name: str):
+        """The function that writes a Notes PDF into the export folder (safe in a worker thread):
+        `<title> – <instrument>.pdf`, numbered " (2)" … like export(), never over a file, no .cho."""
         folder = self.services.export_dir
         title = self._safe_name(self.current.title if self.current else "song")
         name = f"{title} – {self._safe_name(instrument_name or 'notes')}"
-        pdf_bytes = bytes(pdf)
-        dir_fd = core.open_export_folder(folder)
-        try:
-            for n in range(1, 1000):
-                base = name if n == 1 else f"{name} ({n})"
-                filename = base + ".pdf"
-                try:
-                    core.write_new_private_at(dir_fd, filename, pdf_bytes)
-                    return os.path.join(folder, filename)
-                except FileExistsError:
-                    continue
-            raise FileExistsError(17, "Too many existing export files", folder)
-        finally:
-            os.close(dir_fd)
+        return functools.partial(_write_notes_export, folder, name, bytes(pdf))
 
     @staticmethod
     def _safe_name(s: str) -> str:

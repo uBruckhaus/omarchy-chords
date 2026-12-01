@@ -43,6 +43,7 @@ class ChordsSettingsPage:
         self._disposed = False
         self.appearance_dd = None
         self.ai_helper_dd = None
+        self.ai_refresh_btn = None
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         root.add_css_class("chords-page")
         root.append(window_header(tr("Settings"), on_back=home.back, back_tooltip=tr("Back (Esc)")))
@@ -79,6 +80,9 @@ class ChordsSettingsPage:
                     dd.set_selected(values.index(want))
                 finally:
                     dd.ready = True
+        refresh_btn = getattr(self, "ai_refresh_btn", None)
+        if refresh_btn is not None:
+            refresh_btn.set_sensitive(not self.model.ai_busy)     # not while a question runs
         ai_dd = self.ai_helper_dd
         if ai_dd is not None:
             ai_dd.set_sensitive(bool(getattr(self, "_ai_on", True)) and not self.model.ai_busy)
@@ -129,7 +133,11 @@ class ChordsSettingsPage:
     def set(self, key: str, value) -> None:
         if not self.ready:
             return
-        self.home.app.set_setting(key, value)
+        if self.home.app.set_setting(key, value) is False:
+            # not saved: every row from the stored settings again, so the drop-down (or switch) the
+            # user just changed snaps back (not inside its own signal: the rows are made anew)
+            GLib.idle_add(lambda: (not self._disposed and self.refresh(), GLib.SOURCE_REMOVE)[1])
+            return
         if key == "ai_token_hint" and value:
             self.model.token_hint_closed = False
         # the speed range changes the Default speed choices (a wide one shows clamped under normal)
@@ -266,6 +274,13 @@ class ChordsSettingsPage:
             GLib.idle_add(lambda: (self._helpers_done(helpers), GLib.SOURCE_REMOVE)[1])
         task.add_done_callback(done)
 
+    def _on_refresh_clicked(self) -> None:
+        """Settings › AI › Refresh: checks the helpers again, never while an Ask AI question runs
+        (as on the Ask AI page; the list it answers from would change under it)."""
+        if self._disposed or self._loading or self.model.ai_busy:
+            return
+        self._refresh_helpers()
+
     def _helpers_done(self, helpers) -> None:
         if self._disposed:
             return
@@ -312,8 +327,15 @@ class ChordsSettingsPage:
             if not names else trf("Ready: {0}", [", ".join(names)]))
         if waiting and not self._loading:
             status += " · " + trf("Installed but not ready: {0}", [", ".join(waiting)])
-        refresh = spinner(16) if self._loading else button(None, "view-refresh-symbolic", kind="icon",
-                                                           tooltip=tr("Refresh"), on_click=self._refresh_helpers)
+        if self._loading:
+            refresh = spinner(16)
+            self.ai_refresh_btn = None
+        else:
+            refresh = button(None, "view-refresh-symbolic", kind="icon", tooltip=tr("Refresh"),
+                             on_click=self._on_refresh_clicked)
+            refresh.set_name("settings-ai-refresh")
+            refresh.set_sensitive(not self.model.ai_busy)
+            self.ai_refresh_btn = refresh
         box.append(_row(tr("Available agents & LLMs"), refresh, status))
         if everything and not self._loading:
             box.append(self._helper_list(everything))

@@ -1458,19 +1458,28 @@ class RhythmPage(Gtk.Box):
         except Exception:  # noqa: BLE001 - no portal / file chooser
             self.model.notice(tr("Could not open the file chooser."))
 
-    def export_to_path(self, path: str, preset: RhythmPreset | None = None) -> bool:
+    def export_to_path(self, path: str, preset: RhythmPreset | None = None):
         """Writes ``preset`` (the active one) as ``.rhythm.json`` to ``path`` (see
-        :func:`write_export_file`); a notice says where."""
+        :func:`write_export_file`) in the export worker, off the GTK loop (the JSON is made here);
+        a notice says where. Returns a Task resolving to True when written."""
+        from ui.export_worker import finished, write_off_loop
         p = preset or self.model.active_rhythm
         if p is None:
+            return finished(False)
+        model = self.model
+
+        def failed(_e=None):
+            model.notice(tr("Could not export the rhythm preset."))
             return False
         try:
-            write_export_file(path, export_preset_json(p).encode("utf-8"))
+            data = export_preset_json(p).encode("utf-8")
         except Exception:  # noqa: BLE001
-            self.model.notice(tr("Could not export the rhythm preset."))
-            return False
-        self.model.notice(trf("Exported rhythm to {0}", [path]))
-        return True
+            return finished(failed())
+
+        def saved(_r):
+            model.notice(trf("Exported rhythm to {0}", [path]))
+            return True
+        return write_off_loop(lambda: write_export_file(path, data), saved, failed)
 
     def _on_theme_changed(self, *_a) -> None:
         if not self._disposed:

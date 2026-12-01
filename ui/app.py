@@ -300,8 +300,10 @@ class ChordsApp(Gtk.Application):
         return self.home.on_key(keyval, state, self.window)
 
     # --- settings ---------------------------------------------------------------------------------------
-    def set_setting(self, key: str, value) -> None:
-        """Settings › Language, Corners, F12 and the rest: saved, then shown at once."""
+    def set_setting(self, key: str, value) -> bool:
+        """Settings › Language, Corners, F12 and the rest: saved, then shown at once. False when the
+        setting could not be saved: the model's listeners still hear about it, so every selector
+        (Settings, the Ask AI page's Helper, Practice) shows the stored value again."""
         # the launcher entry: "this is not Chords' own file" only when it was or becomes on (not for
         # the Library's "Not now", which has nothing to remove)
         was_on = key == "launcher_entry" and self.model.settings.get(key) is True
@@ -309,7 +311,8 @@ class ChordsApp(Gtk.Application):
             self.services.settings.set(key, value)
         except Exception:  # noqa: BLE001
             self.model.notice(tr("Could not save the setting."))
-            return
+            self.model.notify_listeners()
+            return False
         if self.model is not None:
             self.model._settings_key = None
             self.model._settings_cache = None
@@ -336,6 +339,7 @@ class ChordsApp(Gtk.Application):
                 self.apply_css()
         self.home.sidebar.refresh()
         self.model.notify_listeners()
+        return True
 
     # --- the app-launcher entry -------------------------------------------------------------------------
     def start_launcher_entry(self, settings: dict) -> None:

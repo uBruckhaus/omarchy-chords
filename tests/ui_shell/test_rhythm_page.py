@@ -483,7 +483,7 @@ class RhythmPageTests(unittest.TestCase):
             self.assertIsNone(page.save_dialog)
 
             out = os.path.join(self.home_dir.dir, "groove.rhythm.json")
-            self.assertTrue(page.export_to_path(out))
+            self.assertTrue(await page.export_to_path(out))
             with open(out, encoding="utf-8") as f:
                 raw = f.read()
             self.assertEqual(json.loads(raw)["name"], "My Test Groove")
@@ -492,7 +492,7 @@ class RhythmPageTests(unittest.TestCase):
             # never written through a symlink
             link = os.path.join(self.home_dir.dir, "link.rhythm.json")
             os.symlink(os.path.join(self.home_dir.dir, "elsewhere.json"), link)
-            self.assertFalse(page.export_to_path(link))
+            self.assertFalse(await page.export_to_path(link))
             self.assertFalse(os.path.exists(os.path.join(self.home_dir.dir, "elsewhere.json")))
         self.run_ui(check)
 
@@ -686,14 +686,14 @@ class RhythmPageTests(unittest.TestCase):
             fifo = os.path.join(self.home_dir.dir, "pipe.rhythm.json")
             os.mkfifo(fifo)
             # no reader: a blocking open would hang the main thread here
-            self.assertFalse(page.export_to_path(fifo))
-            self.assertFalse(page.export_to_path(self.home_dir.dir + os.sep))
-            self.assertFalse(page.export_to_path(os.path.join(self.home_dir.dir, "nope") + os.sep))
+            self.assertFalse(await page.export_to_path(fifo))
+            self.assertFalse(await page.export_to_path(self.home_dir.dir + os.sep))
+            self.assertFalse(await page.export_to_path(os.path.join(self.home_dir.dir, "nope") + os.sep))
             # an existing longer file is truncated to the export
             out = os.path.join(self.home_dir.dir, "g.rhythm.json")
             with open(out, "w", encoding="utf-8") as f:
                 f.write("x" * 100_000)
-            self.assertTrue(page.export_to_path(out))
+            self.assertTrue(await page.export_to_path(out))
             with open(out, encoding="utf-8") as f:
                 json.loads(f.read())
         self.run_ui(check)

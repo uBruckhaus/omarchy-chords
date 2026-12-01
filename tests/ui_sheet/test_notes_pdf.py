@@ -235,7 +235,7 @@ class NotesExportTest(unittest.TestCase):
         self.assertEqual(ids, ["guitar1", "violin", "keys", "bass", "lead"])
         paths = []
         for inst in ids:
-            path = export_notes_pdf(self.model, inst, {"paper": "letter"})
+            path = self.loop.run(export_notes_pdf(self.model, inst, {"paper": "letter"}))
             self.assertIsNotNone(path, inst)
             paths.append(path)
             with open(path, "rb") as f:
@@ -245,7 +245,7 @@ class NotesExportTest(unittest.TestCase):
         self.assertEqual(os.path.basename(paths[0]), "Demo Song – Guitar 1.pdf")
         self.assertEqual(os.path.dirname(paths[0]), self.services.export_dir)
         # again: a new file next to it, never over the old one
-        again = export_notes_pdf(self.model, "guitar1", {})
+        again = self.loop.run(export_notes_pdf(self.model, "guitar1", {}))
         self.assertEqual(os.path.basename(again), "Demo Song – Guitar 1 (2).pdf")
 
     def test_transpose_moves_the_notes(self):
@@ -269,7 +269,7 @@ class NotesExportTest(unittest.TestCase):
             page.shown()
             self.loop.pump(.2)
             self.assertIsNotNone(find(page.widget, "sheet-export-notes"))
-            path = page.export_notes("violin")
+            path = self.loop.run(page.export_notes("violin"))
             self.assertTrue(path and path.endswith("– Violin.pdf"))
         finally:
             page.dispose()

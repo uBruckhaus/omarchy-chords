@@ -86,7 +86,7 @@ class RhythmReviewR1UiTests(unittest.TestCase):
                 f.write("old")
             os.chmod(own, 0o644)
             ino = os.stat(own).st_ino
-            self.assertTrue(page.export_to_path(own))
+            self.assertTrue(await page.export_to_path(own))
             st = os.stat(own)
             self.assertEqual(stat.S_IMODE(st.st_mode), 0o600)
             self.assertNotEqual(st.st_ino, ino)                  # renamed over, never written in place
@@ -99,18 +99,18 @@ class RhythmReviewR1UiTests(unittest.TestCase):
                 f.write("keep")
             link = os.path.join(d, "link.rhythm.json")
             os.symlink(target, link)
-            self.assertFalse(page.export_to_path(link))
+            self.assertFalse(await page.export_to_path(link))
             self.assertTrue(os.path.islink(link))
             hard = os.path.join(d, "hard.rhythm.json")
             os.link(target, hard)
-            self.assertFalse(page.export_to_path(hard))
+            self.assertFalse(await page.export_to_path(hard))
             with open(target) as f:
                 self.assertEqual(f.read(), "keep")
             fifo = os.path.join(d, "fifo.rhythm.json")
             os.mkfifo(fifo)
-            self.assertFalse(page.export_to_path(fifo))      # refused at once, never blocks
-            self.assertFalse(page.export_to_path(d))
-            self.assertFalse(page.export_to_path(os.path.join(d, "missing", "x.rhythm.json")))
+            self.assertFalse(await page.export_to_path(fifo))      # refused at once, never blocks
+            self.assertFalse(await page.export_to_path(d))
+            self.assertFalse(await page.export_to_path(os.path.join(d, "missing", "x.rhythm.json")))
             self.assertEqual(self.notes[-1], "Could not export the rhythm preset.")
         self.run_ui(check, size=(1100, 800))
 

@@ -796,15 +796,24 @@ class LibraryPage:
         m.reload_rhythms()
         m.notice(trf("Saved rhythm preset “{0}”.", [saved.name]))
 
-    def export_rhythm(self, preset) -> str | None:
+    def export_rhythm(self, preset):
+        """Library › Rhythms › Export JSON: the preset's JSON is made on the GTK loop, the file is
+        written in the export worker (off the loop); a Task resolving to the path (or None)."""
+        from ui.export_worker import finished, write_off_loop
         m = self.model
-        try:
-            dest = export_rhythm_file(m.services.export_dir, preset.name, core.export_preset_json(preset))
-            m.notice(trf("Exported rhythm to {0}", [dest]))
-            return dest
-        except Exception:  # noqa: BLE001
+
+        def failed(_e=None):
             m.notice(tr("Could not export the rhythm preset."))
             return None
+        try:
+            folder, name, text = m.services.export_dir, preset.name, core.export_preset_json(preset)
+        except Exception:  # noqa: BLE001
+            return finished(failed())
+
+        def saved(dest):
+            m.notice(trf("Exported rhythm to {0}", [dest]))
+            return dest
+        return write_off_loop(lambda: export_rhythm_file(folder, name, text), saved, failed)
 
     def refresh(self):
         m = self.model

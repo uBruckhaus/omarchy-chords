@@ -28,6 +28,7 @@ What the page shows (the plan for Maprisma Chords too; the rhythm logic is in
 
 from __future__ import annotations
 
+import functools
 import io
 import math
 import os
@@ -904,14 +905,24 @@ def notes_file_name(title: str, instrument_name: str) -> str:
 
 
 def save_notes_pdf(model, data: bytes, source: NotesSource) -> str:
-    """Saves through ``model.export_notes(pdf, instrument_name)`` when the model has it, else
+    """Saves now (see :func:`notes_writer`); returns the path."""
+    return notes_writer(model, data, source)()
+
+
+def notes_writer(model, data: bytes, source: NotesSource):
+    """The function that saves the Notes PDF (safe in the export worker thread, it reads no model
+    state): through ``model.export_notes_writer(pdf, instrument_name)`` when the model has it, else
     into ``model.services.export_dir`` as a new 0600 file (numbered, never over a file)."""
-    fn = getattr(model, "export_notes", None)
+    fn = getattr(model, "export_notes_writer", None)
     if callable(fn):
         return fn(data, source.instrument_name)
-    from chords.files import open_export_folder, write_new_private_at
     folder = model.services.export_dir
     name = notes_file_name(source.title, source.instrument_name)
+    return functools.partial(_write_notes_file, folder, name, bytes(data))
+
+
+def _write_notes_file(folder: str, name: str, data: bytes) -> str:
+    from chords.files import open_export_folder, write_new_private_at
     dir_fd = open_export_folder(folder)
     try:
         for n in range(1, 1000):
@@ -927,21 +938,29 @@ def save_notes_pdf(model, data: bytes, source: NotesSource) -> str:
         os.close(dir_fd)
 
 
-def export_notes_pdf(model, instrument: str, settings: dict | None = None) -> str | None:
+def export_notes_pdf(model, instrument: str, settings: dict | None = None):
     """Builds the Notes PDF of ``instrument`` (an id of :func:`notes_instruments`) for the open
-    song, saves it and says where (``model.notice``); the path, or None."""
+    song on the GTK loop, saves it in the export worker (off the loop) and then says where
+    (``model.notice``). Returns a Task that resolves to the path, or None."""
+    from ui.export_worker import finished, write_off_loop
     if settings is None:
         settings = getattr(model, "settings", None) or {}
     from ui.chord_diagram import naming_of
+
+    def failed(e):
+        model.notice(trf("The PDF could not be saved: {0}", [e]))
+        return None
     try:
         source = notes_source(model, instrument, naming=naming_of(settings.get("note_names")))
         if source is None or not source.notes:
             model.notice(tr("No notes found for this instrument."))
-            return None
+            return finished(None)
         data = build_notes_pdf(source, paper=settings.get("paper") or "a4")
-        path = save_notes_pdf(model, data, source)
+        write = notes_writer(model, data, source)
+    except Exception as e:  # noqa: BLE001 - shown to the user
+        return finished(failed(e))
+
+    def saved(path):
         model.notice(trf("Saved as {0}", [home_short(path)]))
         return path
-    except Exception as e:  # noqa: BLE001 - shown to the user
-        model.notice(trf("The PDF could not be saved: {0}", [e]))
-        return None
+    return write_off_loop(write, saved, failed)
