@@ -4,13 +4,12 @@ from __future__ import annotations
 import asyncio
 import os
 import unittest
-import warnings
 
 import cairo
 
 from chords.theory import NoteNaming
 from chords.tuner import TunerDirection, TunerInstrument, default_preset_for, preset_by_id
-from tests.ui_shell.helpers import TempHome, broadway_display, make_services
+from tests.ui_shell.helpers import TempHome, broadway_display, make_services, use_glib_policy
 from ui.tuner_painter import InstrumentStageGeometry, TunerAnimState, draw_instrument_stage, draw_tuner_gauge
 
 DISPLAY = broadway_display()
@@ -69,10 +68,7 @@ class TunerWindowTests(unittest.TestCase):
         import gi
         gi.require_version("Gtk", "4.0")
         from gi.repository import GLib, Gtk  # noqa: F401
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", DeprecationWarning)
-            from gi.events import GLibEventLoopPolicy
-            asyncio.set_event_loop_policy(GLibEventLoopPolicy())
+        use_glib_policy(cls)          # put back after the class: asyncio.run works in later modules
 
     def setUp(self):
         self.home_dir = TempHome().__enter__()

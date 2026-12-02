@@ -268,15 +268,27 @@ def look_up(agent: str, prompt: str, schema: dict, *, plugin: str, task: str, fa
                             result_of=result_of)
 
 
+FIRST_JSON_TRIES = 256   # "{" positions first_json() tries at most (each try may read the whole text)
+
+
 def first_json(text: str, key: str) -> dict:
-    """The first JSON object in text that has `key` (agents wrap JSON in prose or code fences)."""
+    """The first JSON object in text that has `key` (agents wrap JSON in prose or code fences).
+
+    Bounded for hostile replies: at most FIRST_JSON_TRIES starting points, and JSON nested too deeply
+    for the decoder (RecursionError) ends the search; both raise ValueError like any other reply
+    without a usable answer."""
     decoder = json.JSONDecoder()
     start = text.find("{")
-    while start != -1:
+    tries = 0
+    while start != -1 and tries < FIRST_JSON_TRIES:
+        tries += 1
         try:
             value, _end = decoder.raw_decode(text, start)
             if isinstance(value, dict) and key in value:
                 return value
+        except RecursionError:
+            # every "{" inside is nested just as deeply: retrying each of them is quadratic
+            break
         except ValueError:
             pass
         start = text.find("{", start + 1)

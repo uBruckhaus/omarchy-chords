@@ -130,7 +130,11 @@ def _reject_constant(name: str):
 
 
 def _loads(raw: str):
-    return json.loads(raw, parse_constant=_reject_constant)
+    try:
+        return json.loads(raw, parse_constant=_reject_constant)
+    except RecursionError:
+        # deeply nested JSON (a hand-edited or copied library file) is malformed input, not a crash
+        raise ValueError("Library JSON is too deeply nested") from None
 
 
 def valid_audio_file_name(name) -> bool:

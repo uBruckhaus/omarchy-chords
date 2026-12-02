@@ -582,7 +582,8 @@ class EngineProtocol:
             return None
         try:
             data = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
+            # malformed or too deeply nested engine output is skipped like any other bad line
             return None
         if not isinstance(data, dict):
             return None

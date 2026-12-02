@@ -58,7 +58,10 @@ class ChordsSettingsPage:
         self._helpers = home.model.ai_helpers
         self._loading = False
         self.refresh()
-        self._refresh_helpers()
+        # no new check under a running Ask AI question (its helper list would change under it); a
+        # check that already runs is still joined, and Refresh works again once the question ends
+        if not self.model.ai_busy or getattr(self.model, "ai_helpers_loading", False):
+            self._refresh_helpers()
         # the sidebar's light/dark button while Settings shows (app.set_setting tells the model's
         # listeners; the palette may not even change) and a new theme: Appearance follows at once
         self._theme_hook = self._sync_appearance
@@ -387,7 +390,9 @@ class ChordsSettingsPage:
             "~/.local/share/omarchy-chords/rhythms; settings: ~/.config/omarchy/chords; exports: "
             "~/Documents/Chords; screenshots: ~/Pictures/Chords. Tuner microphone audio is analysed locally "
             "and never recorded or sent. What leaves this PC: a YouTube link you paste is fetched from "
-            "YouTube; optional web rhythm packs you import are downloaded over HTTPS; with Ask AI on, "
+            "YouTube; when Ask AI writes out a song, when you open such a song that has no audio yet, or on "
+            "Find videos & streams, the song’s title and artist are searched on YouTube; optional web rhythm "
+            "packs you import are downloaded over HTTPS; with Ask AI on, "
             "your request goes to the AI agent you chose above.")))
         return section_card(tr("About"), box)
 

@@ -231,6 +231,26 @@ async def settle(n: int = 20):
 _BROADWAY = None
 
 
+def use_glib_policy(test_class) -> None:
+    """GLib's asyncio policy for one test class (the window's tasks run on GTK's main context). A
+    class cleanup puts the default policy back, so a module after it that uses ``asyncio.run`` works
+    whatever order the modules run in (else: "Thread 'MainThread' already has a main context")."""
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        from gi.events import GLibEventLoopPolicy
+        asyncio.set_event_loop_policy(GLibEventLoopPolicy())
+    test_class.addClassCleanup(restore_default_policy)
+
+
+def restore_default_policy() -> None:
+    """asyncio's default policy again (after a class or module that installed GLib's)."""
+    import warnings
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)
+        asyncio.set_event_loop_policy(None)
+
+
 def broadway_display() -> str | None:
     """A private gtk4-broadwayd on :9 (offscreen; never the user's desktop), or None."""
     global _BROADWAY

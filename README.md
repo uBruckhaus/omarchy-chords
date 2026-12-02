@@ -225,7 +225,12 @@ executable binaries.
     "Managed by ubruckhaus.chords"; any other file of that name is left alone. The entry's `Exec` and
     `TryExec` name this plugin's `chords-toggle` (quoted and escaped per the desktop-entry spec; a path with a
     line break is refused). Off (removed) with Settings › Window › Show in the app launcher.
-  - Exports (`ui/model.py` → `export()`, `export_notes()`) only on **Export PDF** / **Export notes PDF…**:
+  - Exports (`ui/model.py` → `export_writer()`, `export_notes_writer()`; `export()`, `export_notes()` for
+    direct calls) only on **Export PDF** / **Export notes PDF…**. The content is built on the GTK loop; the
+    folder checks and writes (the rhythm exports below too) run in `ui/export_worker.py` →
+    `write_off_loop()`, a pool of its own with at most 2 threads, so a hung export folder never blocks other
+    background work; while 2 exports are still being written, another one is refused with a notice instead
+    of queueing. The files are
     new 0600 files (`O_EXCL|O_NOFOLLOW`, numbered " (2)" …), never over an existing file or through a link,
     into `~/Documents/Chords/` (`chords/files.py` → `open_export_folder()`, `write_new_private_at()`): the
     folder is made 0700 only when missing, an existing one is never chmod'ed but opened with

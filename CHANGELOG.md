@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.4.4 (2026-12-02)
+
+Leftover Lows from the agy reviews of 1.4.3, translations and test isolation:
+
+- **Exports have their own small thread pool** (`ui/export_worker.py` → `write_off_loop()`): the folder
+  checks and file writes of every export (PDF + .cho, Notes PDF, rhythm JSON) run in a pool of at most 2
+  threads instead of asyncio's shared default pool, so a hung export folder can no longer hold up other
+  background work (the AI helper check, rhythm downloads …). While 2 exports are still being written,
+  another one is refused at once with the notice "Another export is still being written; try again in a
+  moment." instead of queueing behind them.
+- **Opening Settings during an Ask AI question starts no new AI helper check** (`ui/settings_page.py` →
+  `ChordsSettingsPage.__init__`): the page shows the helpers the window already knows; a check that is
+  already running is still joined, and Refresh works again when the question ends.
+- **Deeply nested JSON is malformed input, not a crash** (`chords/library.py` → `_loads()`: entry.json,
+  analysis.json, practice.json, categories.json; `chords/engine.py` → `EngineProtocol.parse_line()`): a
+  library file nested too deeply is skipped like any other broken file, such an engine output line is
+  ignored.
+- `plugin_ai.py` synced with the shared library (1f1692f): `first_json()` treats too deeply nested JSON in
+  an agent reply as "no JSON answer" (ValueError, not RecursionError) and tries at most 256 starting
+  points, so a hostile reply cannot make the search quadratic.
+- **Settings › About › Your data names the YouTube search**: when Ask AI writes out a song, when you open
+  such a song without audio, or on Find videos & streams, the song's title and artist are searched on
+  YouTube (as the README already said); in all 8 languages.
+- Translations regenerated from Maprisma Chords' catalogs (`tools/gen_translations.py --check` passes
+  again; Dutch "Helper" is now "Assistent", Polish "Automatic" "Automatyczny", as in Maprisma Chords).
+- README Maintainer notes name `export_writer()`, `export_notes_writer()` and `ui/export_worker.py`.
+- Tests: the UI test classes that install GLib's asyncio policy put the default one back afterwards
+  (`tests/ui_shell/helpers.py` → `use_glib_policy()`), so the ui_shell tests pass in any module order.
+
 ## 1.4.3 (2026-12-01)
 
 Open Lows from the agy reviews of 1.4.2:

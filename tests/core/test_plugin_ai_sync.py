@@ -1,6 +1,7 @@
-"""1.4.3 Low: the vendored plugin_ai.py is the shared library's e807040 (malformed local replies stay
-AskError, a FIFO run-log lock never blocks, …); hostile inputs from that change, run against Chords'
-own copy."""
+"""1.4.3/1.4.4 Lows: the vendored plugin_ai.py is the shared library's 1f1692f (1.4.3: e807040,
+malformed local replies stay AskError, a FIFO run-log lock never blocks, …; 1.4.4: first_json()
+bounded, RecursionError is no answer); hostile inputs from those changes, run against Chords' own
+copy."""
 from __future__ import annotations
 
 import os
@@ -21,8 +22,8 @@ HEADER = "# Vendored from ~/Projects/omarchy-plugin-ai (vendor.py): do not edit 
 
 class VendoredCopyTest(unittest.TestCase):
     @unittest.skipUnless((SHARED / ".git").is_dir(), "the shared plugin_ai checkout is not here")
-    def test_same_as_shared_e807040(self):
-        shared = subprocess.run(["git", "-C", str(SHARED), "show", "e807040:plugin_ai.py"], capture_output=True,
+    def test_same_as_shared_1f1692f(self):
+        shared = subprocess.run(["git", "-C", str(SHARED), "show", "1f1692f:plugin_ai.py"], capture_output=True,
                                 text=True, check=True).stdout
         self.assertEqual((ROOT / "plugin_ai.py").read_text(encoding="utf-8"), HEADER + shared)
 
@@ -55,6 +56,21 @@ class MalformedLocalReplyTest(unittest.TestCase):
 
     def test_deep_json(self):
         self.assertEqual(self.reply(b"HTTP/1.1 200 OK\r\n\r\n" + b"[" * 100000), (200, None))
+
+
+class FirstJsonTest(unittest.TestCase):
+    """1.4.4 Low: a too deeply nested agent reply is "no JSON answer" (ValueError), never a
+    RecursionError, and broken starting points cannot make the search quadratic."""
+
+    def test_deep_and_broken_replies(self):
+        import time
+        started = time.monotonic()
+        with self.assertRaises(ValueError):
+            plugin_ai.first_json('{"a":' * 200000, "chords")
+        with self.assertRaises(ValueError):
+            plugin_ai.first_json("{x" * 100000 + '{"chords": []}', "chords")
+        self.assertLess(time.monotonic() - started, 10)
+        self.assertEqual(plugin_ai.first_json('ok {"chords": [1]}', "chords"), {"chords": [1]})
 
 
 class RunLogLockTest(unittest.TestCase):

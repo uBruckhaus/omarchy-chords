@@ -12,7 +12,7 @@ import threading
 import unittest
 
 from tests.ui_shell import test_rhythm_page as trp
-from tests.ui_shell.helpers import FakeEngine, TempHome, make_services
+from tests.ui_shell.helpers import FakeEngine, TempHome, make_services, restore_default_policy
 
 
 def _inner_guarded(widget) -> bool:
@@ -202,16 +202,22 @@ class _HangingToneEngine(FakeEngine):
 
 
 def _run(coro):
-    """Runs ``coro`` on the GLib policy's main-thread loop (what the window uses; the other UI tests
-    leave that policy installed, so ``asyncio.run`` cannot make a loop of its own)."""
+    """Runs ``coro`` on the GLib policy's main-thread loop (what the window uses). A policy it had to
+    install is taken out again afterwards, so ``asyncio.run`` works in the tests and modules after it
+    (else: "Thread 'MainThread' already has a main context")."""
     import warnings
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", DeprecationWarning)
         from gi.events import GLibEventLoopPolicy
-        if not isinstance(asyncio.get_event_loop_policy(), GLibEventLoopPolicy):
+        installed = not isinstance(asyncio.get_event_loop_policy(), GLibEventLoopPolicy)
+        if installed:
             asyncio.set_event_loop_policy(GLibEventLoopPolicy())
         loop = asyncio.get_event_loop_policy().get_event_loop()
-    return loop.run_until_complete(asyncio.wait_for(coro, 20))
+    try:
+        return loop.run_until_complete(asyncio.wait_for(coro, 20))
+    finally:
+        if installed:
+            restore_default_policy()
 
 
 class TunerStopTests(unittest.TestCase):
