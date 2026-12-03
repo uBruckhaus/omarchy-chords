@@ -705,6 +705,7 @@
   "The AI doesn’t know this song.": "De AI kent dit nummer niet.",
   "The AI failed: {0}": "De AI is mislukt: {0}",
   "The AI found nothing to correct.": "De AI vond niets om te corrigeren.",
+  "The AI helper changed to {0}. Ask again to use it.": "De AI-hulp is gewisseld naar {0}. Vraag het opnieuw om die te gebruiken.",
   "The AI helper chosen in Maprisma Settings › AI gives the chords and the song’s structure, no lyrics. Paste the words yourself if you want them.": "De AI-hulp die in Maprisma Settings › AI is gekozen geeft de akkoorden en de opbouw van het nummer, geen songtekst. Plak de tekst zelf als je die wilt.",
   "The AI suggests {0} corrections": "De AI stelt {0} correcties voor",
   "The AI took too long.": "De AI deed er te lang over.",

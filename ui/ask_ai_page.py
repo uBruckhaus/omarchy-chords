@@ -115,7 +115,7 @@ def helper_choices(model) -> list[tuple[str, str]]:
     choices: list[tuple[str, str]] = [("", auto_label)]
     for h in agents + locals_:
         choices.append((h["id"], _helper_display_label(h)))
-    saved = (model.settings.get("ai_helper") or "").strip()
+    saved = model.ai_helper_choice             # a legacy "shared" is Automatic
     if saved and all(c[0] != saved for c in choices):
         choices.append((saved, saved))
     return choices
@@ -176,6 +176,9 @@ class AskAiPage:
 
     def shown(self):
         self.refresh()
+        # the helpers again (idle only): the banner names the helper the next question really uses,
+        # also when an agent signed in or a local LLM started since the last check
+        self._refresh_helpers()
         GLib.idle_add(lambda: (self.entry.grab_focus(), GLib.SOURCE_REMOVE)[1])
 
     # --- building -------------------------------------------------------------------------------------
@@ -217,7 +220,7 @@ class AskAiPage:
         if not (0 <= idx < len(values)):
             return
         chosen = values[idx]
-        saved = (self.model.settings.get("ai_helper") or "").strip()
+        saved = self.model.ai_helper_choice
         if chosen != saved:
             self.model.set_setting("ai_helper", chosen)
 
@@ -231,7 +234,7 @@ class AskAiPage:
         choices = helper_choices(self.model)
         values = [c[0] for c in choices]
         labels = [c[1] for c in choices]
-        saved = (self.model.settings.get("ai_helper") or "").strip()
+        saved = self.model.ai_helper_choice
         target = values.index(saved) if saved in values else 0
         sig = (tuple(values), tuple(labels))
         dd.ready = False

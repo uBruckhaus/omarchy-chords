@@ -89,7 +89,7 @@ class ChordsSettingsPage:
         ai_dd = self.ai_helper_dd
         if ai_dd is not None:
             ai_dd.set_sensitive(bool(getattr(self, "_ai_on", True)) and not self.model.ai_busy)
-            want_ai = (self.model.settings.get("ai_helper") or "").strip()
+            want_ai = self.model.ai_helper_choice     # a legacy "shared" is Automatic
             ai_values = getattr(ai_dd, "values", [])
             if want_ai in ai_values and ai_dd.get_selected() != ai_values.index(want_ai):
                 ai_dd.ready = False
@@ -312,7 +312,7 @@ class ChordsSettingsPage:
                            "LLM on this PC. Off: nothing is sent anywhere.")))
         everything = list(self._helpers or [])
         ready = [h for h in everything if h.get("ready", True)]
-        saved = (s.get("ai_helper") or "").strip()
+        saved = self.model.ai_helper_choice           # a legacy "shared" is Automatic
         choices = [("", tr("The first one that is ready"))] + [(h["id"], h["name"]) for h in ready]
         if saved and all(c[0] != saved for c in choices):
             choices.append((saved, saved))

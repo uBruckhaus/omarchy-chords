@@ -30,7 +30,7 @@ from ..styles import BUILT_IN_STYLES
 from ..song import ChordPlacement, SectionKind, Song, SongLine, SongSection, TimedChord
 from ..theory import Chord, MusicalKey
 from . import ask_ai
-from .ask_ai import AskError, AskRunner, HelperUnavailable, helper_states
+from .ask_ai import AskError, AskRunner, HelperChanged, HelperUnavailable, helper_states
 from .sanitize import clip_line, drop_invisible, frame, frame_tag
 
 __all__ = [
@@ -836,6 +836,10 @@ def parse_guitar_coach_answer(raw: str) -> GuitarCoachResult:
 # High-level facade
 # ---------------------------------------------------------------------------
 
+# shown_helper not given (scripts, chords-core): no window banner to match
+_NOT_SHOWN = object()
+
+
 class ChordsAi:
     """Runs the Chords AI prompts through the agent chosen in Settings › AI.
 
@@ -875,7 +879,17 @@ class ChordsAi:
         """The installed agents (``helper_states``)."""
         return self._states_override() if self._states_override is not None else helper_states()
 
-    def resolve_helper(self) -> str:
+    def resolve_helper(self, shown_helper=_NOT_SHOWN) -> str:
+        """The helper to ask now. ``shown_helper``: the helper id the window showed (its banner, None for
+        none); when the helper found now differs, nothing is sent (``HelperChanged``)."""
+        helper_id = self._resolve_helper()
+        if shown_helper is not _NOT_SHOWN and helper_id != shown_helper:
+            name = next((str(s.get("name") or helper_id) for s in self.list_helpers()
+                         if isinstance(s, dict) and s.get("id") == helper_id), helper_id)
+            raise HelperChanged(name)
+        return helper_id
+
+    def _resolve_helper(self) -> str:
         if not self.enabled:
             raise AskError("AI is off; turn it on in Settings › AI")
         states = [s for s in self.list_helpers() if isinstance(s, dict) and isinstance(s.get("id"), str)]
@@ -892,11 +906,11 @@ class ChordsAi:
             raise AskError("no signed-in AI helper available")
         return ready[0]
 
-    def _ask(self, prompt: str, schema: dict, task: str, parse: Callable[[str], object]):
+    def _ask(self, prompt: str, schema: dict, task: str, parse: Callable[[str], object], shown_helper=_NOT_SHOWN):
         # One runner session from the helper look-up on: a cancel() while the helpers are probed
         # (or just before) stops this Ask instead of being lost.
         with self._runner.session() as cancel:
-            helper_id = self.resolve_helper()
+            helper_id = self.resolve_helper(shown_helper)
             if cancel.is_set():
                 raise AskError("cancelled")
             if self._ask_override is not None:
@@ -911,33 +925,33 @@ class ChordsAi:
                              web=self.web and ask_ai.can_search_web(helper_id), result_of=result_of)
             return parsed[-1]
 
-    def lookup_song(self, title: str, artist: str = "") -> SongLookupResult:
+    def lookup_song(self, title: str, artist: str = "", shown_helper=_NOT_SHOWN) -> SongLookupResult:
         """Prompt 1: chords & section structure (never lyrics) for a song."""
         prompt = build_song_lookup_prompt(title=title, artist=artist)
-        return self._ask(prompt, SONG_LOOKUP_SCHEMA, "song-lookup", parse_song_lookup_answer)
+        return self._ask(prompt, SONG_LOOKUP_SCHEMA, "song-lookup", parse_song_lookup_answer, shown_helper)
 
     def check_detection(self, timeline: list, key: MusicalKey | None = None,
-                        tempo_bpm: float | None = None) -> CheckDetectionResult:
+                        tempo_bpm: float | None = None, shown_helper=_NOT_SHOWN) -> CheckDetectionResult:
         """Prompt 2: checks an engine-detected chord timeline for likely errors."""
         prompt = build_check_detection_prompt(timeline=timeline, key=key, tempo_bpm=tempo_bpm)
         return self._ask(prompt, CHECK_DETECTION_SCHEMA, "check-detection",
-                         lambda a: parse_check_detection_answer(a, timeline=timeline))
+                         lambda a: parse_check_detection_answer(a, timeline=timeline), shown_helper)
 
     def beginner_tips(self, chords: list, key: MusicalKey | None = None, tempo_bpm: float | None = None,
-                      capo: int = 0) -> BeginnerTipsResult:
+                      capo: int = 0, shown_helper=_NOT_SHOWN) -> BeginnerTipsResult:
         """Prompt 3: a beginner strumming pattern and transition tips."""
         prompt = build_beginner_tips_prompt(chords=chords, key=key, tempo_bpm=tempo_bpm, capo=capo)
-        return self._ask(prompt, BEGINNER_TIPS_SCHEMA, "beginner-tips", parse_beginner_tips_answer)
+        return self._ask(prompt, BEGINNER_TIPS_SCHEMA, "beginner-tips", parse_beginner_tips_answer, shown_helper)
 
     def guitar_coach(self, question: str, category: str = "chords", instrument: str | None = None,
                      detected_instruments: list | tuple = (), song_title: str | None = None,
                      artist: str | None = None, chords: list | tuple = (), key: MusicalKey | None = None,
                      capo: int = 0, tempo_bpm: float | None = None,
-                     language: str | None = None) -> GuitarCoachResult:
+                     language: str | None = None, shown_helper=_NOT_SHOWN) -> GuitarCoachResult:
         """Prompt 4: interactive multi-instrument music coach question (never lyrics)."""
         prompt = build_guitar_coach_prompt(
             question=question, category=category, instrument=instrument,
             detected_instruments=detected_instruments, song_title=song_title, artist=artist, chords=chords,
             key=key, capo=capo, tempo_bpm=tempo_bpm, language=language)
         schema = GUITAR_COACH_RHYTHM_SCHEMA if clip_line(category, 40).lower() == "rhythm" else GUITAR_COACH_SCHEMA
-        return self._ask(prompt, schema, "coach", parse_guitar_coach_answer)
+        return self._ask(prompt, schema, "coach", parse_guitar_coach_answer, shown_helper)

@@ -18,6 +18,14 @@ Marketplace review (#16363, 2026-12-03), both Mediums:
   (`ui/suggested_videos.py`) shows a **Search YouTube** button; it, Retry and the refresh icon say
   "Searches YouTube online: the song’s title and artist go to YouTube." Settings › About › Your data and
   the README say the same; new texts in all 8 languages.
+- **A question goes only to the helper the window showed** (agy round 1 Low): every Ask passes the
+  helper the banner names (`ui/model.py` → `ai_helper_shown`) and `ChordsAi.resolve_helper()` sends
+  nothing when the helper it finds then is another one (Automatic, e.g. an agent signed in while a local
+  LLM was shown as "never leaves this computer"): `HelperChanged`, the window checks the helpers again
+  (`ChordsModel.ai_error_text()`) and says "The AI helper changed to <helper>. Ask again to use it." The
+  Ask AI page checks the helpers each time it is shown (not while a question runs).
+- A legacy `"shared"` helper setting shows as Automatic in the Ask AI and Settings drop-downs
+  (`ui/ask_ai_page.py` → `helper_choices()`, `ui/settings_page.py` → `_fill_ai()`; agy round 1 Low).
 
 ## 1.4.4 (2026-12-02)
 

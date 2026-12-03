@@ -184,7 +184,7 @@ class FakeAi:
     def cancel(self):
         self.cancelled = True
 
-    def lookup_song(self, title, artist=""):
+    def lookup_song(self, title, artist="", **_kw):
         self.calls.append(("lookup", title, artist))
         from chords.formats import parse_sheet
 

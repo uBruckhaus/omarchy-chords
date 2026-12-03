@@ -768,6 +768,21 @@ class ChordsModel(ChangeNotifier):
         return (agents or ready)[0]
 
     @property
+    def ai_helper_shown(self) -> str | None:
+        """The id of the helper the window shows for Ask AI (its banner and hints), None for none. Every
+        Ask passes it on: ChordsAi sends nothing when the helper it finds then is another one."""
+        h = self.ai_helper_in_use
+        return h.get("id") if h else None
+
+    def ai_error_text(self, e) -> str:
+        """``error_text`` for an Ask AI error; when the helpers changed since the window's last check
+        (``HelperChanged``: nothing was sent), the window checks again so its banner names the helper
+        the next question uses."""
+        if getattr(e, "changed_helper", None) and not self._disposed:
+            self.refresh_ai_helpers()
+        return error_text(e)
+
+    @property
     def show_token_hint(self) -> bool:
         """The token-use hint on the Ask AI page: until closed (this run) or switched off (saved)."""
         return (not self.token_hint_closed and self.settings.get("ai_token_hint") is not False
@@ -1723,7 +1738,8 @@ class ChordsModel(ChangeNotifier):
             return
         title, artist = self.split_request(words)
         try:
-            result = await call_maybe_async(self.services.ai.lookup_song, title=title, artist=artist)
+            result = await call_maybe_async(self.services.ai.lookup_song, title=title, artist=artist,
+                                            shown_helper=self.ai_helper_shown)
             if j.cancelled:
                 return
             song = result.to_song(title=title, artist=artist)
@@ -1736,7 +1752,7 @@ class ChordsModel(ChangeNotifier):
             if j.cancelled:
                 return
             self._end_job()
-            self.notice(error_text(e))
+            self.notice(self.ai_error_text(e))
 
     def _open_page(self, page: str) -> None:
         if self.on_open_page is not None:
@@ -2639,14 +2655,15 @@ class ChordsModel(ChangeNotifier):
                 detected_instruments=list(self.practice.solo_instruments) if self.practice else [],
                 song_title=b.title if b else None, artist=b.artist if b else None,
                 chords=list(s.played.distinct_chords) if s else [], key=s.sounding_key if s else None,
-                capo=s.capo if s else 0, tempo_bpm=self.shown_tempo, language=language)
+                capo=s.capo if s else 0, tempo_bpm=self.shown_tempo, language=language,
+                shown_helper=self.ai_helper_shown)
             if self._disposed or seq != self._coach_seq:
                 return
             self.coach_answer = res
         except Exception as e:  # noqa: BLE001
             if self._disposed or seq != self._coach_seq:
                 return          # cancelled, or another question asked since: not this one's card
-            self.coach_error = error_text(e)
+            self.coach_error = self.ai_error_text(e)
         finally:
             if seq == self._coach_seq:
                 self.asking_coach = False
@@ -2685,13 +2702,14 @@ class ChordsModel(ChangeNotifier):
         self.notify_listeners()
         try:
             t = await call_maybe_async(self.services.ai.beginner_tips, chords=list(s.played.distinct_chords),
-                                       key=s.sounding_key, tempo_bpm=self.base.tempo if self.base else None, capo=s.capo)
+                                       key=s.sounding_key, tempo_bpm=self.base.tempo if self.base else None, capo=s.capo,
+                                       shown_helper=self.ai_helper_shown)
             if self._ai_current(id_, seq):
                 self.tips = t
                 self._save_practice(self.practice_state.copy_with(strum=t.strumming))
         except Exception as e:  # noqa: BLE001
             if self._ai_current(id_, seq):
-                self.notice(error_text(e))
+                self.notice(self.ai_error_text(e))
         finally:
             self._ai_done(seq)
 
@@ -2709,7 +2727,8 @@ class ChordsModel(ChangeNotifier):
         try:
             r = await call_maybe_async(self.services.ai.check_detection, timeline=list(a.chords),
                                        key=a.key.key if a.key else None,
-                                       tempo_bpm=a.tempo_bpm if a.tempo_bpm > 0 else None)
+                                       tempo_bpm=a.tempo_bpm if a.tempo_bpm > 0 else None,
+                                       shown_helper=self.ai_helper_shown)
             # corrections are chord indexes of *this* song's detection: never shown on another song
             if self._ai_current(id_, seq) and self.analysis is a:
                 self.corrections = r
@@ -2717,7 +2736,7 @@ class ChordsModel(ChangeNotifier):
                     self.notice(tr("The AI found nothing to correct."))
         except Exception as e:  # noqa: BLE001
             if self._ai_current(id_, seq):
-                self.notice(error_text(e))
+                self.notice(self.ai_error_text(e))
         finally:
             self._ai_done(seq)
 

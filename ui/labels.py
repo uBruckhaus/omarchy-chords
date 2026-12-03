@@ -106,6 +106,8 @@ def error_text(e) -> str:
         return trf("The audio engine failed: {0}", [message or code])
     ask_error = getattr(core, "AskError", None)
     if ask_error is not None and isinstance(e, ask_error):
+        if getattr(e, "changed_helper", None):
+            return trf("The AI helper changed to {0}. Ask again to use it.", [e.changed_helper])
         if getattr(e, "unavailable_helper", None):
             return trf("{0} is not available. Start it or choose another helper in Settings › AI.",
                        [e.unavailable_helper])

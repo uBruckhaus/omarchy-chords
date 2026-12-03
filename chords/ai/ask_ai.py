@@ -45,7 +45,7 @@ if _ROOT not in sys.path:
 import plugin_ai  # noqa: E402  (vendored at the plugin root; never edited here)
 
 __all__ = [
-    "ASK_TIMEOUT", "MAX_ANSWER_BYTES", "PLUGIN", "AskError", "HelperUnavailable", "AskRunner", "helper_states",
+    "ASK_TIMEOUT", "MAX_ANSWER_BYTES", "PLUGIN", "AskError", "HelperUnavailable", "HelperChanged", "AskRunner", "helper_states",
     "choose_helper", "can_search_web", "helper_for", "run_in_background",
 ]
 
@@ -72,6 +72,16 @@ class HelperUnavailable(AskError):
     def __init__(self, name: str):
         super().__init__(f"{name} is not available")
         self.unavailable_helper = name
+
+
+class HelperChanged(AskError):
+    """The helper Ask AI would use now is not the one the window showed (Automatic, and the helpers
+    changed since the window last checked, e.g. an agent signed in while a local LLM was shown as
+    "never leaves this computer"). Nothing is sent: the window checks again and the user asks again."""
+
+    def __init__(self, name: str):
+        super().__init__(f"the AI helper changed to {name}")
+        self.changed_helper = name
 
 
 @dataclass(frozen=True)

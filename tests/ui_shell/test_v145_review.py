@@ -6,6 +6,10 @@
 2. YouTube is searched only on an explicit click (the videos card's Search YouTube / Retry / refresh,
    each saying that it searches YouTube online), never while Ask AI writes out a song or when such a
    song is opened, so "the question never leaves this computer" stays true for a local helper.
+3. agy r1 Low 1: the helper a question goes to is the one the window showed (Automatic: an agent that
+   signed in since the last check is not used under a "runs on this PC" banner; nothing is sent, the
+   window checks again and says "The AI helper changed to …"); the Ask AI page checks on showing.
+4. agy r1 Low 2: a legacy "shared" helper setting shows as Automatic in both drop-downs.
 
 Model and core parts run without a display; the card and the hints run offscreen on a private
 gtk4-broadwayd (never the user's desktop; skipped without broadway)."""
@@ -65,6 +69,24 @@ class NoCloudFallbackTest(unittest.TestCase):
         self.ai("shared", [LOCAL_DOWN, LOCAL_UP], used).lookup_song(title="x")
         self.assertEqual(used, ["ollama:qwen3", "claude", "ollama:qwen3"])
 
+    def test_automatic_sends_only_to_the_helper_the_window_showed(self):
+        from chords.ai.ask_ai import HelperChanged
+        used = []
+        ai = self.ai("", [CLOUD, LOCAL_UP], used)      # an agent signed in after the window showed the local LLM
+        for call in (lambda: ai.lookup_song(title="x", shown_helper="ollama:qwen3"),
+                     lambda: ai.check_detection([], shown_helper="ollama:qwen3"),
+                     lambda: ai.beginner_tips(["G"], shown_helper="ollama:qwen3"),
+                     lambda: ai.guitar_coach("How?", shown_helper="ollama:qwen3")):
+            with self.assertRaises(HelperChanged) as caught:
+                call()
+            self.assertEqual(caught.exception.changed_helper, "Claude Code")
+        with self.assertRaises(HelperChanged):
+            ai.lookup_song(title="x", shown_helper=None)          # the window showed no helper at all
+        self.assertEqual(used, [], "nothing was sent")
+        ai.lookup_song(title="x", shown_helper="claude")
+        ai.lookup_song(title="x")                                # no window (chords-core): as before
+        self.assertEqual(used, ["claude", "claude"])
+
     def test_choose_helper_has_no_fallback_either(self):
         from chords.ai.ask_ai import choose_helper
         self.assertIsNone(choose_helper("llama:gemma", [CLOUD, LOCAL_DOWN]))
@@ -77,9 +99,13 @@ class NoCloudFallbackTest(unittest.TestCase):
         i18n.configure_language("en")
         self.assertEqual(error_text(HelperUnavailable("llama.cpp · gemma")),
                          "llama.cpp · gemma is not available. Start it or choose another helper in Settings › AI.")
+        from chords.ai.ask_ai import HelperChanged
+        self.assertEqual(error_text(HelperChanged("Claude Code")),
+                         "The AI helper changed to Claude Code. Ask again to use it.")
         i18n.configure_language("de")
         try:
             self.assertTrue(error_text(HelperUnavailable("X")).startswith("X ist nicht verfügbar."))
+            self.assertTrue(error_text(HelperChanged("X")).startswith("Der KI-Helfer hat zu X gewechselt."))
         finally:
             i18n.configure_language("en")
 
@@ -94,7 +120,8 @@ class TranslationsTest(unittest.TestCase):
         self.assertIn("when you press Search YouTube on a song’s videos card", about)
         self.assertNotIn("when Ask AI writes out a song", about)
         keys = ("Search YouTube", "Searches YouTube online: the song’s title and artist go to YouTube.",
-                "{0} is not available. Start it or choose another helper in Settings › AI.", about)
+                "{0} is not available. Start it or choose another helper in Settings › AI.",
+                "The AI helper changed to {0}. Ask again to use it.", about)
         for code in ("de", "fr", "es", "it", "pt", "nl", "pl"):
             catalog = json.loads((root / "translations" / f"{code}.json").read_text(encoding="utf-8"))
             for key in keys:
@@ -133,6 +160,49 @@ class ModelTest(unittest.TestCase):
         m.services.settings.set("ai_helper", "")
         self.assertIsNone(m.ai_helper_unavailable)
         self.assertEqual(m.ai_helper_in_use["id"], "claude")
+        m.dispose()
+
+    def test_a_new_helper_is_not_used_under_the_old_banner(self):
+        async def go():
+            from chords.ai.prompts import ChordsAi
+            live = [LOCAL_UP]
+            used = []
+            ai = ChordsAi(helper=lambda: "", enabled=lambda: True, states_override=lambda: list(live),
+                          ask_override=lambda h, *a: used.append(h) or LOOKUP_ANSWER)
+            from ui.model import ChordsModel
+            services = make_services(ai=ai)
+            services.ai_helper_states = lambda: list(live)
+            m = ChordsModel(services)
+            notices = []
+            m.notices.listen(lambda n: notices.append(n))
+            m.on_open_page = lambda _p: None
+            await m.refresh_ai_helpers()
+            self.assertEqual(m.ai_helper_shown, "ollama:qwen3")     # "Runs on this PC with Ollama · qwen3"
+            live.insert(0, CLOUD)                                     # Claude Code signs in meanwhile
+            await m.ask_ai_for_song("Wonderwall – Oasis")
+            await settle(40)
+            self.assertEqual(used, [], "nothing was sent")
+            self.assertIn("The AI helper changed to Claude Code. Ask again to use it.",
+                          [getattr(n, "text", n) for n in notices])
+            for _ in range(100):                                      # the window checked again
+                if m.ai_helper_shown == "claude":
+                    break
+                await asyncio.sleep(0.01)
+            self.assertEqual(m.ai_helper_shown, "claude")
+            await m.ask_ai_for_song("Wonderwall – Oasis")           # asked again: under the new banner
+            await settle(40)
+            self.assertEqual(used, ["claude"])
+            m.dispose()
+        asyncio.run(go())
+
+    def test_legacy_shared_setting_is_automatic(self):
+        from ui.ask_ai_page import helper_choices
+        m = self.model()
+        m.ai_helpers = [CLOUD, LOCAL_UP]
+        m.services.settings.set("ai_helper", "shared")
+        self.assertEqual(m.ai_helper_choice, "")
+        self.assertEqual([c[0] for c in helper_choices(m)], ["", "claude", "ollama:qwen3"])
+        self.assertEqual(m.ai_helper_shown, "claude")
         m.dispose()
 
     def test_ask_ai_for_a_song_does_not_search_youtube(self):
@@ -204,6 +274,7 @@ class WindowTest(unittest.TestCase):
             m = app.model
             app.set_setting("ai_enabled", True)
             app.set_setting("ai_helper", "llama:gemma")
+            app._test_helper_state["helpers"] = [CLOUD, LOCAL_DOWN]      # what the Ask AI page's check finds
             m.ai_helpers = [CLOUD, LOCAL_DOWN]
             lib = app.home.pages["library"]
             lib.ask_field.set_text("Wonderwall Oasis")
@@ -216,6 +287,37 @@ class WindowTest(unittest.TestCase):
             page = app.home.pages["askAi"]
             page.refresh()
             self.assertTrue(page.helper_label.get_label().startswith("llama.cpp · gemma is not available."))
+        self.run_app(check, helpers=[selector.CLAUDE])
+
+    def test_ask_ai_page_checks_the_helpers_when_shown(self):
+        async def check(app):
+            m = app.model
+            for _ in range(10):                                # the window's own start check ends
+                await asyncio.sleep(0.02)
+            self.assertEqual(m.ai_helper_shown, "ollama:qwen3")
+            app._test_helper_state["helpers"] = [selector.CLAUDE, selector.OLLAMA]   # Claude signs in
+            app.home.open("askAi")
+            for _ in range(20):
+                await asyncio.sleep(0.02)
+            self.assertEqual(m.ai_helper_shown, "claude", "the banner follows what the next question uses")
+            m.asking_coach = True                              # never while a question runs
+            calls = []
+            real = m.refresh_ai_helpers
+            m.refresh_ai_helpers = lambda: calls.append(1) or real()
+            app.home.open("library")
+            app.home.open("askAi")
+            self.assertEqual(calls, [])
+            m.asking_coach = False
+        self.run_app(check, helpers=[selector.OLLAMA])
+
+    def test_settings_drop_down_shows_legacy_shared_as_automatic(self):
+        async def check(app):
+            app.set_setting("ai_helper", "shared")
+            app.home.open("settings")
+            await asyncio.sleep(0.05)
+            dd = app.home.pages["settings"].ai_helper_dd
+            self.assertNotIn("shared", dd.values)
+            self.assertEqual(dd.values[dd.get_selected()], "")
         self.run_app(check, helpers=[selector.CLAUDE])
 
 

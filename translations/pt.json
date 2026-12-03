@@ -705,6 +705,7 @@
   "The AI doesn’t know this song.": "A IA não conhece esta música.",
   "The AI failed: {0}": "A IA falhou: {0}",
   "The AI found nothing to correct.": "A IA não encontrou nada para corrigir.",
+  "The AI helper changed to {0}. Ask again to use it.": "O assistente de IA mudou para {0}. Pergunte de novo para usá-lo.",
   "The AI helper chosen in Maprisma Settings › AI gives the chords and the song’s structure, no lyrics. Paste the words yourself if you want them.": "O assistente de IA escolhido em Maprisma Settings › AI dá os acordes e a estrutura da música, sem letra. Cola tu a letra se a quiseres.",
   "The AI suggests {0} corrections": "A IA sugere {0} correções",
   "The AI took too long.": "A IA demorou demasiado.",

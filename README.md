@@ -200,7 +200,8 @@ Library › Rhythms) is downloaded (see *Maintainer notes*). The microphone is u
 listens (after **Listen (Mic)**), and only for the pitch shown there; nothing is recorded or stored. When you
 press Ask AI, your question goes to the agent you chose (a local LLM keeps it on this PC); when the chosen
 helper is not available, Ask AI stops with "… is not available" and never switches to another helper by
-itself. There is no telemetry.
+itself, and a question only goes to the helper the window shows (if another one became the first ready
+helper since, nothing is sent and the window says so). There is no telemetry.
 
 YouTube downloads are for personal practice with songs you are allowed to listen to. When YouTube changes
 something and a download stops working, start the video in the browser and use **Listen**.
