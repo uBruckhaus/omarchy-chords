@@ -143,5 +143,28 @@ class OfferDeadlineTest(unittest.TestCase):
         self.assertFalse(cancel.is_cancelled())
 
 
+
+class AgentNotesTest(unittest.TestCase):
+    def test_agent_notes_never_say_on_this_pc(self):
+        from unittest import mock
+        from chords.ai import ask_ai
+
+        class H:
+            def __init__(self, hid, note):
+                self.id, self.ready, self._note = hid, True, note
+
+            def as_dict(self):
+                return {"id": self.id, "note": self._note}
+
+        found = [H("pi", "Signed in. Its model runs on this PC. Up."),
+                 H("pi:ollama/q", "Local model (ollama) through pi. Up."),
+                 H("ollama:q", "Its model runs on this PC.")]
+        with mock.patch.object(ask_ai.plugin_ai, "helpers", return_value=found):
+            notes = {s["id"]: s["note"] for s in ask_ai.helper_states()}
+        self.assertEqual(notes["pi"], "Signed in. Up.")
+        self.assertEqual(notes["pi:ollama/q"], "pi profile (ollama). Up.")
+        self.assertEqual(notes["ollama:q"], "Its model runs on this PC.")
+
+
 if __name__ == "__main__":
     unittest.main()

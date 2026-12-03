@@ -33,6 +33,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import os
+import re
 import sys
 import threading
 import time
@@ -131,6 +132,9 @@ def helper_states(home: str | None = None, env: dict | None = None, probe_local:
         local = is_local_helper_id(h.id)
         if not local:
             state.update(kind="agent", tokens="plan")
+            # plugin_ai still words pi/Hermes local models as "on this PC"; for Chords they are agents
+            note = str(state.get("note") or "").replace("Its model runs on this PC.", "")
+            state["note"] = " ".join(re.sub(r"^Local model \(([^)]*)\) through pi\.", r"pi profile (\1).", note).split())
         state.update(installed=True, signed_in=h.ready, local=local)
         out.append(state)
     return out
