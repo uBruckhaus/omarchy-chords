@@ -740,15 +740,30 @@ class ChordsModel(ChangeNotifier):
         return self.ai_enabled or (self.ai_auto and self.ai_helpers is None)
 
     @property
+    def ai_helper_choice(self) -> str:
+        """The helper chosen in Settings › AI ('' = Automatic)."""
+        chosen = (self.settings.get("ai_helper") or "").strip()
+        return "" if chosen == "shared" else chosen
+
+    @property
+    def ai_helper_unavailable(self) -> str | None:
+        """The name of the helper chosen in Settings › AI while it can not answer (Ask AI then fails
+        with "… is not available": it never switches to another helper by itself), else None."""
+        chosen = self.ai_helper_choice
+        if not chosen or self.ai_helpers is None or any(h.get("id") == chosen for h in self.ai_ready_helpers):
+            return None
+        return next((str(h.get("name") or chosen) for h in self.ai_helpers if h.get("id") == chosen), chosen)
+
+    @property
     def ai_helper_in_use(self) -> dict | None:
-        """The helper Ask AI will use: the chosen one while it is ready, else agents first, then local."""
+        """The helper Ask AI will use: the chosen one while it is ready (None while it is not: no switch
+        to another helper), with Automatic agents first, then local LLMs."""
         ready = self.ai_ready_helpers
         if not ready:
             return None
-        chosen = (self.settings.get("ai_helper") or "").strip()
-        for h in ready:
-            if h.get("id") == chosen:
-                return h
+        chosen = self.ai_helper_choice
+        if chosen:
+            return next((h for h in ready if h.get("id") == chosen), None)
         agents = [h for h in ready if h.get("kind", "agent") != "local"]
         return (agents or ready)[0]
 
@@ -1697,8 +1712,9 @@ class ChordsModel(ChangeNotifier):
 
     @fire
     async def ask_ai_for_song(self, request: str):
-        """Ask AI for a song: chords and structure only (no lyrics), as a library entry, plus real
-        importable YouTube videos/streams fetched in parallel."""
+        """Ask AI for a song: chords and structure only (no lyrics), as a library entry. Only the chosen
+        AI helper gets the title and artist: YouTube is searched only when the user presses Search
+        YouTube on the Sheet (a local helper's "never leaves this computer" stays true)."""
         words = request.strip()
         if not words or await self._ai_off_after_check():
             return
@@ -1706,9 +1722,6 @@ class ChordsModel(ChangeNotifier):
         if not self._start_job(j):
             return
         title, artist = self.split_request(words)
-        video_query = title if not artist else f"{title} {artist}"
-        # Search real YouTube videos/streams in parallel so they are ready alongside the chords.
-        self.search_videos_for_song(video_query)
         try:
             result = await call_maybe_async(self.services.ai.lookup_song, title=title, artist=artist)
             if j.cancelled:
@@ -1716,8 +1729,6 @@ class ChordsModel(ChangeNotifier):
             song = result.to_song(title=title, artist=artist)
             entry = self.library.add(title=title, artist=artist, source=core.SongSource(kind=_enum("SourceKind", "ai")),
                                      song=song, style=getattr(result, "style", None))
-            if self.suggested_videos_query == video_query:
-                self.suggested_videos_for_id = entry.id
             self._end_job()
             await self.open(entry.id)
             self._open_page("sheet")
@@ -1742,7 +1753,8 @@ class ChordsModel(ChangeNotifier):
 
     @fire
     async def search_videos_for_song(self, query: str, for_song_id: str | None = None, force: bool = False):
-        """Searches YouTube through the engine for real videos/streams matching `query`."""
+        """Searches YouTube through the engine for real videos/streams matching `query` (online: the
+        query goes to YouTube). Only on the user's click (the videos card's Search YouTube / Retry)."""
         q = query.strip()
         if not q:
             return
@@ -1970,13 +1982,8 @@ class ChordsModel(ChangeNotifier):
         if self.suggested_videos_for_id != id:
             self._reset_video_search()
         self.notify_listeners()
-        # For AI-created chord sheets without audio yet, also look up importable videos/streams.
-        opened = self.current
-        if opened is not None and _kind_name(opened.source.kind) == "ai" and not opened.has_audio \
-                and self.suggested_videos_for_id != id:
-            q = " ".join(s for s in (opened.title, opened.artist) if s.strip()).strip()
-            if q:
-                self.search_videos_for_song(q, for_song_id=id)
+        # An AI-created sheet without audio shows the videos card on the Sheet; its Search YouTube
+        # button sends the title and artist to YouTube, nothing here does it by itself.
         # Songs analysed before the latest melody/band classifier version get refreshed
         # automatically without touching the chords or sheet.
         needs_melody = self._needs_melody_refresh(self.analysis)

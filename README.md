@@ -195,11 +195,12 @@ ubruckhaus.chords". Switching the setting off removes them; a file of the same n
 is never replaced or removed.
 
 What leaves the computer: a YouTube link you import is fetched from YouTube, and YouTube is searched for
-videos of a song that Ask AI wrote out; a rhythm-pack link you type into Web Packs & Import (Rhythm page or
+videos of a song only when you press **Search YouTube** (or **Retry**) on its videos card; a rhythm-pack link you type into Web Packs & Import (Rhythm page or
 Library › Rhythms) is downloaded (see *Maintainer notes*). The microphone is used only while the Tuner
 listens (after **Listen (Mic)**), and only for the pitch shown there; nothing is recorded or stored. When you
-press Ask AI, your question goes to the agent you chose (a local LLM keeps it on this PC). There is no
-telemetry.
+press Ask AI, your question goes to the agent you chose (a local LLM keeps it on this PC); when the chosen
+helper is not available, Ask AI stops with "… is not available" and never switches to another helper by
+itself. There is no telemetry.
 
 YouTube downloads are for personal practice with songs you are allowed to listen to. When YouTube changes
 something and a download stops working, start the video in the browser and use **Listen**.
@@ -252,9 +253,9 @@ executable binaries.
   - `download_with_limit()`, when you import a YouTube link (paste, drop, the link field, a suggested
     video): an Innertube `player` request to `https://www.youtube.com`, for one client a visitor id from
     `https://music.youtube.com/`, then the audio-only m4a stream from `*.googlevideo.com`.
-  - `search()`: YouTube's search API, when Ask AI writes out a song (in parallel, to offer real videos),
-    when you open such a song that has no audio yet, or on **Find videos & streams** / **Retry**; the query
-    is the song's title and artist (at most 200 characters), and only video ids, titles, channels and lengths
+  - `search()`: YouTube's search API, only on a click on the videos card (`ui/suggested_videos.py`:
+    **Search YouTube**, **Retry** or its refresh icon, each saying that it searches YouTube online), never
+    by itself (not while Ask AI writes out a song, not when such a song is opened); the query is the song's title and artist (at most 200 characters), and only video ids, titles, channels and lengths
     are kept.
   - Limits: HTTPS only, the system's certificate check, only `youtube.com`, `*.youtube.com` and
     `*.googlevideo.com` (every redirect is checked, at most 5, never to another host), connect 15 s and

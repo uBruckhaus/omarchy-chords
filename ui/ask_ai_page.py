@@ -416,8 +416,11 @@ class AskAiPage:
         for child in _children(self.examples):
             child.set_sensitive(not running)
         use = m.ai_helper_in_use
-        self.helper_label.set_label(trf("AI: {0} · Never returns lyrics.", [use.get("name") or use.get("id")]) if use else
-                                    tr("Uses the AI agent or LLM chosen in Settings › AI. Never returns lyrics."))
+        missing = m.ai_helper_unavailable
+        self.helper_label.set_label(
+            trf("AI: {0} · Never returns lyrics.", [use.get("name") or use.get("id")]) if use else
+            trf("{0} is not available. Start it or choose another helper in Settings › AI.", [missing]) if missing else
+            tr("Uses the AI agent or LLM chosen in Settings › AI. Never returns lyrics."))
         sig = (m.has_song, m.current_id, m.asking_ai, m.options.transpose, m.options.capo, m.options.easy,
                m.coach_question, id(m.coach_answer), m.coach_error, m.has_detection,
                m.settings.get("note_names"), self.category,

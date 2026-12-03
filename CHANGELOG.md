@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.4.5 (2026-12-03)
+
+Marketplace review (#16363, 2026-12-03), both Mediums:
+
+- **A chosen AI helper that is not available is never replaced by another one**
+  (`chords/ai/prompts.py` → `ChordsAi.resolve_helper()`): when the helper chosen in Settings › AI (for
+  example a local LLM that is not running) cannot answer, Ask AI stops with "<helper> is not available.
+  Start it or choose another helper in Settings › AI." (`chords/ai/ask_ai.py` → `HelperUnavailable`,
+  `ui/labels.py` → `error_text()`) instead of sending the question to the first signed-in agent. Only
+  Automatic picks a helper by itself. The window says so where Ask AI is pressed (`ui/model.py` →
+  `ai_helper_in_use` / `ai_helper_unavailable`, `ui/library_page.py`, `ui/ask_ai_page.py`), and
+  `ask_ai.choose_helper()` has no fallback either.
+- **YouTube is searched only on an explicit click** (`ui/model.py` → `ask_ai_for_song()`, `open()`): Ask
+  AI no longer searches YouTube for a song it writes out, and opening such a song no longer searches
+  either, so "the question never leaves this computer" holds for a local helper. The videos card
+  (`ui/suggested_videos.py`) shows a **Search YouTube** button; it, Retry and the refresh icon say
+  "Searches YouTube online: the song’s title and artist go to YouTube." Settings › About › Your data and
+  the README say the same; new texts in all 8 languages.
+
 ## 1.4.4 (2026-12-02)
 
 Leftover Lows from the agy reviews of 1.4.3, translations and test isolation:

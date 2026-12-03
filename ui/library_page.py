@@ -290,15 +290,19 @@ class LibraryPage:
         self.go.set_sensitive(bool(text.strip()) and not self.model.busy)
         # what pressing Ask AI costs, right where it is pressed (the Ask AI page has the long hint)
         words = text.strip()
-        helper = self.model.ai_helper_in_use if ai and words and not yt and not re.match(r"^https?://", words, re.I) \
-            else None
-        if helper is not None:
+        asking = ai and words and not yt and not re.match(r"^https?://", words, re.I)
+        helper = self.model.ai_helper_in_use if asking else None
+        missing = self.model.ai_helper_unavailable if asking else None
+        if missing:
+            self.ai_hint.set_label(trf("{0} is not available. Start it or choose another helper in Settings › AI.",
+                                       [missing]))
+        elif helper is not None:
             local = helper.get("kind") == "local" or helper.get("tokens") == "free"
             name = helper.get("name") or helper.get("id")
             self.ai_hint.set_label(trf("Ask AI runs on this PC with {0}.", [name]) if local else
                                    trf("Ask AI sends the title to {0} and uses its tokens. Enter only searches your "
                                        "library.", [name]))
-        self.ai_hint.set_visible(helper is not None)
+        self.ai_hint.set_visible(helper is not None or bool(missing))
 
     @staticmethod
     def _is_link(words: str) -> bool:

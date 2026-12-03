@@ -8,7 +8,8 @@ What Maprisma Chords does itself and this port leaves to ``plugin_ai``:
   ``:8080`` (``llama:<model>``), Ollama ``:11434`` (``ollama:<model>``) and LM Studio ``:1234``
   (``lmstudio:<model>``), loopback only and only when the listening socket belongs to this user or a
   system service. Sign-in is recognised per helper as in the Dart ``helperStates``. The one to use is
-  chosen in Settings › AI (``ai_helper``; '' = the first ready agent, else the first ready local LLM).
+  chosen in Settings › AI (``ai_helper``; '' = the first ready agent, else the first ready local LLM; a
+  chosen helper that is not ready is never replaced by another one: ``HelperUnavailable``).
 - Running (``AskRunner``): ``plugin_ai.ask`` builds the argv (no shell, no tools: Claude Code
   ``--tools ""``, Codex read-only without shell/web, pi ``--no-tools`` …), gives the helper a minimal
   environment with only its own key, bounds output and time, talks to local servers over loopback
@@ -44,8 +45,8 @@ if _ROOT not in sys.path:
 import plugin_ai  # noqa: E402  (vendored at the plugin root; never edited here)
 
 __all__ = [
-    "ASK_TIMEOUT", "MAX_ANSWER_BYTES", "PLUGIN", "AskError", "AskRunner", "helper_states", "choose_helper",
-    "can_search_web", "helper_for", "run_in_background",
+    "ASK_TIMEOUT", "MAX_ANSWER_BYTES", "PLUGIN", "AskError", "HelperUnavailable", "AskRunner", "helper_states",
+    "choose_helper", "can_search_web", "helper_for", "run_in_background",
 ]
 
 ASK_TIMEOUT = 240.0
@@ -62,6 +63,15 @@ class AskError(Exception):
 
     def __str__(self) -> str:
         return self.message
+
+
+class HelperUnavailable(AskError):
+    """The helper chosen in Settings › AI can not answer now. Ask AI then stops: it never switches to
+    another helper by itself (a local LLM that is down must not send the question online)."""
+
+    def __init__(self, name: str):
+        super().__init__(f"{name} is not available")
+        self.unavailable_helper = name
 
 
 @dataclass(frozen=True)
@@ -101,9 +111,14 @@ def helper_states(home: str | None = None, env: dict | None = None, probe_local:
 
 
 def choose_helper(preferred: str = "", states: list[dict] | None = None) -> str | None:
-    """The preferred helper when it is ready, else the first ready agent, else the first ready local
-    LLM (``plugin_ai.choose_helper`` over ``states``, default ``helper_states()``)."""
+    """The preferred helper when it is ready (None when it is not: no switch to another helper), with
+    no preference the first ready agent, else the first ready local LLM (``plugin_ai.choose_helper``
+    over ``states``, default ``helper_states()``)."""
     states = helper_states() if states is None else states
+    preferred = (preferred or "").strip()
+    if preferred and preferred != "shared":    # the user's choice or nothing: never another helper
+        return preferred if any(isinstance(s, dict) and s.get("id") == preferred
+                                and s.get("ready", s.get("signed_in")) is True for s in states) else None
     found = [plugin_ai.Helper(str(s.get("id")), str(s.get("name") or s.get("id")), str(s.get("kind") or "agent"),
                               str(s.get("tokens") or "plan"), s.get("ready", s.get("signed_in")) is True)
              for s in states if isinstance(s, dict) and isinstance(s.get("id"), str)]

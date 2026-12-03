@@ -30,7 +30,7 @@ from ..styles import BUILT_IN_STYLES
 from ..song import ChordPlacement, SectionKind, Song, SongLine, SongSection, TimedChord
 from ..theory import Chord, MusicalKey
 from . import ask_ai
-from .ask_ai import AskError, AskRunner, helper_states
+from .ask_ai import AskError, AskRunner, HelperUnavailable, helper_states
 from .sanitize import clip_line, drop_invisible, frame, frame_tag
 
 __all__ = [
@@ -878,11 +878,16 @@ class ChordsAi:
     def resolve_helper(self) -> str:
         if not self.enabled:
             raise AskError("AI is off; turn it on in Settings › AI")
-        ready = [s["id"] for s in self.list_helpers()
-                 if s.get("signed_in") is True and isinstance(s.get("id"), str)]
+        states = [s for s in self.list_helpers() if isinstance(s, dict) and isinstance(s.get("id"), str)]
+        ready = [s["id"] for s in states if s.get("signed_in") is True]
         preferred = (self._helper() or "").strip() if self._helper is not None else ""
-        if preferred and preferred != "shared" and preferred in ready:
-            return preferred
+        if preferred and preferred != "shared":
+            # The helper the user chose, or nothing: never a silent switch to another one (a local
+            # LLM that is down must not hand the question to a signed-in cloud agent).
+            if preferred in ready:
+                return preferred
+            name = next((str(s.get("name") or preferred) for s in states if s["id"] == preferred), preferred)
+            raise HelperUnavailable(name)
         if not ready:
             raise AskError("no signed-in AI helper available")
         return ready[0]

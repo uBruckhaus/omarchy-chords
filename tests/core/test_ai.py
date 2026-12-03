@@ -255,13 +255,20 @@ class ChordsAiTest(TempState):
         self.assertEqual(used, [("codex", "song-lookup")])
         self.assertEqual(res.key, MusicalKey.parse("G"))
 
-    def test_falls_back_to_the_first_ready_agent_or_fails(self):
+    def test_a_chosen_helper_that_is_down_is_never_replaced(self):
         used = []
         ai = ChordsAi(helper=lambda: "codex", enabled=lambda: True,
                       ask_override=lambda h, *a: used.append(h) or LOOKUP_ANSWER,
-                      states_override=lambda: [{"id": "claude", "signed_in": True}, {"id": "codex", "signed_in": False}])
-        ai.lookup_song(title="x")
-        self.assertEqual(used, ["claude"])
+                      states_override=lambda: [{"id": "claude", "signed_in": True},
+                                               {"id": "codex", "name": "Codex", "signed_in": False}])
+        with self.assertRaisesRegex(AskError, "Codex is not available"):
+            ai.lookup_song(title="x")
+        self.assertEqual(used, [])
+        auto = ChordsAi(helper=lambda: "", enabled=lambda: True,
+                        ask_override=lambda h, *a: used.append(h) or LOOKUP_ANSWER,
+                        states_override=lambda: [{"id": "claude", "signed_in": True}])
+        auto.lookup_song(title="x")
+        self.assertEqual(used, ["claude"], "Automatic still takes the first ready helper")
         none = ChordsAi(enabled=lambda: True, states_override=lambda: [], ask_override=lambda *a: LOOKUP_ANSWER)
         with self.assertRaisesRegex(AskError, "no signed-in"):
             none.lookup_song(title="x")
@@ -302,7 +309,8 @@ class ChordsAiTest(TempState):
         ai.lookup_song(title="Test Song")
         self.assertEqual(used, [("ollama:qwen3", False)])     # the first ready one; a local LLM has no web
         self.assertEqual(choose_helper("", states), "ollama:qwen3")
-        self.assertEqual(choose_helper("claude", states), "ollama:qwen3")
+        self.assertIsNone(choose_helper("claude", states), "a chosen helper that is down is not replaced")
+        self.assertEqual(choose_helper("ollama:qwen3", states), "ollama:qwen3")
         self.assertIsNone(choose_helper("", []))
 
     def test_runner_errors_become_ask_errors(self):

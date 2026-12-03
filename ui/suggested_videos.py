@@ -1,5 +1,6 @@
 """The card listing real YouTube videos/streams to import alongside AI chord look-ups, with one-click
-Import and Open in browser. Port of suggested_videos_card.dart."""
+Import and Open in browser. Port of suggested_videos_card.dart. YouTube is searched only when the user
+presses Search YouTube (or Retry / refresh): the title and artist then go to YouTube, online."""
 from __future__ import annotations
 
 import gi
@@ -9,6 +10,11 @@ from gi.repository import Gtk  # noqa: E402
 
 from ui.app_look import AppSpace, button, clear, css, icon, label, spinner  # noqa: E402
 from ui.core_bridge import tr  # noqa: E402
+
+
+def search_hint() -> str:
+    """What a YouTube search sends, said on its buttons (it is never part of a local Ask AI)."""
+    return tr("Searches YouTube online: the song’s title and artist go to YouTube.")
 
 
 class SuggestedVideosCard:
@@ -54,10 +60,14 @@ class SuggestedVideosCard:
         self.query_fallback = query_fallback
         self.refresh()
 
+    def _matches(self) -> bool:
+        m = self.model
+        return m.suggested_videos_for_id is None if self.for_song_id is None else \
+            m.suggested_videos_for_id == self.for_song_id
+
     def _state(self):
         m = self.model
-        matches = m.suggested_videos_for_id is None if self.for_song_id is None else \
-            m.suggested_videos_for_id == self.for_song_id
+        matches = self._matches()
         videos = list(m.suggested_videos) if matches else []
         searching = matches and m.searching_videos
         error = m.video_search_error if matches else None
@@ -68,6 +78,7 @@ class SuggestedVideosCard:
         m = self.model
         videos, searching, error, query = self._state()
         sig = (tuple(v.id for v in videos), searching, error, query, m.busy, m.importing_video_id,
+               m.suggested_videos_query is not None and self._matches(),
                tuple(self._in_library(v.url) for v in videos))
         if sig == self._sig:
             return
@@ -89,7 +100,7 @@ class SuggestedVideosCard:
             if searching:
                 head.append(spinner(15))
             else:
-                head.append(button(None, "view-refresh-symbolic", kind="icon", tooltip=tr("Find videos & streams"),
+                head.append(button(None, "view-refresh-symbolic", kind="icon", tooltip=search_hint(),
                                    on_click=lambda: m.search_videos_for_song(query, for_song_id=self.for_song_id,
                                                                              force=True)))
         box.append(head)
@@ -110,19 +121,23 @@ class SuggestedVideosCard:
             msg.set_hexpand(True)
             row.append(msg)
             if query:
-                row.append(button(tr("Retry"), "view-refresh-symbolic", kind="outlined",
+                row.append(button(tr("Retry"), "view-refresh-symbolic", kind="outlined", tooltip=search_hint(),
                                   on_click=lambda: m.search_videos_for_song(query, for_song_id=self.for_song_id,
                                                                             force=True)))
             box.append(row)
         elif not videos:
             row = Gtk.Box(spacing=AppSpace.sm)
-            msg = label(tr("No videos found yet."), "chords-dim chords-small")
+            searched = m.suggested_videos_query is not None and self._matches()
+            msg = label(tr("No videos found yet.") if searched or not query else search_hint(),
+                        "chords-dim chords-small", wrap=True)
             msg.set_hexpand(True)
             row.append(msg)
             if query:
-                row.append(button(tr("Find videos & streams"), "edit-find-symbolic", kind="outlined",
-                                  on_click=lambda: m.search_videos_for_song(query, for_song_id=self.for_song_id,
-                                                                            force=True)))
+                search = button(tr("Search YouTube"), "edit-find-symbolic", kind="outlined", tooltip=search_hint(),
+                                on_click=lambda: m.search_videos_for_song(query, for_song_id=self.for_song_id,
+                                                                          force=True))
+                search.set_name("search-youtube")
+                row.append(search)
             box.append(row)
         else:
             for i, v in enumerate(videos):

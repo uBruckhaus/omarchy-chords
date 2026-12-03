@@ -94,7 +94,8 @@ class AiDefaultsTest(unittest.TestCase):
         self.assertEqual(self.m.ai_helper_in_use["id"], "ollama:qwen3")
         self.services.settings.set("ai_helper", "llama:gemma")
         self.helpers(SLEEPING, LOCAL)
-        self.assertEqual(self.m.ai_helper_in_use["id"], "ollama:qwen3", "a chosen helper that is not ready")
+        self.assertIsNone(self.m.ai_helper_in_use, "a chosen helper that is not ready is not replaced")
+        self.assertEqual(self.m.ai_helper_unavailable, "llama.cpp · gemma")
 
     # --- token hint ---------------------------------------------------------------------------------
     def test_token_hint_close_and_never_again(self):

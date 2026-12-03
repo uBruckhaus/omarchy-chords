@@ -390,8 +390,8 @@ class ChordsSettingsPage:
             "~/.local/share/omarchy-chords/rhythms; settings: ~/.config/omarchy/chords; exports: "
             "~/Documents/Chords; screenshots: ~/Pictures/Chords. Tuner microphone audio is analysed locally "
             "and never recorded or sent. What leaves this PC: a YouTube link you paste is fetched from "
-            "YouTube; when Ask AI writes out a song, when you open such a song that has no audio yet, or on "
-            "Find videos & streams, the song’s title and artist are searched on YouTube; optional web rhythm "
+            "YouTube; when you press Search YouTube on a song’s videos card, "
+            "the song’s title and artist are searched on YouTube; optional web rhythm "
             "packs you import are downloaded over HTTPS; with Ask AI on, "
             "your request goes to the AI agent you chose above.")))
         return section_card(tr("About"), box)
