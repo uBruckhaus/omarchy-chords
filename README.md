@@ -298,7 +298,8 @@ executable binaries.
   preview (speaker icon) and Practice's count-in clicks use the same one-hit preview (`ui/model.py` →
   `preview_chord_freqs()`, `preview_count_in_click()`; at most 6 frequencies, each 25–2000 Hz), only on a
   click or while Practice counts in.
-- **Local LLMs** (`plugin_ai.py` → `helpers()`, `local_http()`): when the window starts and on
+- **Local LLMs** (`plugin_ai.py` → `helpers()`, `local_http()`): when the window starts, when the Ask AI
+  page or Settings is opened, after a question was stopped because the helper changed, and on
   Settings › AI › Refresh or the Ask AI page's Refresh button (`ui/ask_ai_page.py` → `_refresh_helpers()`,
   not while a question runs), Chords asks `127.0.0.1` / `::1` on ports 8080 (llama-server), 11434 (Ollama) and
   1234 (LM Studio) for their model lists, and sends a question there only when you ask. A port is used only
