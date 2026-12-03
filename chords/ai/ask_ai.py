@@ -4,7 +4,8 @@ What Maprisma Chords does itself and this port leaves to ``plugin_ai``:
 
 - Helper discovery (``helper_states``): ``plugin_ai.helpers()`` finds every installed agent of the
   Maprisma helper catalog (Claude Code, Codex, Antigravity, Cursor, Copilot, Grok, Hermes, Oh My Pi,
-  OpenClaw, pi) and the local LLMs: pi's local providers (``pi:<provider>/<model>``), llama-server
+  OpenClaw, pi; pi's local providers ``pi:<provider>/<model>`` too, but as agents: only a model
+  server Chords talks to itself is "local", ``is_local_helper_id``) and the local LLMs: llama-server
   ``:8080`` (``llama:<model>``), Ollama ``:11434`` (``ollama:<model>``) and LM Studio ``:1234``
   (``lmstudio:<model>``), loopback only and only when the listening socket belongs to this user or a
   system service. Sign-in is recognised per helper as in the Dart ``helperStates``. The one to use is
@@ -108,14 +109,29 @@ def can_search_web(helper_id: str) -> bool:
     return bool(facts and facts.web)
 
 
+LOCAL_SERVER_PREFIXES = ("llama:", "ollama:", "lmstudio:")
+
+
+def is_local_helper_id(helper_id: str) -> bool:
+    """Only a local model server Chords talks to itself over loopback (llama-server, Ollama, LM Studio)
+    counts as local. An agent never does, also pi or Hermes with a local default model: its config can
+    switch to a cloud model under the same id, so "never leaves this computer" would not hold."""
+    return isinstance(helper_id, str) and helper_id.startswith(LOCAL_SERVER_PREFIXES)
+
+
 def helper_states(home: str | None = None, env: dict | None = None, probe_local: bool = True) -> list[dict]:
     """Every helper ``plugin_ai`` finds on this PC, as dicts: id, name, kind ("agent"/"local"),
     tokens ("plan"/"free"), ready, note, web, login, verified, plus the Dart ``helperStates`` keys
-    installed, signed_in (= ready) and local (no tokens). Agents first, then local LLMs."""
+    installed, signed_in (= ready) and local (no tokens). Agents first, then local LLMs. Local is
+    ``is_local_helper_id`` only: an agent (also ``pi:<provider>/<model>``) is kind "agent" with tokens
+    "plan", so the id the window showed also says whether it was shown as local."""
     out = []
     for h in plugin_ai.helpers(home=home, env=env, probe_local=probe_local):
         state = h.as_dict()
-        state.update(installed=True, signed_in=h.ready, local=h.tokens == "free")
+        local = is_local_helper_id(h.id)
+        if not local:
+            state.update(kind="agent", tokens="plan")
+        state.update(installed=True, signed_in=h.ready, local=local)
         out.append(state)
     return out
 

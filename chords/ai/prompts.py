@@ -882,14 +882,15 @@ class ChordsAi:
     def resolve_helper(self, shown_helper=_NOT_SHOWN) -> str:
         """The helper to ask now. ``shown_helper``: the helper id the window showed (its banner, None for
         none); when the helper found now differs, nothing is sent (``HelperChanged``)."""
-        helper_id = self._resolve_helper()
+        helper_id, states = self._resolve_helper()
         if shown_helper is not _NOT_SHOWN and helper_id != shown_helper:
-            name = next((str(s.get("name") or helper_id) for s in self.list_helpers()
-                         if isinstance(s, dict) and s.get("id") == helper_id), helper_id)
+            # the name from the same look-up (no second probe of the local servers)
+            name = next((str(s.get("name") or helper_id) for s in states if s["id"] == helper_id), helper_id)
             raise HelperChanged(name)
         return helper_id
 
-    def _resolve_helper(self) -> str:
+    def _resolve_helper(self) -> tuple[str, list[dict]]:
+        """(helper id, the helper states it was picked from)."""
         if not self.enabled:
             raise AskError("AI is off; turn it on in Settings › AI")
         states = [s for s in self.list_helpers() if isinstance(s, dict) and isinstance(s.get("id"), str)]
@@ -899,12 +900,12 @@ class ChordsAi:
             # The helper the user chose, or nothing: never a silent switch to another one (a local
             # LLM that is down must not hand the question to a signed-in cloud agent).
             if preferred in ready:
-                return preferred
+                return preferred, states
             name = next((str(s.get("name") or preferred) for s in states if s["id"] == preferred), preferred)
             raise HelperUnavailable(name)
         if not ready:
             raise AskError("no signed-in AI helper available")
-        return ready[0]
+        return ready[0], states
 
     def _ask(self, prompt: str, schema: dict, task: str, parse: Callable[[str], object], shown_helper=_NOT_SHOWN):
         # One runner session from the helper look-up on: a cancel() while the helpers are probed

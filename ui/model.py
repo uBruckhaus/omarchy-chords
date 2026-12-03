@@ -185,6 +185,7 @@ def _enum(name: str, member: str):
 SAFE_NAME_BYTES = 100
 #: How long an AI click right after the start waits for the helper check (seconds).
 AI_CHECK_WAIT_SECONDS = 15.0
+VIDEO_CACHE_MAX = 64          # YouTube searches kept for this run (oldest dropped first)
 
 
 def _kind_name(k) -> str:
@@ -776,9 +777,9 @@ class ChordsModel(ChangeNotifier):
 
     def ai_error_text(self, e) -> str:
         """``error_text`` for an Ask AI error; when the helpers changed since the window's last check
-        (``HelperChanged``: nothing was sent), the window checks again so its banner names the helper
-        the next question uses."""
-        if getattr(e, "changed_helper", None) and not self._disposed:
+        (``HelperChanged``: nothing was sent) or the chosen helper stopped (``HelperUnavailable``), the
+        window checks again so its banner and hints show the helpers as they are now."""
+        if (getattr(e, "changed_helper", None) or getattr(e, "unavailable_helper", None)) and not self._disposed:
             self.refresh_ai_helpers()
         return error_text(e)
 
@@ -1731,6 +1732,7 @@ class ChordsModel(ChangeNotifier):
         AI helper gets the title and artist: YouTube is searched only when the user presses Search
         YouTube on the Sheet (a local helper's "never leaves this computer" stays true)."""
         words = request.strip()
+        shown = self.ai_helper_shown    # what the window showed at the click (None before the first check)
         if not words or await self._ai_off_after_check():
             return
         j = ImportJob(words, stage="ai")
@@ -1739,7 +1741,7 @@ class ChordsModel(ChangeNotifier):
         title, artist = self.split_request(words)
         try:
             result = await call_maybe_async(self.services.ai.lookup_song, title=title, artist=artist,
-                                            shown_helper=self.ai_helper_shown)
+                                            shown_helper=shown)
             if j.cancelled:
                 return
             song = result.to_song(title=title, artist=artist)
@@ -1793,6 +1795,8 @@ class ChordsModel(ChangeNotifier):
             if self._disposed or seq != self._video_search_seq:
                 return
             self._video_cache[cache_key] = videos
+            while len(self._video_cache) > VIDEO_CACHE_MAX:     # oldest first (dicts keep insert order)
+                self._video_cache.pop(next(iter(self._video_cache)))
             self.suggested_videos = videos
         except Exception:  # noqa: BLE001
             if self._disposed or seq != self._video_search_seq:
@@ -2640,6 +2644,7 @@ class ChordsModel(ChangeNotifier):
     async def ask_guitar_coach(self, question: str, category: str = "chords", instrument: str | None = None,
                                language: str | None = None):
         q = question.strip()
+        shown = self.ai_helper_shown    # what the window showed at the click (None before the first check)
         if not q or self.asking_coach or await self._ai_off_after_check() or self.asking_coach:
             return
         self._coach_seq += 1
@@ -2656,7 +2661,7 @@ class ChordsModel(ChangeNotifier):
                 song_title=b.title if b else None, artist=b.artist if b else None,
                 chords=list(s.played.distinct_chords) if s else [], key=s.sounding_key if s else None,
                 capo=s.capo if s else 0, tempo_bpm=self.shown_tempo, language=language,
-                shown_helper=self.ai_helper_shown)
+                shown_helper=shown)
             if self._disposed or seq != self._coach_seq:
                 return
             self.coach_answer = res
@@ -2692,6 +2697,7 @@ class ChordsModel(ChangeNotifier):
     @fire
     async def ask_tips(self):
         s = self.sheet
+        shown = self.ai_helper_shown    # what the window showed at the click (None before the first check)
         if s is None or self.asking_ai or await self._ai_off_after_check() or self.asking_ai:
             return
         s = self.sheet
@@ -2703,7 +2709,7 @@ class ChordsModel(ChangeNotifier):
         try:
             t = await call_maybe_async(self.services.ai.beginner_tips, chords=list(s.played.distinct_chords),
                                        key=s.sounding_key, tempo_bpm=self.base.tempo if self.base else None, capo=s.capo,
-                                       shown_helper=self.ai_helper_shown)
+                                       shown_helper=shown)
             if self._ai_current(id_, seq):
                 self.tips = t
                 self._save_practice(self.practice_state.copy_with(strum=t.strumming))
@@ -2716,6 +2722,7 @@ class ChordsModel(ChangeNotifier):
     @fire
     async def ask_check(self):
         a = self.analysis
+        shown = self.ai_helper_shown    # what the window showed at the click (None before the first check)
         if a is None or not a.chords or self.asking_ai or await self._ai_off_after_check() or self.asking_ai:
             return
         a = self.analysis
@@ -2728,7 +2735,7 @@ class ChordsModel(ChangeNotifier):
             r = await call_maybe_async(self.services.ai.check_detection, timeline=list(a.chords),
                                        key=a.key.key if a.key else None,
                                        tempo_bpm=a.tempo_bpm if a.tempo_bpm > 0 else None,
-                                       shown_helper=self.ai_helper_shown)
+                                       shown_helper=shown)
             # corrections are chord indexes of *this* song's detection: never shown on another song
             if self._ai_current(id_, seq) and self.analysis is a:
                 self.corrections = r

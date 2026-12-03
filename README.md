@@ -166,7 +166,8 @@ Everything comes with Omarchy; nothing is installed by the plugin.
   - Nothing is sent to an AI without a click: Enter in the Library's quick-add field only searches your
     library; the **Ask AI** button asks.
   - The Ask AI page says what a question costs (an online agent's tokens or plan, or free on this PC); the
-    hint can be closed or switched off.
+    hint can be closed or switched off. Only llama.cpp, Ollama and LM Studio count as "on this PC"; an
+    agent never does, also pi or Hermes set to a local model (their settings can switch to an online model).
   - It gives chords and the song's structure only, never lyrics.
   - Nothing changes until you press Apply.
 - **Speed:** analysis is pure Python. A 4-minute song takes about 35 s on a desktop Ryzen; 60 s of audio
@@ -299,7 +300,7 @@ executable binaries.
   `preview_chord_freqs()`, `preview_count_in_click()`; at most 6 frequencies, each 25–2000 Hz), only on a
   click or while Practice counts in.
 - **Local LLMs** (`plugin_ai.py` → `helpers()`, `local_http()`): when the window starts, when the Ask AI
-  page or Settings is opened, after a question was stopped because the helper changed, and on
+  page or Settings is opened, after a question was stopped because the helper changed or was not available, and on
   Settings › AI › Refresh or the Ask AI page's Refresh button (`ui/ask_ai_page.py` → `_refresh_helpers()`,
   not while a question runs), Chords asks `127.0.0.1` / `::1` on ports 8080 (llama-server), 11434 (Ollama) and
   1234 (LM Studio) for their model lists, and sends a question there only when you ask. A port is used only

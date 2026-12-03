@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.4.6 (2026-12-04)
+
+Leftover Lows of the 1.4.5 agy reviews, and Maprisma Chords 1.7.5's helper rule:
+
+- **An agent never counts as local** (`chords/ai/ask_ai.py` → `is_local_helper_id()`, `helper_states()`):
+  only llama.cpp, Ollama and LM Studio (`llama:` / `ollama:` / `lmstudio:`) are shown as "runs on this PC";
+  pi or Hermes with a local default model and `pi:<provider>/<model>` are agents (their settings can
+  switch to an online model under the same id), so the helper id a question is tied to also fixes what
+  the window promised.
+- A click before the first helper check finished sends nothing (`ui/model.py` → `ask_ai_for_song()`,
+  `ask_guitar_coach()`, `ask_tips()`, `ask_check()` take the shown helper before waiting for the check):
+  the window names the helper first and the user asks again.
+- A chosen helper that stopped (`HelperUnavailable`) makes the window check the helpers again
+  (`ui/model.py` → `ai_error_text()`), so the hints no longer show it as ready.
+- `ChordsAi.resolve_helper()` probes the helpers once, also when it names a changed helper.
+- Clipboard paste and drops get a 10 s deadline before the other program hands over its data
+  (`ui/app_look.py` → `offer_deadline()`, used by `ui/home.py` → `paste_from_clipboard()`, `_drop()`).
+- The YouTube search cache keeps at most 64 searches (`ui/model.py` → `search_videos_for_song()`).
+
 ## 1.4.5 (2026-12-03)
 
 Marketplace review (#16363, 2026-12-03), both Mediums:

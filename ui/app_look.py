@@ -396,28 +396,39 @@ def read_stream_bounded(stream, limit: int, done, timeout: float = FOREIGN_READ_
     stream.read_bytes_async(65536, GLib.PRIORITY_DEFAULT, cancel, more)
 
 
-def read_clipboard_text(widget: Gtk.Widget, limit: int, done, timeout: float = FOREIGN_READ_SECONDS) -> None:
-    """The clipboard's text through `read_stream_bounded` (GTK's own paste reads it whole, with no
-    limit or deadline): `done(text, None)`, `done(None, "empty")` when it holds no text, else
-    `done(None, problem)`."""
+def offer_deadline(timeout: float = FOREIGN_READ_SECONDS):
+    """(cancellable, stop) for a clipboard/drop ``read_async``: the cancellable is cancelled after
+    `timeout` seconds (a peer that never hands over its stream then fails the read instead of leaving
+    it pending); call ``stop()`` first thing in the read's callback."""
     from gi.repository import Gio
-    clipboard = widget.get_clipboard()
-    mimes = [m for m in TEXT_MIMES if clipboard.get_formats().contain_mime_type(m)]
-    if not mimes:
-        done(None, "empty")
-        return
     cancel = Gio.Cancellable()
     state = {"timer": 0}
 
     def expired():
         state["timer"] = 0
-        cancel.cancel()          # read_finish below then fails: done(None, …)
+        cancel.cancel()          # read_finish then fails with a GLib.Error
         return GLib.SOURCE_REMOVE
 
-    def got(cb, result):
+    def stop():
         if state["timer"]:
             GLib.source_remove(state["timer"])
             state["timer"] = 0
+    state["timer"] = GLib.timeout_add(max(1, int(timeout * 1000)), expired)
+    return cancel, stop
+
+
+def read_clipboard_text(widget: Gtk.Widget, limit: int, done, timeout: float = FOREIGN_READ_SECONDS) -> None:
+    """The clipboard's text through `read_stream_bounded` (GTK's own paste reads it whole, with no
+    limit or deadline): `done(text, None)`, `done(None, "empty")` when it holds no text, else
+    `done(None, problem)`."""
+    clipboard = widget.get_clipboard()
+    mimes = [m for m in TEXT_MIMES if clipboard.get_formats().contain_mime_type(m)]
+    if not mimes:
+        done(None, "empty")
+        return
+
+    def got(cb, result):
+        stop()
         try:
             stream, _mime = cb.read_finish(result)
         except GLib.Error as e:
@@ -425,7 +436,7 @@ def read_clipboard_text(widget: Gtk.Widget, limit: int, done, timeout: float = F
             return
         read_stream_bounded(stream, limit, lambda data, problem: done(
             None if data is None else data.decode("utf-8", "replace").replace("\x00", ""), problem), timeout)
-    state["timer"] = GLib.timeout_add(max(1, int(timeout * 1000)), expired)
+    cancel, stop = offer_deadline(timeout)   # read_finish fails after the deadline: done(None, …)
     clipboard.read_async(mimes, GLib.PRIORITY_DEFAULT, cancel, got)
 
 

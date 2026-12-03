@@ -17,7 +17,8 @@ from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 from ui import core_bridge as core  # noqa: E402
 from ui import theme  # noqa: E402
-from ui.app_look import AppSpace, button, clear, guard_text_field, icon, label, read_stream_bounded  # noqa: E402
+from ui.app_look import (AppSpace, button, clear, guard_text_field, icon, label, offer_deadline,  # noqa: E402
+                         read_stream_bounded)
 from ui.appearance import toggled_appearance  # noqa: E402
 from ui.core_bridge import tr, trf  # noqa: E402
 from ui.labels import GEAR, SPARKLE  # noqa: E402
@@ -622,14 +623,17 @@ class ChordsHome:
             self.model.notice(tr("Nothing to paste: copy a YouTube link, audio file or chord sheet first."))
             return
 
+        cancel, stop = offer_deadline()      # a clipboard owner that never answers: an error, not a hang
+
         def got(cb, result):
+            stop()
             try:
                 stream, _mime = cb.read_finish(result)
             except GLib.Error as e:
                 self.model.notice(trf("Could not read the clipboard: {0}", [e.message]))
                 return
             self._read_bounded(stream, MAX_FOREIGN_BYTES, self._pasted)
-        clipboard.read_async(mimes[:1] if mimes[0] == "text/uri-list" else mimes, GLib.PRIORITY_DEFAULT, None, got)
+        clipboard.read_async(mimes[:1] if mimes[0] == "text/uri-list" else mimes, GLib.PRIORITY_DEFAULT, cancel, got)
 
     def _read_bounded(self, stream, limit: int, done) -> None:
         """`done(text)` with the stream's text, `done(None)` when it is longer than `limit`; a broken or
@@ -746,7 +750,10 @@ class ChordsHome:
         if not mimes:
             return False
 
+        cancel, stop = offer_deadline()      # a drag source that never answers: a failed drop, not a hang
+
         def got(d, result):
+            stop()
             try:
                 stream, mime = d.read_finish(result)
             except GLib.Error:
@@ -762,7 +769,7 @@ class ChordsHome:
                 files, text = parse_drop(data.decode("utf-8", "replace"), mime)
                 self.dropped(files, text)
             read_stream_bounded(stream, MAX_FOREIGN_BYTES, finished)
-        drop.read_async(mimes, GLib.PRIORITY_DEFAULT, None, got)
+        drop.read_async(mimes, GLib.PRIORITY_DEFAULT, cancel, got)
         return True
 
     def _try_import_rhythm_file(self, path: str) -> bool:
