@@ -1,6 +1,6 @@
 """1.4.6 (leftover agy Lows of 1.4.5, and Maprisma Chords 1.7.5's "agents are never local" rule):
 
-1. Only llama:/ollama:/lmstudio: servers count as local; an agent never does (pi or Hermes with a local
+1. Only llama:/lmstudio: servers count as local (1.4.8: Ollama no longer); an agent never does (pi or Hermes with a local
    default model, pi:<provider>/<model>), so the helper id the window showed also fixes "local".
 2. ChordsAi.resolve_helper probes the helpers once, also when it names a changed helper.
 3. A click before the first helper check finished sends nothing (no helper was shown yet).
@@ -35,10 +35,10 @@ class AgentsAreNeverLocalTest(unittest.TestCase):
         with mock.patch.object(plugin_ai, "helpers", lambda **_kw: found), \
                 mock.patch.object(ask_ai, "ollama_cloud_models", lambda: set()):   # 1.4.7: Ollama's list read
             states = {s["id"]: s for s in ask_ai.helper_states()}
-        for hid in ("pi", "hermes", "pi:ollama/qwen3"):
+        for hid in ("pi", "hermes", "pi:ollama/qwen3", "ollama:qwen3"):     # 1.4.8: Ollama is not local
             self.assertEqual((states[hid]["local"], states[hid]["kind"], states[hid]["tokens"]),
                              (False, "agent", "plan"), hid)
-        for hid in ("ollama:qwen3", "llama:gemma", "lmstudio:"):
+        for hid in ("llama:gemma", "lmstudio:"):
             self.assertEqual((states[hid]["local"], states[hid]["kind"], states[hid]["tokens"]),
                              (True, "local", "free"), hid)
         self.assertFalse(ask_ai.is_local_helper_id("pi:llama/x"))
@@ -165,7 +165,7 @@ class AgentNotesTest(unittest.TestCase):
             notes = {s["id"]: s["note"] for s in ask_ai.helper_states()}
         self.assertEqual(notes["pi"], "Signed in. Up.")
         self.assertEqual(notes["pi:ollama/q"], "pi profile (ollama). Up.")
-        self.assertEqual(notes["ollama:q"], "Its model runs on this PC.")
+        self.assertEqual(notes["ollama:q"], ask_ai.OLLAMA_NOTE)       # 1.4.8: never "on this PC"
 
 
 if __name__ == "__main__":

@@ -1,4 +1,5 @@
-"""1.4.3/1.4.4 Lows: the vendored plugin_ai.py is the shared library's 1f1692f (1.4.3: e807040,
+"""1.4.3/1.4.4 Lows: the vendored plugin_ai.py is the shared library's 1f1692f (1.4.8: plus one local
+change, _ask_server() sends once without the 503 resend loop; 1.4.3: e807040,
 malformed local replies stay AskError, a FIFO run-log lock never blocks, …; 1.4.4: first_json()
 bounded, RecursionError is no answer); hostile inputs from those changes, run against Chords' own
 copy."""
@@ -17,7 +18,32 @@ import plugin_ai
 
 ROOT = Path(__file__).resolve().parents[2]
 SHARED = Path("/mnt/Data/Projects/omarchy-plugin-ai")
-HEADER = "# Vendored from ~/Projects/omarchy-plugin-ai (vendor.py): do not edit here.\n"
+HEADER = ("# Vendored from ~/Projects/omarchy-plugin-ai (vendor.py): do not edit here.\n"
+          "# Chords 1.4.8 (review #16363): _ask_server() sends once, without the 503 resend loop.\n")
+# 1.4.8: the one local change until the shared library has it: one request, never a resend.
+RESEND_LOOP = """    deadline = time.monotonic() + timeout
+    before = _prepare_local(local, env, stopped)
+    try:
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise AskError("no answer in time")
+            code, data = local_http("POST", port, path, body, timeout=left, cancel=stopped)
+            if code != 503:                      # 503: still loading the model
+                break
+            time.sleep(1)
+    finally:
+        _remember(local, before)
+"""
+ONE_SEND = """    before = _prepare_local(local, env, stopped)
+    try:
+        # Exactly one request: a failure (also 503 "still loading") is an error, never a second send.
+        code, data = local_http("POST", port, path, body, timeout=timeout, cancel=stopped)
+    finally:
+        _remember(local, before)
+    if code == 503:
+        raise AskError(f"{LOCAL_NAMES[kind]} is still loading the model: ask again in a moment")
+"""
 
 
 class VendoredCopyTest(unittest.TestCase):
@@ -25,7 +51,9 @@ class VendoredCopyTest(unittest.TestCase):
     def test_same_as_shared_1f1692f(self):
         shared = subprocess.run(["git", "-C", str(SHARED), "show", "1f1692f:plugin_ai.py"], capture_output=True,
                                 text=True, check=True).stdout
-        self.assertEqual((ROOT / "plugin_ai.py").read_text(encoding="utf-8"), HEADER + shared)
+        self.assertEqual(shared.count(RESEND_LOOP), 1)
+        self.assertEqual((ROOT / "plugin_ai.py").read_text(encoding="utf-8"),
+                         HEADER + shared.replace(RESEND_LOOP, ONE_SEND))
 
 
 class MalformedLocalReplyTest(unittest.TestCase):

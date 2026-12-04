@@ -1,4 +1,5 @@
 # Vendored from ~/Projects/omarchy-plugin-ai (vendor.py): do not edit here.
+# Chords 1.4.8 (review #16363): _ask_server() sends once, without the 503 resend loop.
 """plugin_ai: let an installed AI agent (Claude Code, Codex, pi, Hermes, Copilot …) or a local LLM
 (llama-server, Ollama, LM Studio) do small jobs for a plugin, and keep one log of those jobs and
 their tokens for all of Uwe Bruckhaus's plugins.
@@ -1385,19 +1386,14 @@ def _ask_server(kind, model, prompt, schema, timeout, stopped, env) -> tuple[str
     else:
         path, body = "/v1/chat/completions", {"model": model, "stream": False, "temperature": 0.2,
                                               "messages": messages}
-    deadline = time.monotonic() + timeout
     before = _prepare_local(local, env, stopped)
     try:
-        while True:
-            left = deadline - time.monotonic()
-            if left <= 0:
-                raise AskError("no answer in time")
-            code, data = local_http("POST", port, path, body, timeout=left, cancel=stopped)
-            if code != 503:                      # 503: still loading the model
-                break
-            time.sleep(1)
+        # Exactly one request: a failure (also 503 "still loading") is an error, never a second send.
+        code, data = local_http("POST", port, path, body, timeout=timeout, cancel=stopped)
     finally:
         _remember(local, before)
+    if code == 503:
+        raise AskError(f"{LOCAL_NAMES[kind]} is still loading the model: ask again in a moment")
     if code >= 300 or not isinstance(data, dict):
         error = data.get("error") if isinstance(data, dict) else None
         message = error.get("message") if isinstance(error, dict) else error

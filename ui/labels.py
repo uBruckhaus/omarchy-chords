@@ -175,6 +175,7 @@ HELPER_NOTES = (
     "Its model runs on this PC.",
     "Ollama runs this model in the cloud: Chords does not use it.",
     "Ollama's model list could not be checked: Chords does not use its models now.",
+    "Ollama can forward a question to a cloud model: Chords does not count it as local.",
     "Not tried with Ask AI yet.",
     "Not signed in.",
 )
@@ -197,6 +198,20 @@ def _template_re(t: str):
 
 
 _NOTE_PATTERNS: list = []
+
+
+def helper_runs_here(h) -> bool:
+    """Whether the window may say a helper "runs on this PC" / "never leaves this computer": only a
+    llama-server or LM Studio model (``is_local_helper_id``, by its id, whatever else the dict says).
+    Never an agent and never Ollama, which can forward a question to a cloud model (1.4.8)."""
+    if not isinstance(h, dict) or not core.is_local_helper_id(h.get("id")):
+        return False
+    return h.get("kind") == "local" or h.get("tokens") == "free"
+
+
+def helper_is_ollama(h) -> bool:
+    """An ``ollama:`` helper (its own non-local wording in the hints)."""
+    return isinstance(h, dict) and core.is_ollama_id(h.get("id"))
 
 
 def helper_note(note: str) -> str:

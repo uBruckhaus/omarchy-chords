@@ -130,23 +130,33 @@ class AskAiHelperSelectorTest(unittest.TestCase):
                     "Codex",
                     "Gemini",
                     "pi",
-                    "Ollama · qwen3 (Local)",
+                    "Ollama · qwen3",              # 1.4.8: Ollama is never labelled local
                     "llama.cpp · gemma3 (Local)",
                     "LM Studio · mistral (Local)",
-                    "pi · qwen3 (Local)",
+                    "pi · qwen3",                  # an agent, whatever its state dict says
                 ],
             )
             self.assertEqual(dd.get_selected(), 0)
             self.assertIn("Uses the tokens of Claude Code", " ".join(_labels(page.token_hint)))
 
-            # Select Ollama local LLM -> persists ai_helper, syncs Settings › AI, updates token hint right away.
+            # Select Ollama -> persists ai_helper, syncs Settings › AI, updates token hint right away.
+            # 1.4.8 (review #16363): Ollama can forward a question to a cloud model, so the hint never says
+            # "runs on this PC", even with a state dict that claims kind "local" / tokens "free".
             dd.set_selected(dd.values.index("ollama:qwen3"))
             await asyncio.sleep(0.03)
             self.assertEqual(app.services.settings.read()["ai_helper"], "ollama:qwen3")
             self.assertEqual(app.model.ai_helper_in_use["id"], "ollama:qwen3")
             hint_text = " ".join(_labels(page.token_hint))
-            self.assertIn("Runs on this PC with Ollama · qwen3", hint_text)
-            self.assertIn("No tokens and no costs", hint_text)
+            self.assertIn("Every question goes to Ollama · qwen3", hint_text)
+            self.assertIn("Ollama can forward a question to a cloud model", hint_text)
+            for promise in ("Runs on this PC", "No tokens and no costs", "never leaves this computer"):
+                self.assertNotIn(promise, hint_text)
+            app.set_setting("ai_enabled", True)
+            lib = app.home.pages["library"]
+            lib.ask_field.set_text("Wonderwall Oasis")
+            lib._field_changed()
+            self.assertEqual(lib.ai_hint.get_label(), "Ask AI sends the title to Ollama · qwen3, which may forward "
+                                                      "it to a cloud model. Enter only searches your library.")
             self.assertEqual(settings_page.ai_helper_dd.values[settings_page.ai_helper_dd.get_selected()],
                              "ollama:qwen3")
 

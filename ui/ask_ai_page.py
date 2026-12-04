@@ -13,7 +13,7 @@ from ui import core_bridge as core  # noqa: E402
 from ui.app_look import (AppSpace, guard_text_field, button, chip, clear, css, flow, flow_add, icon, label, scrolled,  # noqa: E402
                          window_header)
 from ui.core_bridge import naming_of, tr, trf  # noqa: E402
-from ui.labels import SPARKLE, chord_name, key_name  # noqa: E402
+from ui.labels import SPARKLE, chord_name, helper_is_ollama, helper_runs_here, key_name  # noqa: E402
 from ui.model import instrument_display_name, spawn  # noqa: E402
 from ui.rhythm_painter import RhythmMiniStripWidget  # noqa: E402
 
@@ -87,7 +87,7 @@ def _examples(cat: str, hard: str | None = None, has_song: bool = False) -> list
 
 
 def _is_local_helper(h: dict) -> bool:
-    return h.get("kind") == "local" or h.get("tokens") == "free"
+    return helper_runs_here(h)
 
 
 def _helper_display_label(h: dict) -> str:
@@ -372,6 +372,7 @@ class AskAiPage:
         if not m.show_token_hint:
             return
         local = _is_local_helper(helper)
+        ollama = not local and helper_is_ollama(helper)
         name = helper.get("name") or helper.get("id")
         card = Gtk.Box(spacing=AppSpace.md)
         css(card, "chords-card-accent")
@@ -384,10 +385,17 @@ class AskAiPage:
             text.append(label(trf("Runs on this PC with {0}", [name]), "chords-strong", wrap=True))
             text.append(label(tr("No tokens and no costs: the question never leaves this computer."),
                               "chords-dim chords-small", wrap=True))
+        elif ollama:
+            # Ollama can forward a question to a cloud model, and Chords can not bind the send to a model
+            # it checked: no "on this PC" promise (review #16363, 1.4.8)
+            text.append(label(trf("Every question goes to {0}", [name]), "chords-strong", wrap=True))
+            text.append(label(tr("Ollama can forward a question to a cloud model, so Chords does not promise that "
+                                 "it stays on this PC. For questions that never leave this computer, choose "
+                                 "llama.cpp or LM Studio in Settings › AI."), "chords-dim chords-small", wrap=True))
         else:
             text.append(label(trf("Uses the tokens of {0}", [name]), "chords-strong", wrap=True))
             text.append(label(tr("Every question goes to this agent and counts against its plan limits or API "
-                                 "tokens. A local LLM (Ollama, llama.cpp, LM Studio) answers for free: choose it "
+                                 "tokens. A local LLM (llama.cpp, LM Studio) answers for free: choose it "
                                  "in Settings › AI."), "chords-dim chords-small", wrap=True))
         never = button(tr("Don't show again"), kind="text", on_click=lambda: m.close_token_hint(forever=True))
         never.set_halign(Gtk.Align.START)

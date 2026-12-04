@@ -4,15 +4,15 @@ What Maprisma Chords does itself and this port leaves to ``plugin_ai``:
 
 - Helper discovery (``helper_states``): ``plugin_ai.helpers()`` finds every installed agent of the
   Maprisma helper catalog (Claude Code, Codex, Antigravity, Cursor, Copilot, Grok, Hermes, Oh My Pi,
-  OpenClaw, pi; pi's local providers ``pi:<provider>/<model>`` too, but as agents: only a model
-  server Chords talks to itself is "local", ``is_local_helper_id``) and the local LLMs: llama-server
-  ``:8080`` (``llama:<model>``), Ollama ``:11434`` (``ollama:<model>``) and LM Studio ``:1234``
-  (``lmstudio:<model>``), loopback only and only when the listening socket belongs to this user or a
-  system service. Ollama can also run a cloud model through the local daemon (``…-cloud`` / ``:cloud``,
-  ``remote_host``/``remote_model`` in its model list): such a model is listed as not ready with
-  ``OLLAMA_CLOUD_NOTE`` (``helper_states``), and before every Ask to an ``ollama:<model>``
-  ``AskRunner.run`` checks the exact model with ``/api/show`` (``ollama_model_is_local``); anything
-  not shown to run on this PC is refused (``HelperNotLocal``), never sent. Sign-in is recognised per
+  OpenClaw, pi; pi's local providers ``pi:<provider>/<model>`` too, but as agents) and the model
+  servers: llama-server ``:8080`` (``llama:<model>``), Ollama ``:11434`` (``ollama:<model>``) and LM
+  Studio ``:1234`` (``lmstudio:<model>``), loopback only and only when the listening socket belongs to
+  this user or a system service. Only llama-server and LM Studio count as "local"
+  (``is_local_helper_id``). Ollama does not: its daemon can forward a question to a cloud model, and
+  nothing in its chat request can bind the send to a model checked on this PC, so an ``ollama:<model>``
+  is listed and labelled like an agent (``OLLAMA_NOTE``). On top of that, best effort and no promise,
+  Chords skips Ollama models Ollama reports as cloud ones (``OLLAMA_CLOUD_NOTE`` in ``helper_states``,
+  ``ollama_model_is_local`` before every Ask: ``HelperNotLocal``). Sign-in is recognised per
   helper as in the Dart ``helperStates``. The one to use is chosen in Settings › AI (``ai_helper``;
   '' = the first ready agent, else the first ready local LLM; a chosen helper that is not ready is
   never replaced by another one: ``HelperUnavailable``).
@@ -54,7 +54,7 @@ import plugin_ai  # noqa: E402  (vendored at the plugin root; never edited here)
 __all__ = [
     "ASK_TIMEOUT", "MAX_ANSWER_BYTES", "PLUGIN", "AskError", "HelperUnavailable", "HelperChanged", "HelperNotLocal",
     "AskRunner", "helper_states", "choose_helper", "can_search_web", "helper_for", "run_in_background",
-    "ollama_model_is_local",
+    "ollama_model_is_local", "is_local_helper_id", "is_ollama_id", "OLLAMA_NOTE",
 ]
 
 ASK_TIMEOUT = 240.0
@@ -85,7 +85,8 @@ class HelperUnavailable(AskError):
 class HelperNotLocal(HelperUnavailable):
     """An ``ollama:<model>`` that Ollama does not show to run on this PC (a cloud model through the
     local daemon, or an answer that does not say): nothing is sent. Shown like ``HelperUnavailable``,
-    and the window checks the helpers again (Settings › AI then lists it with ``OLLAMA_CLOUD_NOTE``)."""
+    and the window checks the helpers again (Settings › AI then lists it with ``OLLAMA_CLOUD_NOTE``).
+    A best-effort filter: Ollama models are never labelled local anyway (``OLLAMA_NOTE``)."""
 
 
 class HelperChanged(AskError):
@@ -122,26 +123,35 @@ def can_search_web(helper_id: str) -> bool:
     return bool(facts and facts.web)
 
 
-LOCAL_SERVER_PREFIXES = ("llama:", "ollama:", "lmstudio:")
+LOCAL_SERVER_PREFIXES = ("llama:", "lmstudio:")
 
 
 def is_local_helper_id(helper_id: str) -> bool:
-    """Only a local model server Chords talks to itself over loopback (llama-server, Ollama, LM Studio)
-    counts as local. An agent never does, also pi or Hermes with a local default model: its config can
-    switch to a cloud model under the same id, so "never leaves this computer" would not hold."""
+    """Only a model server Chords talks to itself over loopback that runs every model on this PC
+    (llama-server, LM Studio) counts as local. An agent never does, also pi or Hermes with a local
+    default model: its config can switch to a cloud model under the same id. Ollama never does either
+    (1.4.8): its daemon can forward a question to a cloud model, and its chat request takes a bare model
+    name with no local-only switch, so a check before sending can not hold for the send itself."""
     return isinstance(helper_id, str) and helper_id.startswith(LOCAL_SERVER_PREFIXES)
+
+
+def is_ollama_id(helper_id) -> bool:
+    """An ``ollama:`` helper id (listed and labelled like an agent, never as local)."""
+    return isinstance(helper_id, str) and helper_id.startswith("ollama:")
 
 
 # --- Ollama cloud models ------------------------------------------------------------------------------
 # Ollama's daemon on 127.0.0.1:11434 also runs cloud models ("gpt-oss:120b-cloud", "glm-4.6:cloud", or
 # a model made FROM one): the question then leaves this PC through the local daemon. Ollama marks them
-# with remote_model / remote_host in /api/tags and /api/show. Chords only uses an Ollama model that
-# /api/show describes as a model on this PC; everything else is never sent (no other confirmation path).
+# with remote_model / remote_host in /api/tags and /api/show. Because a model can change between such a
+# check and the chat request (which only names the model), no Ollama model is shown as local (OLLAMA_NOTE).
+# Best effort on top: Chords does not ask a model that /api/show does not describe as one on this PC.
 
 OLLAMA_PORT = plugin_ai.LOCAL_PORTS["ollama"]
 OLLAMA_SHOW_TIMEOUT = 5.0
 OLLAMA_CLOUD_NOTE = "Ollama runs this model in the cloud: Chords does not use it."
 OLLAMA_UNCHECKED_NOTE = "Ollama's model list could not be checked: Chords does not use its models now."
+OLLAMA_NOTE = "Ollama can forward a question to a cloud model: Chords does not count it as local."
 _CLOUD_NAME = re.compile(r"(?:^|[-_.:/@])cloud(?:[-_.:/@]|$)", re.IGNORECASE)
 
 
@@ -159,7 +169,7 @@ def ollama_cloud_name(model) -> bool:
 def ollama_cloud_models(http: Callable | None = None) -> set[str] | None:
     """The names Ollama's model list (/api/tags) marks as remote (remote_* at the top or in its
     ``details``); None when the list can not be read (an error, a status >= 300, no ``models`` list):
-    ``helper_states`` then lists no Ollama model as ready (fail closed)."""
+    ``helper_states`` then lists no Ollama model as ready."""
     try:
         code, data = (http or plugin_ai.local_http)("GET", OLLAMA_PORT, "/api/tags")
     except Exception:  # noqa: BLE001 - no list: fail closed
@@ -177,7 +187,9 @@ def ollama_cloud_models(http: Callable | None = None) -> set[str] | None:
 def ollama_model_is_local(model: str, *, http: Callable | None = None, cancel=None) -> bool:
     """True only when Ollama's /api/show for exactly this model describes a model on this PC: not a
     cloud name, a 200 answer with its ``details``, and no remote_model / remote_host. Any error, other
-    status or odd answer is False (fail closed)."""
+    status or odd answer is False. A best-effort filter against cloud models, not a promise that the
+    question stays on this PC (Ollama could change the model before the send): no Ollama model is
+    labelled local."""
     if not isinstance(model, str) or not model.strip() or ollama_cloud_name(model):
         return False
     try:
@@ -200,11 +212,12 @@ def helper_states(home: str | None = None, env: dict | None = None, probe_local:
     """Every helper ``plugin_ai`` finds on this PC, as dicts: id, name, kind ("agent"/"local"),
     tokens ("plan"/"free"), ready, note, web, login, verified, plus the Dart ``helperStates`` keys
     installed, signed_in (= ready) and local (no tokens). Agents first, then local LLMs. Local is
-    ``is_local_helper_id`` only: an agent (also ``pi:<provider>/<model>``) is kind "agent" with tokens
-    "plan", so the id the window showed also says whether it was shown as local. An Ollama model that
-    runs in the cloud (by its name or Ollama's /api/tags) is kind "cloud", never ready or local, with
+    ``is_local_helper_id`` only: an agent (also ``pi:<provider>/<model>``) and every Ollama entry are
+    kind "agent" with tokens "plan", so the id the window showed also says whether it was shown as
+    local. An Ollama model gets ``OLLAMA_NOTE`` instead of plugin_ai's "nothing leaves this PC"; one
+    that runs in the cloud (by its name or Ollama's /api/tags) is kind "cloud", never ready, with
     ``OLLAMA_CLOUD_NOTE``; when /api/tags can not be read, every Ollama model is kind "unchecked", not
-    ready and not local (``OLLAMA_UNCHECKED_NOTE``)."""
+    ready (``OLLAMA_UNCHECKED_NOTE``)."""
     out = []
     found = plugin_ai.helpers(home=home, env=env, probe_local=probe_local)
     has_ollama = any(h.id.startswith("ollama:") and len(h.id) > len("ollama:") for h in found)
@@ -223,6 +236,8 @@ def helper_states(home: str | None = None, env: dict | None = None, probe_local:
             _not_local_state(state)
         elif model and cloud is None:
             _not_local_state(state, "unchecked", OLLAMA_UNCHECKED_NOTE)
+        elif model:
+            state["note"] = OLLAMA_NOTE          # never plugin_ai's "no tokens, nothing leaves this PC"
         out.append(state)
     return out
 
@@ -313,8 +328,11 @@ class AskRunner:
     def run(self, helper_id: str, prompt: str, schema: dict | None, *, task: str, web: bool = False,
             result_of: Callable[[str], object] | None = None) -> str:
         """The helper's answer text (raises AskError; an error of ``result_of`` is raised as it is).
-        An ``ollama:<model>`` is only asked when Ollama shows that exact model to run on this PC
-        (``ollama_model_is_local``, right before sending); else ``HelperNotLocal`` and nothing is sent."""
+        One send at most: any failure is an error, never a second or weaker request (``plugin_ai.ask``
+        sends a local server's request once, also on 503). An ``ollama:<model>`` is only asked when Ollama
+        shows that exact model to run on this PC (``ollama_model_is_local``, right before sending); else
+        ``HelperNotLocal`` and nothing is sent. That check is best effort, not a "stays local" promise:
+        Ollama models are labelled like agents (``OLLAMA_NOTE``)."""
         with self.session() as cancel:
             if cancel.is_set():
                 raise AskError("cancelled")

@@ -17,8 +17,8 @@ from ui import core_bridge as core  # noqa: E402
 from ui.app_look import (AppSpace, guard_text_field, button, chip, clear, css, flow, flow_add, icon, label, menu_button,  # noqa: E402
                          rule, scrolled, set_button_label, spinner, window_footer)
 from ui.core_bridge import naming_of, tr, trf  # noqa: E402
-from ui.labels import (SPARKLE, duration_label, key_name, size_label, source_icon, source_label, stage_label,  # noqa: E402
-                       style_label)
+from ui.labels import (SPARKLE, duration_label, helper_is_ollama, helper_runs_here, key_name, size_label,  # noqa: E402
+                       source_icon, source_label, stage_label, style_label)
 from ui import library_groups as groups_ui  # noqa: E402
 from ui.rhythm_painter import RhythmMiniStripWidget  # noqa: E402
 
@@ -297,11 +297,17 @@ class LibraryPage:
             self.ai_hint.set_label(trf("{0} is not available. Start it or choose another helper in Settings › AI.",
                                        [missing]))
         elif helper is not None:
-            local = helper.get("kind") == "local" or helper.get("tokens") == "free"
+            local = helper_runs_here(helper)
             name = helper.get("name") or helper.get("id")
-            self.ai_hint.set_label(trf("Ask AI runs on this PC with {0}.", [name]) if local else
-                                   trf("Ask AI sends the title to {0} and uses its tokens. Enter only searches your "
-                                       "library.", [name]))
+            if local:
+                hint = trf("Ask AI runs on this PC with {0}.", [name])
+            elif helper_is_ollama(helper):      # Ollama may forward it to a cloud model (1.4.8)
+                hint = trf("Ask AI sends the title to {0}, which may forward it to a cloud model. Enter only "
+                           "searches your library.", [name])
+            else:
+                hint = trf("Ask AI sends the title to {0} and uses its tokens. Enter only searches your "
+                           "library.", [name])
+            self.ai_hint.set_label(hint)
         self.ai_hint.set_visible(helper is not None or bool(missing))
 
     @staticmethod

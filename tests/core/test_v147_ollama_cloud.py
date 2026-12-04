@@ -92,7 +92,8 @@ class HelperStatesTest(unittest.TestCase):
                              ("cloud", "plan", False, False, False), hid)
             self.assertEqual(s["note"], ask_ai.OLLAMA_CLOUD_NOTE)
             self.assertNotIn("this PC", s["note"])
-        self.assertEqual((states["ollama:qwen3"]["local"], states["ollama:qwen3"]["ready"]), (True, True))
+        # 1.4.8: a non-cloud Ollama model is ready but never local (OLLAMA_NOTE)
+        self.assertEqual((states["ollama:qwen3"]["local"], states["ollama:qwen3"]["ready"]), (False, True))
         self.assertEqual((states["llama:gemma"]["local"], states["llama:gemma"]["ready"]), (True, True))
         self.assertIsNone(ask_ai.choose_helper("ollama:mybig", list(states.values())))
 

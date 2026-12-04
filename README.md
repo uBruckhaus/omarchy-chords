@@ -158,7 +158,8 @@ Everything comes with Omarchy; nothing is installed by the plugin.
   dense band recordings. Settings › About says which one runs.
 - **Muting an instrument:** this filters it live (EQ and panning) instead of rendering a separate muted copy.
 - **Ask AI:** it uses an AI agent that is already signed in on this PC (Claude Code, Codex, pi and the
-  others listed under *Maintainer notes*) or a local LLM (llama.cpp, Ollama, LM Studio). It is
+  others listed under *Maintainer notes*) or a local LLM (llama.cpp, LM Studio; also Ollama, which does not
+  count as local, see below). It is
   **automatic**: on as soon as one of them is ready, until you switch it off in Settings › AI (your choice is
   kept). Settings › AI lists what was found, with what each helper may do, and lets you pick one; the Ask AI
   page has the same choice as a **Helper** drop-down (Automatic, each ready agent, each local LLM) with a
@@ -166,11 +167,13 @@ Everything comes with Omarchy; nothing is installed by the plugin.
   - Nothing is sent to an AI without a click: Enter in the Library's quick-add field only searches your
     library; the **Ask AI** button asks.
   - The Ask AI page says what a question costs (an online agent's tokens or plan, or free on this PC); the
-    hint can be closed or switched off. Only llama.cpp, Ollama and LM Studio count as "on this PC"; an
-    agent never does, also pi or Hermes set to a local model (their settings can switch to an online model).
-    An Ollama **cloud model** (for example `gpt-oss:120b-cloud`, which the local Ollama forwards online) is
-    never used: Settings › AI lists it as not ready, and every question to an Ollama model first checks
-    with Ollama that this exact model runs on this PC.
+    hint can be closed or switched off. Only llama.cpp and LM Studio count as "on this PC"; an agent never
+    does, also pi or Hermes set to a local model (their settings can switch to an online model).
+  - **Ollama is not counted as local** (since 1.4.8): its daemon can forward a question to a cloud model,
+    and Chords can not tie a question to a model it checked on this PC. Ollama models are offered like
+    agents, without "(Local)", and the hints say "Ollama can forward a question to a cloud model". Models
+    Ollama itself reports as cloud ones (for example `gpt-oss:120b-cloud`) are skipped as well (Settings › AI
+    lists them as not ready), but that is a best-effort filter, not a promise.
   - It gives chords and the song's structure only, never lyrics.
   - Nothing changes until you press Apply.
 - **Speed:** analysis is pure Python. A 4-minute song takes about 35 s on a desktop Ryzen; 60 s of audio
@@ -202,7 +205,8 @@ What leaves the computer: a YouTube link you import is fetched from YouTube, and
 videos of a song only when you press **Search YouTube** (or **Retry**) on its videos card; a rhythm-pack link you type into Web Packs & Import (Rhythm page or
 Library › Rhythms) is downloaded (see *Maintainer notes*). The microphone is used only while the Tuner
 listens (after **Listen (Mic)**), and only for the pitch shown there; nothing is recorded or stored. When you
-press Ask AI, your question goes to the agent you chose (a local LLM keeps it on this PC); when the chosen
+press Ask AI, your question goes to the agent you chose (llama.cpp or LM Studio keep it on this PC; Ollama
+may forward it to a cloud model); when the chosen
 helper is not available, Ask AI stops with "… is not available" and never switches to another helper by
 itself, and a question only goes to the helper the window shows (if another one became the first ready
 helper since, nothing is sent and the window says so). There is no telemetry.
@@ -311,17 +315,25 @@ executable binaries.
   `tcp6`); another account's listener makes it unused. Plain loopback HTTP without a proxy, one deadline per
   request (1.5 s for a probe) and a 1 MiB reply cap. Models are unloaded again only when one of Chords' own
   questions loaded them.
+- **Ollama is never "local"** (`chords/ai/ask_ai.py` → `is_local_helper_id()`, `helper_states()`;
+  `ui/labels.py` → `helper_runs_here()`): Ollama's daemon on `127.0.0.1:11434` can forward a prompt to a
+  cloud model (`-cloud` / `:cloud` names, `remote_model` / `remote_host` in `/api/tags` and `/api/show`), and
+  its `/api/chat` request names the model only, with no local-only switch, so a check before the send can
+  not hold for the send itself. Every `ollama:` entry is therefore kind "agent", not local, with the note
+  "Ollama can forward a question to a cloud model: Chords does not count it as local."; the Ask AI page and
+  the Library hint never say "runs on this PC" for it (the window decides that by the helper id: only
+  `llama:` / `lmstudio:`). Each question is sent once: a failed request (also HTTP 503 while a model loads)
+  is an error, never a second request (`plugin_ai.py` → `_ask_server()`).
 - **Ollama cloud models** (`chords/ai/ask_ai.py` → `helper_states()`, `ollama_model_is_local()`,
-  `AskRunner.run()`): Ollama's daemon on `127.0.0.1:11434` can forward a prompt to a cloud model
-  (`-cloud` / `:cloud` names, `remote_model` / `remote_host` in `/api/tags` and `/api/show`). Such a model is
-  listed with `ready=False` and the note "Ollama runs this model in the cloud: Chords does not use it.", never
-  as local. When Chords' own `/api/tags` read fails or gives no model list, every Ollama model is listed as
-  not ready and not local ("Ollama's model list could not be checked: Chords does not use its models now.")
-  until the next check. Right before every question to an `ollama:<model>`, Chords asks `POST /api/show` for exactly that
+  `AskRunner.run()`), a best-effort filter on top, not a promise: a model Ollama reports as a cloud one is
+  listed with `ready=False` and the note "Ollama runs this model in the cloud: Chords does not use it.".
+  When Chords' own `/api/tags` read fails or gives no model list, every Ollama model is listed as not ready
+  ("Ollama's model list could not be checked: Chords does not use its models now.") until the next check. Right before every question to an `ollama:<model>`, Chords asks `POST /api/show` for exactly that
   model and sends only when the answer is HTTP 200 with its `details` and no `remote_*` field and the name
   has no `cloud` part; anything else (also an error, a timeout or a stopped server) stops the question with
   "… is not available" (`HelperNotLocal`) and nothing is sent. There is no confirmation path for cloud
-  models: they are refused.
+  models: they are refused. Ollama could still change a model between this check and the send, which is
+  why no Ollama model is shown as local.
 - **Service management** (`plugin_ai.py` → `_start_server()`): when a question needs a local model server
   that is not running, `systemctl --user start --no-block llama-server.service` (port 8080) or
   `ollama.service` (port 11434), only when that user unit exists. Nothing else is started, and a unit is

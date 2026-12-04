@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.4.8 (2026-12-04)
+
+Marketplace review (#16363, 2026-12-04), Medium: the Ask AI page promised that a question to Ollama stays
+local, but the chat request names the model only and was resent while Ollama answered 503, so a change after
+the `/api/show` check could still send the question through Ollama's cloud forwarding.
+
+- **One request per question, never a resend** (`plugin_ai.py` → `_ask_server()`): the 503 "still loading"
+  loop is gone for every local server; any failure, also a 503, is an error ("… is still loading the model:
+  ask again in a moment"), never a second request.
+- **Ollama no longer counts as local** (`chords/ai/ask_ai.py` → `is_local_helper_id()`, `helper_states()`):
+  Ollama can not bind a chat request to the model that was checked, so no per-send guarantee exists. Only
+  `llama:` and `lmstudio:` are "on this PC". Every `ollama:` entry is kind "agent" with tokens "plan" (no
+  "(Local)" label; Automatic treats it like an agent) and the note "Ollama can forward a question to a cloud
+  model: Chords does not count it as local." instead of plugin_ai's "nothing leaves this PC".
+- The window decides "runs on this PC" by the helper id (`ui/labels.py` → `helper_runs_here()`, used by the
+  Ask AI page's hint and helper drop-down and the Library's Ask AI hint), so no state can label Ollama local.
+  For Ollama the hints now say "Every question goes to Ollama · …" / "Ollama can forward a question to a
+  cloud model, so Chords does not promise that it stays on this PC …" and "Ask AI sends the title to …, which
+  may forward it to a cloud model."; the agent hint names only llama.cpp and LM Studio as free local LLMs.
+- The 1.4.7 cloud-model filter (`ollama_model_is_local()`, `/api/tags` listing) stays as a best-effort extra,
+  no longer as a promise.
+- New and changed strings in all 8 languages (`tools/plugin_strings.json`, `tools/gen_translations.py`).
+
 ## 1.4.7 (2026-12-04)
 
 Marketplace review (#16363, 2026-12-04), Medium: Ollama cloud models were shown as on-device.
