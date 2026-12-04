@@ -24,6 +24,7 @@ from ui.core_bridge import (EngineError, EventStream, call_maybe_async, naming_o
 from chords.settings import (MAX_COLLAPSED_GROUPS, ai_effective, clamp_practice_speed, practice_speed_limits,
                              valid_collapsed_group_key)
 from ui.labels import error_text, style_label
+from chords.ai.prompts import clean_instruments
 from chords.ai.sanitize import clip_line
 
 # --- async plumbing ------------------------------------------------------------------------------
@@ -2686,7 +2687,7 @@ class ChordsModel(ChangeNotifier):
         present = {
             "title": text(ctx.get("song_title")),
             "artist": text(ctx.get("artist")),
-            "instruments": bool(ctx.get("detected_instruments")),
+            "instruments": bool(clean_instruments(ctx.get("detected_instruments") or ())),
             "key": ctx.get("key") is not None,
             "capo": isinstance(ctx.get("capo"), int) and ctx.get("capo") > 0,
             "tempo": isinstance(tempo, (int, float)) and math.isfinite(tempo) and tempo > 0,
@@ -2721,12 +2722,15 @@ class ChordsModel(ChangeNotifier):
 
     def ask_guitar_coach(self, question: str, category: str = "chords", instrument: str | None = None,
                          language: str | None = None, *, shown_helper=_USE_MODEL_SHOWN,
-                         shown_context=()):
-        """Ask the multi-instrument coach. ``shown_helper`` and ``shown_context`` (the song fields the
-        send notice listed) are bound synchronously before dispatch; the song's details are taken now,
-        at the click, and only the fields in ``shown_context`` are sent (none unless a caller passes
-        the fields its notice showed)."""
+                         shown_context=(), shown_song=None):
+        """Ask the multi-instrument coach. ``shown_helper``, ``shown_context`` (the song fields the
+        send notice listed) and ``shown_song`` (the id of the song that notice was drawn for) are bound
+        synchronously before dispatch; the song's details are taken now, at the click, and only the
+        fields in ``shown_context`` are sent, and none when another song is open by now (none unless
+        a caller passes what its notice showed)."""
         shown = self.ai_helper_shown if shown_helper is _USE_MODEL_SHOWN else shown_helper
+        if shown_song is None or shown_song != self.current_id:
+            shown_context = ()
         ctx = self._limit_context(self._coach_context(), shown_context)
         return spawn(self._ask_guitar_coach(question, category, instrument, language, shown, ctx))
 

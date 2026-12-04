@@ -590,6 +590,19 @@ class GuitarCoachResult:
         return out
 
 
+def clean_instruments(names) -> list:
+    """At most 8 detected instrument names, each one line of at most 32 characters, empties dropped
+    (the coach prompt's "Song instruments" and the send notice's ``instruments`` field use this)."""
+    out = []
+    for n in list(names or ())[:64]:
+        c = clip_line(n if isinstance(n, str) else str(n), 32)
+        if c:
+            out.append(c)
+        if len(out) >= 8:
+            break
+    return out
+
+
 def build_guitar_coach_prompt(question: str, category: str = "chords", instrument: str | None = None,
                               detected_instruments: list | tuple = (), song_title: str | None = None,
                               artist: str | None = None, chords: list | tuple = (),
@@ -615,8 +628,9 @@ def build_guitar_coach_prompt(question: str, category: str = "chords", instrumen
     context = [f"Topic: {clean_cat or 'music'}"]
     if clean_inst and clean_inst != "all":
         context.append(f"Instrument: {clean_inst}")
-    if detected_instruments:
-        context.append(f"Song instruments: {', '.join(list(detected_instruments)[:8])}")
+    instruments = clean_instruments(detected_instruments)
+    if instruments:
+        context.append(f"Song instruments: {', '.join(instruments)}")
     if song_title is not None and clip_line(song_title, 120):
         context.append(f"Song: {clip_line(song_title, 120)}")
     if artist is not None and clip_line(artist, 120):

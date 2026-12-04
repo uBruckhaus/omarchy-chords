@@ -178,7 +178,8 @@ Everything comes with Omarchy; nothing is installed by the plugin.
   - **What goes along from the open song is listed too** (since 1.4.14). A coach question on the Ask AI
     page adds the open song's details to the question; the notice lists the ones that will be sent (for
     example "Sent along from the open song: title, artist, key, tempo, chords."), and the send carries only
-    the fields that notice listed, taken at the click. Without an open song, only the question, topic and
+    the fields that notice listed, taken at the click, and only for the song the notice was drawn for:
+    if another song was opened in the meantime, nothing from either song is sent. Without an open song, only the question, topic and
     instrument are sent. The Sheet's Ask AI menu and the Ask AI page's current-song card say that their two buttons send the song's chords, key and
     tempo (tips also the capo, the chord check also when each chord is played), never its title or artist.
     Looking up a song sends only the title and artist you typed.

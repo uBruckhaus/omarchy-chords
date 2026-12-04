@@ -7,6 +7,10 @@
   present; the pinned notice now lists exactly those fields ("Sent along from the open song: …"), and the
   send carries only the fields that notice showed, taken at the click (`ChordsModel.coach_context_fields`,
   `ask_guitar_coach(shown_context=)`). A notice rendered before a song was opened sends nothing from it.
+- The send is also bound to the song the notice was drawn for: when an import or another window opened
+  a different song between the frame and the click, nothing from either song goes along. Detected
+  instrument names are cleaned like every other song text (one line, at most 32 characters, at most 8;
+  `clean_instruments`), in the prompt and in the notice alike.
 - The Sheet's Ask AI menu and the Ask AI page's current-song card say what their two buttons send (chords, key and tempo; tips also the capo; the
   check also when each chord is played; never title or artist).
 - 8 languages; README section on the send notice updated.

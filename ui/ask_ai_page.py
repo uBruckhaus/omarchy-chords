@@ -357,7 +357,8 @@ class AskAiPage:
             return
         m.ask_guitar_coach(text, category=self.category, instrument=self.instrument,
                            language=m.settings.get("language"), shown_helper=shown,
-                           shown_context=list(getattr(self, "_ai_shown_context", None) or []))
+                           shown_context=list(getattr(self, "_ai_shown_context", None) or []),
+                           shown_song=getattr(self, "_ai_shown_song", None))
 
     def _cancel(self) -> None:
         if self.category == "songs":
@@ -383,6 +384,7 @@ class AskAiPage:
             if extra:
                 text = f"{text} {extra}"
         self._ai_shown_context = fields
+        self._ai_shown_song = getattr(m, "current_id", None) if fields else None
         self.send_notice.set_label(text)
         self.send_notice.set_visible(bool(text))
         self._ai_shown_helper = (
