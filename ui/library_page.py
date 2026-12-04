@@ -308,7 +308,8 @@ class LibraryPage:
 
     def _ask_or_import(self):
         """Enter in the quick-add field: a link imports; plain words only search the library. Asking the
-        AI (which costs tokens) needs the button: Enter never sends anything to an AI."""
+        AI needs the Ask AI button (right above the destination and forwarding warning): Enter never
+        sends anything to an AI, and its notice has no direct-send action."""
         words = self.ask_field.get_text().strip()
         if not words or self.model.busy:
             return
@@ -318,8 +319,9 @@ class LibraryPage:
         self.search.set_text(words)        # search-changed sets the model's query
         self.model.set_query(words)
         if self.model.ai_enabled:
-            self.model.notice(tr("Enter searches your library. To look the song up, press Ask AI."),
-                              action=tr("Ask AI"), on_action=lambda w=words: self._ask_ai(w))
+            # No "Ask AI" action on this toast (1.4.10): a send only happens from the Ask AI button
+            # right above self.ai_hint (destination + forwarding warning).
+            self.model.notice(tr("Enter searches your library. To look the song up, press Ask AI."))
 
     def _go_clicked(self):
         """The button: Import for a link, else Ask AI (an explicit click)."""

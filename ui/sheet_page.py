@@ -742,6 +742,11 @@ class SheetPage:
         self.preview_panel = None
         self.sheet_scroller = None
         self.ai_menu = None
+        self.ai_send_notice = None
+        self._ai_tips_btn = None
+        self._ai_check_btn = None
+        self._ai_has_timeline = False
+        self._ai_shown_helper = None
         self.sheet_text = None
         self.diagrams: list = []
         listen(model, self._changed)
@@ -1069,8 +1074,11 @@ class SheetPage:
                 getattr(m, "has_detection", False), id(getattr(m, "analysis", None)))
 
     def refresh(self, force: bool = False) -> None:
+        if self._disposed:
+            return
+        self._fill_ai_send_notice()
         sig = self._state_signature()
-        if self._disposed or (not force and sig == self._signature):
+        if not force and sig == self._signature:
             return
         self._signature = sig
         m = self.model
@@ -1081,6 +1089,12 @@ class SheetPage:
         clear_box(self.widget)
         self.sheet_scroller = None
         self.preview_panel = None
+        self.ai_menu = None
+        self.ai_send_notice = None
+        self._ai_tips_btn = None
+        self._ai_check_btn = None
+        self._ai_has_timeline = False
+        self._ai_shown_helper = None
         self.diagrams = []
         b, sheet = m.base, m.sheet
         if b is None or sheet is None:
@@ -1143,6 +1157,30 @@ class SheetPage:
         return header(title, " · ".join(facts) or None, actions, self.on_back,
                       "sheet-back", wrap_below=900, width=self.width)
 
+    def _fill_ai_send_notice(self) -> None:
+        """Keep the Sheet's Ask AI popover notice, pinned helper id and direct-send buttons'
+        sensitivity in sync with the model — called on popover show and at the top of refresh()
+        before the signature early-return (e.g. when a background refresh_ai_helpers() finishes
+        while the popover stays open)."""
+        notice = self.ai_send_notice
+        if notice is None:
+            return
+        from ui.labels import send_notice
+        m = self.model
+        helper = getattr(m, "ai_helper_in_use", None)
+        missing = getattr(m, "ai_helper_unavailable", None)
+        text = send_notice(helper, missing)
+        notice.set_label(text)
+        notice.set_visible(bool(text))
+        # Pin the exact helper id actually rendered in the notice (None when empty or "not available")
+        # so the two direct sends never go to a helper whose destination/warning was not rendered.
+        self._ai_shown_helper = helper.get("id") if (not missing and isinstance(helper, dict) and text) else None
+        probing = bool(getattr(m, "ai_helpers_loading", False)) and helper is None
+        if self._ai_tips_btn is not None:
+            self._ai_tips_btn.set_sensitive(not probing)
+        if self._ai_check_btn is not None:
+            self._ai_check_btn.set_sensitive(self._ai_has_timeline and not probing)
+
     def _ai_menu(self, b) -> Gtk.Widget:
         m = self.model
         mb = Gtk.MenuButton()
@@ -1164,19 +1202,11 @@ class SheetPage:
         pop = Gtk.Popover()
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         # Where the two direct sends below go, with the forwarding warning: always shown above them
-        # (1.4.10), filled again each time the menu opens (the helper may have changed meanwhile).
+        # (1.4.10), filled again on every refresh() and each time the menu opens.
         notice = Gtk.Label(xalign=0, wrap=True, max_width_chars=44)
         notice.set_name("sheet-ai-send-notice")
         notice.add_css_class("dim-label")
         col.append(notice)
-
-        def fill_notice(*_):
-            from ui.labels import send_notice
-            text = send_notice(getattr(m, "ai_helper_in_use", None), getattr(m, "ai_helper_unavailable", None))
-            notice.set_label(text)
-            notice.set_visible(bool(text))
-        fill_notice()
-        pop.connect("show", fill_notice)
         self.ai_send_notice = notice
 
         def item(name, icon, text, fn, sensitive=True):
@@ -1189,12 +1219,17 @@ class SheetPage:
                 fn()
             btn.connect("clicked", go)
             col.append(btn)
-        item("ai-tips", "dialog-information-symbolic", tr("Beginner tips and strumming"),
-             lambda: call(getattr(m, "ask_tips", None)))
-        item("ai-check", "object-select-symbolic", tr("Check the detected chords"),
-             lambda: call(getattr(m, "ask_check", None)), sensitive=bool(b.timeline))
+            return btn
+        self._ai_has_timeline = bool(b.timeline)
+        self._ai_tips_btn = item("ai-tips", "dialog-information-symbolic", tr("Beginner tips and strumming"),
+                                 lambda: call(getattr(m, "ask_tips", None), shown_helper=self._ai_shown_helper))
+        self._ai_check_btn = item("ai-check", "object-select-symbolic", tr("Check the detected chords"),
+                                  lambda: call(getattr(m, "ask_check", None), shown_helper=self._ai_shown_helper),
+                                  sensitive=self._ai_has_timeline)
         if self.on_ask_ai is not None:
             item("ai-coach", _ai_icon(), tr("Open Ask AI…"), lambda: self.on_ask_ai(category="chords"))
+        self._fill_ai_send_notice()
+        pop.connect("show", lambda *_: self._fill_ai_send_notice())
         pop.set_child(col)
         mb.set_popover(pop)
         self.ai_menu = pop

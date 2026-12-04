@@ -181,6 +181,9 @@ def _enum(name: str, member: str):
     return getattr(e, member, member) if e is not None else member
 
 
+#: Sentinel for ask_tips/ask_check: read model.ai_helper_shown unless the caller pins a rendered id.
+_USE_MODEL_SHOWN = object()
+
 #: The most UTF-8 bytes of one part of an export file name (title, instrument).
 SAFE_NAME_BYTES = 100
 #: How long an AI click right after the start waits for the helper check (seconds).
@@ -2696,9 +2699,10 @@ class ChordsModel(ChangeNotifier):
             or self.DEFAULT_STRUM
 
     @fire
-    async def ask_tips(self):
+    async def ask_tips(self, *, shown_helper=_USE_MODEL_SHOWN):
         s = self.sheet
-        shown = self.ai_helper_shown    # what the window showed at the click (None before the first check)
+        # what the window actually rendered at the click (None before the first check / empty notice)
+        shown = self.ai_helper_shown if shown_helper is _USE_MODEL_SHOWN else shown_helper
         if s is None or self.asking_ai or await self._ai_off_after_check() or self.asking_ai:
             return
         s = self.sheet
@@ -2721,9 +2725,10 @@ class ChordsModel(ChangeNotifier):
             self._ai_done(seq)
 
     @fire
-    async def ask_check(self):
+    async def ask_check(self, *, shown_helper=_USE_MODEL_SHOWN):
         a = self.analysis
-        shown = self.ai_helper_shown    # what the window showed at the click (None before the first check)
+        # what the window actually rendered at the click (None before the first check / empty notice)
+        shown = self.ai_helper_shown if shown_helper is _USE_MODEL_SHOWN else shown_helper
         if a is None or not a.chords or self.asking_ai or await self._ai_off_after_check() or self.asking_ai:
             return
         a = self.analysis

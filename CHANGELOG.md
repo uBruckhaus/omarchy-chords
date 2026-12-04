@@ -31,6 +31,12 @@ window said the data stays here. Chords now promises nothing about where a quest
   instead of `require_local=`); `plugin_costs.py` still not shipped.
 - Unchanged: Chords' Automatic order, one request per question without a resend, no fallback to another
   helper, no `ollama.service` start.
+- Release review round 1: Enter in the Library's quick-add field only searches; its notice no longer carries
+  a direct-send "Ask AI" action (sending happens only from the **Ask AI** button right above the destination
+  and forwarding warning). `SheetPage.refresh()` now refreshes the Sheet's Ask AI popover notice, pinned
+  helper id and direct-send button sensitivity before its signature early-return, and passes the helper id
+  actually rendered in the popover as `shown_helper` so a background helper probe finishing while the menu is
+  open can never send without first rendering that helper's destination and forwarding warning.
 
 ## 1.4.9 (2026-12-04)
 

@@ -387,7 +387,8 @@ class ModelFixesTest(unittest.TestCase):
         asyncio.run(go())
 
     def test_enter_never_asks_the_ai_without_a_click(self):
-        """The quick-add field's Enter: a search (and a hint with an Ask AI action), never a request."""
+        """The quick-add field's Enter: only searches the library, with a plain notice (no direct-send
+        action button: sending happens only from the Ask AI button right above the destination + warning)."""
         async def go():
             m = self.model()
             m.services.settings.set("ai_enabled", True)
@@ -410,11 +411,117 @@ class ModelFixesTest(unittest.TestCase):
             page._ask_or_import()
             self.assertEqual(asked, [])
             self.assertEqual(m.query, "Wonderwall Oasis")
-            self.assertEqual(self.notices[-1].action, "Ask AI")
-            self.notices[-1].on_action()        # the explicit click
+            self.assertEqual(self.notices[-1].text,
+                             "Enter searches your library. To look the song up, press Ask AI.")
+            self.assertIsNone(self.notices[-1].action)
+            self.assertIsNone(self.notices[-1].on_action)
+            page._go_clicked()                   # only the Ask AI button sends
             self.assertEqual(asked, ["Wonderwall Oasis"])
-            page._go_clicked()                   # the button is a click too
-            self.assertEqual(len(asked), 2)
+        asyncio.run(go())
+
+    def test_sheet_ai_notice_updates_before_sig_return_and_pins_shown_helper(self):
+        """1.4.10 review round 1 (Low): SheetPage.refresh() updates ai_send_notice, the pinned helper id
+        and direct-send buttons before the signature early-return, and ask_tips/ask_check honour the
+        pinned shown_helper so an unrendered/stale popover can never send."""
+        from chords.ai.prompts import ChordsAi
+        from tests.ui_shell.helpers import make_analysis
+        from ui.sheet_page import SheetPage
+
+        class FakeLabel:
+            def __init__(self):
+                self.label = ""
+                self.visible = False
+
+            def set_label(self, text):
+                self.label = text
+
+            def set_visible(self, visible):
+                self.visible = bool(visible)
+
+        class FakeButton:
+            def __init__(self, sensitive=True):
+                self.sensitive = sensitive
+
+            def set_sensitive(self, sensitive):
+                self.sensitive = bool(sensitive)
+
+        async def go():
+            llama = {"id": "llama:gemma", "name": "looks local", "kind": "local", "tokens": "free", "ready": True}
+            claude = {"id": "claude", "name": "Claude Code", "kind": "agent", "tokens": "plan", "ready": True}
+            live_states = [llama]
+            sent = []
+
+            def fake_ask(helper_id, prompt, schema, task):
+                sent.append((helper_id, task))
+                if task == "beginner-tips":
+                    return '{"strumming":"D D U","transitions":[],"note":"ok"}'
+                return '{"corrections":[]}'
+
+            m = self.model()
+            m.services.settings.set("ai_enabled", True)
+            m.services.ai_helper_states = lambda: list(live_states)
+            m.services.ai = ChordsAi(
+                enabled=lambda: bool(m.services.settings.read().get("ai_enabled")),
+                helper=lambda: str(m.services.settings.read().get("ai_helper") or ""),
+                states_override=lambda: list(live_states),
+                ask_override=fake_ask,
+            )
+            await m.import_file(self.audio())
+            m.analysis = make_analysis()
+
+            # Simulate SheetPage with an open popover while refresh_ai_helpers() is still probing.
+            m.ai_helpers = None
+            m.ai_helpers_loading = True
+            page = SheetPage.__new__(SheetPage)
+            page.model = m
+            page._disposed = False
+            page.ai_send_notice = FakeLabel()
+            page._ai_tips_btn = FakeButton(True)
+            page._ai_check_btn = FakeButton(True)
+            page._ai_has_timeline = True
+            page._ai_shown_helper = None
+            page._signature = page._state_signature()
+
+            page._fill_ai_send_notice()
+            self.assertEqual(page.ai_send_notice.label, "")
+            self.assertFalse(page.ai_send_notice.visible)
+            self.assertIsNone(page._ai_shown_helper)
+            self.assertFalse(page._ai_tips_btn.sensitive)
+            self.assertFalse(page._ai_check_btn.sensitive)
+
+            # Probe finishes, populating model.ai_helpers, BEFORE page.refresh() has run:
+            # m.ai_helper_shown is now "llama:gemma", but the popover never rendered it (pinned None).
+            m.ai_helpers = [llama]
+            m.ai_helpers_loading = False
+            self.assertEqual(m.ai_helper_shown, "llama:gemma")
+            self.assertIsNone(page._ai_shown_helper)
+            await m.ask_tips(shown_helper=page._ai_shown_helper)
+            await m.ask_check(shown_helper=page._ai_shown_helper)
+            self.assertEqual(sent, [], "unrendered popover must never send even after model.ai_helpers populates")
+            if m._ai_helpers_task is not None:
+                await m._ai_helpers_task
+
+            # Same _state_signature() (ai_enabled was already True): refresh() MUST still update the
+            # popover notice, pinned helper id and button sensitivity before the sig early-return.
+            self.assertEqual(page._state_signature(), page._signature)
+            page.refresh()
+            self.assertTrue(page.ai_send_notice.visible)
+            self.assertIn("llama-server · gemma at 127.0.0.1:8080", page.ai_send_notice.label)
+            self.assertIn("may pass your question on to other services", page.ai_send_notice.label)
+            self.assertEqual(page._ai_shown_helper, "llama:gemma")
+            self.assertTrue(page._ai_tips_btn.sensitive)
+            self.assertTrue(page._ai_check_btn.sensitive)
+
+            # Stale pinned helper id (e.g. switched before refresh ran) also refuses to send.
+            await m.ask_tips(shown_helper=claude["id"])
+            self.assertEqual(sent, [], "stale pinned helper id must not send to another helper")
+            if m._ai_helpers_task is not None:
+                await m._ai_helpers_task
+
+            # Once rendered, sending with the pinned helper id succeeds for both direct sends.
+            await m.ask_tips(shown_helper=page._ai_shown_helper)
+            await m.ask_check(shown_helper=page._ai_shown_helper)
+            self.assertEqual(sent, [("llama:gemma", "beginner-tips"), ("llama:gemma", "check-detection")])
         asyncio.run(go())
 
 
