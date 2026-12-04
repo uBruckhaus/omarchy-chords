@@ -1,4 +1,4 @@
-"""The vendored plugin_ai.py and plugin_costs.py are the shared library's 1ec3e68, unchanged (1.4.9:
+"""The vendored plugin_ai.py is the shared library's 1ec3e68, unchanged (plugin_costs.py is not shipped: Chords never imports it) (1.4.9:
 the library absorbed Chords 1.4.8's local changes, so there are none left: one request per question
 without a resend, ollama.service never started, Ollama never local, no pi:<provider>/<model> ids).
 1.4.3/1.4.4 Lows: hostile inputs (malformed local replies stay AskError, a FIFO run-log lock never
@@ -25,10 +25,13 @@ HEADER = "# Vendored from ~/Projects/omarchy-plugin-ai (vendor.py): do not edit 
 class VendoredCopyTest(unittest.TestCase):
     @unittest.skipUnless((SHARED / ".git").is_dir(), "the shared plugin_ai checkout is not here")
     def test_equals_the_library(self):
-        for module in ("plugin_ai.py", "plugin_costs.py"):
+        for module in ("plugin_ai.py",):
             shared = subprocess.run(["git", "-C", str(SHARED), "show", f"{LIBRARY_COMMIT}:{module}"],
                                     capture_output=True, text=True, check=True).stdout
             self.assertEqual((ROOT / module).read_text(encoding="utf-8"), HEADER + shared, module)
+
+    def test_unused_plugin_costs_is_not_shipped(self):
+        self.assertFalse((ROOT / "plugin_costs.py").exists())
 
 
 class MalformedLocalReplyTest(unittest.TestCase):

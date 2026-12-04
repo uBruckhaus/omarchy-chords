@@ -4,7 +4,7 @@
 
 `plugin_ai.py` re-vendored from the shared library (omarchy-plugin-ai 1ec3e68) with its `vendor.py`, unchanged
 (the library absorbed Chords 1.4.8's local changes: one request per question, no `ollama.service` start).
-`plugin_costs.py` comes along (vendored too, not used by Chords). Chords keeps its own Automatic order (agents
+The library's `plugin_costs.py` is not shipped: Chords never imports it. Chords keeps its own Automatic order (agents
 first), `is_local_helper_id()`, `OLLAMA_NOTE` and `helper_runs_here()`.
 
 - **Structured output for schema questions** (`plugin_ai.py` → `_server_body()`, `_ask_server()`): a local
