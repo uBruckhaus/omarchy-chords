@@ -168,6 +168,9 @@ Everything comes with Omarchy; nothing is installed by the plugin.
   - The Ask AI page says what a question costs (an online agent's tokens or plan, or free on this PC); the
     hint can be closed or switched off. Only llama.cpp, Ollama and LM Studio count as "on this PC"; an
     agent never does, also pi or Hermes set to a local model (their settings can switch to an online model).
+    An Ollama **cloud model** (for example `gpt-oss:120b-cloud`, which the local Ollama forwards online) is
+    never used: Settings › AI lists it as not ready, and every question to an Ollama model first checks
+    with Ollama that this exact model runs on this PC.
   - It gives chords and the song's structure only, never lyrics.
   - Nothing changes until you press Apply.
 - **Speed:** analysis is pure Python. A 4-minute song takes about 35 s on a desktop Ryzen; 60 s of audio
@@ -308,9 +311,19 @@ executable binaries.
   `tcp6`); another account's listener makes it unused. Plain loopback HTTP without a proxy, one deadline per
   request (1.5 s for a probe) and a 1 MiB reply cap. Models are unloaded again only when one of Chords' own
   questions loaded them.
+- **Ollama cloud models** (`chords/ai/ask_ai.py` → `helper_states()`, `ollama_model_is_local()`,
+  `AskRunner.run()`): Ollama's daemon on `127.0.0.1:11434` can forward a prompt to a cloud model
+  (`-cloud` / `:cloud` names, `remote_model` / `remote_host` in `/api/tags` and `/api/show`). Such a model is
+  listed with `ready=False` and the note "Ollama runs this model in the cloud: Chords does not use it.", never
+  as local. Right before every question to an `ollama:<model>`, Chords asks `POST /api/show` for exactly that
+  model and sends only when the answer is HTTP 200 with its `details` and no `remote_*` field and the name
+  has no `cloud` part; anything else (also an error, a timeout or a stopped server) stops the question with
+  "… is not available" (`HelperNotLocal`) and nothing is sent. There is no confirmation path for cloud
+  models: they are refused.
 - **Service management** (`plugin_ai.py` → `_start_server()`): when you ask a local model whose server is
-  not running, `systemctl --user start --no-block llama-server.service` (port 8080) or `ollama.service`
-  (port 11434), only when that user unit exists. Nothing else is started, and a unit is never stopped.
+  not running, `systemctl --user start --no-block llama-server.service` (port 8080), only when that user
+  unit exists. Nothing else is started, and a unit is never stopped. An Ollama model is only asked while
+  Ollama runs (its `/api/show` check comes first), so `ollama.service` is not started by a question.
 - **Subprocesses** (argv lists, never a shell):
   - The engine: `python3 -I engine/main.py` (`ui/core_bridge.py` → `EngineClient.start()`), JSON lines on
     its stdin and stdout (the engine accepts request lines of at most 2 MiB, the window sends at most 64 KiB;

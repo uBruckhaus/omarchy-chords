@@ -304,7 +304,8 @@ class ChordsAiTest(TempState):
 
         states = [{"id": "claude", "kind": "agent", "ready": False, "signed_in": False},
                   {"id": "ollama:qwen3", "kind": "local", "tokens": "free", "ready": True, "signed_in": True}]
-        ai = ChordsAi(helper=lambda: "", enabled=lambda: True, runner=AskRunner(ask=fake_ask),
+        ai = ChordsAi(helper=lambda: "", enabled=lambda: True,
+                      runner=AskRunner(ask=fake_ask, ollama_check=lambda model, **_kw: model == "qwen3"),
                       states_override=lambda: states, web=True)
         ai.lookup_song(title="Test Song")
         self.assertEqual(used, [("ollama:qwen3", False)])     # the first ready one; a local LLM has no web

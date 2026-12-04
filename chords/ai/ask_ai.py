@@ -8,9 +8,14 @@ What Maprisma Chords does itself and this port leaves to ``plugin_ai``:
   server Chords talks to itself is "local", ``is_local_helper_id``) and the local LLMs: llama-server
   ``:8080`` (``llama:<model>``), Ollama ``:11434`` (``ollama:<model>``) and LM Studio ``:1234``
   (``lmstudio:<model>``), loopback only and only when the listening socket belongs to this user or a
-  system service. Sign-in is recognised per helper as in the Dart ``helperStates``. The one to use is
-  chosen in Settings › AI (``ai_helper``; '' = the first ready agent, else the first ready local LLM; a
-  chosen helper that is not ready is never replaced by another one: ``HelperUnavailable``).
+  system service. Ollama can also run a cloud model through the local daemon (``…-cloud`` / ``:cloud``,
+  ``remote_host``/``remote_model`` in its model list): such a model is listed as not ready with
+  ``OLLAMA_CLOUD_NOTE`` (``helper_states``), and before every Ask to an ``ollama:<model>``
+  ``AskRunner.run`` checks the exact model with ``/api/show`` (``ollama_model_is_local``); anything
+  not shown to run on this PC is refused (``HelperNotLocal``), never sent. Sign-in is recognised per
+  helper as in the Dart ``helperStates``. The one to use is chosen in Settings › AI (``ai_helper``;
+  '' = the first ready agent, else the first ready local LLM; a chosen helper that is not ready is
+  never replaced by another one: ``HelperUnavailable``).
 - Running (``AskRunner``): ``plugin_ai.ask`` builds the argv (no shell, no tools: Claude Code
   ``--tools ""``, Codex read-only without shell/web, pi ``--no-tools`` …), gives the helper a minimal
   environment with only its own key, bounds output and time, talks to local servers over loopback
@@ -47,8 +52,9 @@ if _ROOT not in sys.path:
 import plugin_ai  # noqa: E402  (vendored at the plugin root; never edited here)
 
 __all__ = [
-    "ASK_TIMEOUT", "MAX_ANSWER_BYTES", "PLUGIN", "AskError", "HelperUnavailable", "HelperChanged", "AskRunner", "helper_states",
-    "choose_helper", "can_search_web", "helper_for", "run_in_background",
+    "ASK_TIMEOUT", "MAX_ANSWER_BYTES", "PLUGIN", "AskError", "HelperUnavailable", "HelperChanged", "HelperNotLocal",
+    "AskRunner", "helper_states", "choose_helper", "can_search_web", "helper_for", "run_in_background",
+    "ollama_model_is_local",
 ]
 
 ASK_TIMEOUT = 240.0
@@ -74,6 +80,12 @@ class HelperUnavailable(AskError):
     def __init__(self, name: str):
         super().__init__(f"{name} is not available")
         self.unavailable_helper = name
+
+
+class HelperNotLocal(HelperUnavailable):
+    """An ``ollama:<model>`` that Ollama does not show to run on this PC (a cloud model through the
+    local daemon, or an answer that does not say): nothing is sent. Shown like ``HelperUnavailable``,
+    and the window checks the helpers again (Settings › AI then lists it with ``OLLAMA_CLOUD_NOTE``)."""
 
 
 class HelperChanged(AskError):
@@ -120,14 +132,79 @@ def is_local_helper_id(helper_id: str) -> bool:
     return isinstance(helper_id, str) and helper_id.startswith(LOCAL_SERVER_PREFIXES)
 
 
+# --- Ollama cloud models ------------------------------------------------------------------------------
+# Ollama's daemon on 127.0.0.1:11434 also runs cloud models ("gpt-oss:120b-cloud", "glm-4.6:cloud", or
+# a model made FROM one): the question then leaves this PC through the local daemon. Ollama marks them
+# with remote_model / remote_host in /api/tags and /api/show. Chords only uses an Ollama model that
+# /api/show describes as a model on this PC; everything else is never sent (no other confirmation path).
+
+OLLAMA_PORT = plugin_ai.LOCAL_PORTS["ollama"]
+OLLAMA_SHOW_TIMEOUT = 5.0
+OLLAMA_CLOUD_NOTE = "Ollama runs this model in the cloud: Chords does not use it."
+_CLOUD_NAME = re.compile(r"(?:^|[-_.:/@])cloud(?:[-_.:/@]|$)", re.IGNORECASE)
+
+
+def _remote(entry) -> bool:
+    """A model entry of Ollama that names a remote model or host (remote_model, remote_host …)."""
+    return isinstance(entry, dict) and any(str(k).lower().startswith("remote") and v not in (None, "", {}, [])
+                                           for k, v in entry.items())
+
+
+def ollama_cloud_name(model) -> bool:
+    """Whether an Ollama model name is a cloud one by its name ("…-cloud", ":cloud" …)."""
+    return not isinstance(model, str) or bool(_CLOUD_NAME.search(model))
+
+
+def ollama_cloud_models(http: Callable | None = None) -> set[str]:
+    """The names Ollama's model list (/api/tags) marks as remote; empty when it can not be read (the
+    send-time check ``ollama_model_is_local`` still refuses them)."""
+    try:
+        code, data = (http or plugin_ai.local_http)("GET", OLLAMA_PORT, "/api/tags")
+    except Exception:  # noqa: BLE001 - no list: the name rule and the check before sending remain
+        return set()
+    models = data.get("models") if code < 300 and isinstance(data, dict) else None
+    out = set()
+    for item in models if isinstance(models, list) else ():
+        if _remote(item):
+            out.update(str(item.get(k)).strip() for k in ("name", "model") if isinstance(item.get(k), str))
+    return out
+
+
+def ollama_model_is_local(model: str, *, http: Callable | None = None, cancel=None) -> bool:
+    """True only when Ollama's /api/show for exactly this model describes a model on this PC: not a
+    cloud name, a 200 answer with its ``details``, and no remote_model / remote_host. Any error, other
+    status or odd answer is False (fail closed)."""
+    if not isinstance(model, str) or not model.strip() or ollama_cloud_name(model):
+        return False
+    try:
+        code, data = (http or plugin_ai.local_http)("POST", OLLAMA_PORT, "/api/show", {"model": model},
+                                                    timeout=OLLAMA_SHOW_TIMEOUT, cancel=cancel)
+    except Exception:  # noqa: BLE001 - could not check: not local
+        return False
+    if code != 200 or not isinstance(data, dict) or not isinstance(data.get("details"), dict):
+        return False
+    return not _remote(data) and not _remote(data.get("details"))
+
+
+def _not_local_state(state: dict) -> None:
+    """An ``ollama:<model>`` that runs in the cloud: listed, never ready, never "on this PC"."""
+    state.update(kind="cloud", tokens="plan", ready=False, signed_in=False, local=False, web=False,
+                 note=OLLAMA_CLOUD_NOTE)
+
+
 def helper_states(home: str | None = None, env: dict | None = None, probe_local: bool = True) -> list[dict]:
     """Every helper ``plugin_ai`` finds on this PC, as dicts: id, name, kind ("agent"/"local"),
     tokens ("plan"/"free"), ready, note, web, login, verified, plus the Dart ``helperStates`` keys
     installed, signed_in (= ready) and local (no tokens). Agents first, then local LLMs. Local is
     ``is_local_helper_id`` only: an agent (also ``pi:<provider>/<model>``) is kind "agent" with tokens
-    "plan", so the id the window showed also says whether it was shown as local."""
+    "plan", so the id the window showed also says whether it was shown as local. An Ollama model that
+    runs in the cloud (by its name or Ollama's /api/tags) is kind "cloud", never ready or local, with
+    ``OLLAMA_CLOUD_NOTE``."""
     out = []
-    for h in plugin_ai.helpers(home=home, env=env, probe_local=probe_local):
+    found = plugin_ai.helpers(home=home, env=env, probe_local=probe_local)
+    has_ollama = any(h.id.startswith("ollama:") and len(h.id) > len("ollama:") for h in found)
+    cloud = ollama_cloud_models() if has_ollama and probe_local else set()
+    for h in found:
         state = h.as_dict()
         local = is_local_helper_id(h.id)
         if not local:
@@ -136,6 +213,9 @@ def helper_states(home: str | None = None, env: dict | None = None, probe_local:
             note = str(state.get("note") or "").replace("Its model runs on this PC.", "")
             state["note"] = " ".join(re.sub(r"^Local model \(([^)]*)\) through pi\.", r"pi profile (\1).", note).split())
         state.update(installed=True, signed_in=h.ready, local=local)
+        model = h.id[len("ollama:"):] if h.id.startswith("ollama:") else None
+        if model and (ollama_cloud_name(model) or model in cloud):
+            _not_local_state(state)
         out.append(state)
     return out
 
@@ -168,11 +248,13 @@ class AskRunner:
     it as soon as it starts; a cancel never reaches a later Ask beyond that.
 
     ``ask`` (tests): a callable with ``plugin_ai.ask``'s signature used instead of it.
+    ``ollama_check`` (tests): ``ollama_model_is_local``'s signature, asked before every ``ollama:`` Ask.
     """
 
     def __init__(self, ask: Callable | None = None, timeout: float = ASK_TIMEOUT,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, ollama_check: Callable | None = None):
         self._ask = ask or plugin_ai.ask
+        self._ollama_check = ollama_check or ollama_model_is_local
         self.timeout = timeout
         self._clock = clock
         self._lock = threading.Lock()
@@ -223,10 +305,18 @@ class AskRunner:
 
     def run(self, helper_id: str, prompt: str, schema: dict | None, *, task: str, web: bool = False,
             result_of: Callable[[str], object] | None = None) -> str:
-        """The helper's answer text (raises AskError; an error of ``result_of`` is raised as it is)."""
+        """The helper's answer text (raises AskError; an error of ``result_of`` is raised as it is).
+        An ``ollama:<model>`` is only asked when Ollama shows that exact model to run on this PC
+        (``ollama_model_is_local``, right before sending); else ``HelperNotLocal`` and nothing is sent."""
         with self.session() as cancel:
             if cancel.is_set():
                 raise AskError("cancelled")
+            if isinstance(helper_id, str) and helper_id.startswith("ollama:"):
+                model = helper_id[len("ollama:"):]
+                if not self._ollama_check(model, cancel=cancel):
+                    if cancel.is_set():
+                        raise AskError("cancelled")
+                    raise HelperNotLocal(f"Ollama · {model}")
             answer_errors: list[BaseException] = []
 
             def checked(answer):  # an answer that does not hold up keeps its own error (FormatError)

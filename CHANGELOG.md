@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.4.7 (2026-12-04)
+
+Marketplace review (#16363, 2026-12-04), Medium: Ollama cloud models were shown as on-device.
+
+- **An Ollama cloud model is never used and never shown as "on this PC"** (`chords/ai/ask_ai.py`):
+  Ollama's local daemon can forward a prompt to a cloud model (`gpt-oss:120b-cloud`, `glm-4.6:cloud`, or a
+  model made from one; `remote_model` / `remote_host` in `/api/tags` and `/api/show`).
+  - `helper_states()` lists such a model as kind "cloud", not ready and not local, with the note "Ollama
+    runs this model in the cloud: Chords does not use it." (all 8 languages), so it is never offered,
+    never picked by Automatic, and a saved choice of it stops with "… is not available".
+  - `AskRunner.run()` checks every `ollama:<model>` right before sending: `ollama_model_is_local()` asks
+    `POST /api/show` for exactly that model and accepts only HTTP 200 with `details` and no `remote_*`
+    field, for a name without a `cloud` part. Anything else (an error, a timeout, a stopped server, an odd
+    answer) raises `HelperNotLocal` and nothing is sent. There is no confirmation path for cloud models.
+- Translations regenerated with `tools/gen_translations.py` (also picks up Maprisma Chords 1.7.6's
+  "Search YouTube" wording; the unused "Find videos & streams" entry is gone).
+
 ## 1.4.6 (2026-12-04)
 
 Leftover Lows of the 1.4.5 agy reviews, and Maprisma Chords 1.7.5's helper rule:

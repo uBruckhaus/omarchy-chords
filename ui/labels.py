@@ -173,6 +173,7 @@ HELPER_NOTES = (
     "Every tool denied.",
     "No tools, MCP servers, extensions or project files.",
     "Its model runs on this PC.",
+    "Ollama runs this model in the cloud: Chords does not use it.",
     "Not tried with Ask AI yet.",
     "Not signed in.",
 )
