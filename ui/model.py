@@ -721,8 +721,9 @@ class ChordsModel(ChangeNotifier):
 
     @property
     def ai_ready_helpers(self) -> list[dict]:
-        """The helpers (agents, local LLMs) that can answer now, in plugin_ai's order."""
-        return [h for h in (self.ai_helpers or []) if h.get("ready", True)]
+        """The helpers (agents, local LLMs, Ollama) that can answer now, in Automatic's order
+        (``ask_ai.automatic_order``)."""
+        return [h for h in core.automatic_order(self.ai_helpers or []) if core.helper_ready(h)]
 
     @property
     def ai_auto(self) -> bool:
@@ -758,15 +759,15 @@ class ChordsModel(ChangeNotifier):
     @property
     def ai_helper_in_use(self) -> dict | None:
         """The helper Ask AI will use: the chosen one while it is ready (None while it is not: no switch
-        to another helper), with Automatic agents first, then local LLMs."""
+        to another helper); Automatic: ``ask_ai.automatic_helper`` (agents, then llama-server / LM Studio,
+        Ollama last), the same pick ``ChordsAi`` makes when the question is sent."""
         ready = self.ai_ready_helpers
         if not ready:
             return None
         chosen = self.ai_helper_choice
         if chosen:
             return next((h for h in ready if h.get("id") == chosen), None)
-        agents = [h for h in ready if h.get("kind", "agent") != "local"]
-        return (agents or ready)[0]
+        return core.automatic_helper(ready)
 
     @property
     def ai_helper_shown(self) -> str | None:

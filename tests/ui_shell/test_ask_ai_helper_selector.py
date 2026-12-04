@@ -119,8 +119,10 @@ class AskAiHelperSelectorTest(unittest.TestCase):
             self.assertEqual(dd.get_name(), "ask-ai-helper-select")
             self.assertEqual(
                 dd.values,
-                ["", "claude", "codex", "gemini", "pi", "ollama:qwen3", "llama:gemma3", "lmstudio:mistral",
-                 "pi:ollama/qwen3"],
+                # 1.4.8: Automatic's order (ask_ai.automatic_order): agents (pi:… is one, whatever its
+                # dict says), then llama.cpp / LM Studio, Ollama last
+                ["", "claude", "codex", "gemini", "pi", "pi:ollama/qwen3", "llama:gemma3", "lmstudio:mistral",
+                 "ollama:qwen3"],
             )
             self.assertEqual(
                 _dropdown_strings(dd),
@@ -130,10 +132,10 @@ class AskAiHelperSelectorTest(unittest.TestCase):
                     "Codex",
                     "Gemini",
                     "pi",
-                    "Ollama · qwen3",              # 1.4.8: Ollama is never labelled local
+                    "pi · qwen3",                  # an agent, whatever its state dict says
                     "llama.cpp · gemma3 (Local)",
                     "LM Studio · mistral (Local)",
-                    "pi · qwen3",                  # an agent, whatever its state dict says
+                    "Ollama · qwen3",              # 1.4.8: Ollama is never labelled local
                 ],
             )
             self.assertEqual(dd.get_selected(), 0)
@@ -220,7 +222,7 @@ class AskAiHelperSelectorTest(unittest.TestCase):
                 await asyncio.sleep(0.02)
                 if "ollama:qwen3" in dd.values:
                     break
-            self.assertEqual(dd.values, ["", "claude", "ollama:qwen3", "llama:gemma3", "lmstudio:mistral"])
+            self.assertEqual(dd.values, ["", "claude", "llama:gemma3", "lmstudio:mistral", "ollama:qwen3"])
 
         self.run_app(check, helpers=[CLAUDE])
 

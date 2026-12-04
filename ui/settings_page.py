@@ -310,8 +310,8 @@ class ChordsSettingsPage:
                            "Off: nothing is sent anywhere.") if auto else
                         tr("Song look-ups, chord checks, tips and the practice coach through an AI agent or a local "
                            "LLM on this PC. Off: nothing is sent anywhere.")))
-        everything = list(self._helpers or [])
-        ready = [h for h in everything if h.get("ready", True)]
+        everything = core.automatic_order(self._helpers or [])   # the order "The first one that is ready" means
+        ready = [h for h in everything if core.helper_ready(h)]
         saved = self.model.ai_helper_choice           # a legacy "shared" is Automatic
         choices = [("", tr("The first one that is ready"))] + [(h["id"], h["name"]) for h in ready]
         if saved and all(c[0] != saved for c in choices):
@@ -324,7 +324,7 @@ class ChordsSettingsPage:
                         tr("Choose which AI agent or local LLM Ask AI uses for song lookup, chord checks and practice "
                            "coaching.")))
         names = [h["name"] for h in ready]
-        waiting = [h["name"] for h in everything if not h.get("ready", True)]
+        waiting = [h["name"] for h in everything if not core.helper_ready(h)]
         status = tr("Checking available agents and local LLMs…") if self._loading else (
             tr("No signed-in AI agent or running local LLM found. Sign in to an agent or start a local LLM server.")
             if not names else trf("Ready: {0}", [", ".join(names)]))
@@ -357,7 +357,7 @@ class ChordsSettingsPage:
         for h in helpers[:24]:
             name = str(h.get("name") or h.get("id") or "")[:80]
             note = helper_note(h.get("note") or "")
-            ready = h.get("ready", True) is not False
+            ready = core.helper_ready(h)
             line = Gtk.Box(spacing=AppSpace.sm)
             dot = label("●" if ready else "○", "chords-good chords-small" if ready else "chords-dim chords-small")
             dot.set_valign(Gtk.Align.START)

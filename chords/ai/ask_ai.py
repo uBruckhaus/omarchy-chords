@@ -10,11 +10,12 @@ What Maprisma Chords does itself and this port leaves to ``plugin_ai``:
   this user or a system service. Only llama-server and LM Studio count as "local"
   (``is_local_helper_id``). Ollama does not: its daemon can forward a question to a cloud model, and
   nothing in its chat request can bind the send to a model checked on this PC, so an ``ollama:<model>``
-  is listed and labelled like an agent (``OLLAMA_NOTE``). On top of that, best effort and no promise,
+  is its own non-local tier, last in Automatic (``OLLAMA_NOTE``). On top of that, best effort and no promise,
   Chords skips Ollama models Ollama reports as cloud ones (``OLLAMA_CLOUD_NOTE`` in ``helper_states``,
   ``ollama_model_is_local`` before every Ask: ``HelperNotLocal``). Sign-in is recognised per
   helper as in the Dart ``helperStates``. The one to use is chosen in Settings › AI (``ai_helper``;
-  '' = the first ready agent, else the first ready local LLM; a chosen helper that is not ready is
+  '' = Automatic, ``automatic_helper``: the first ready agent, else llama-server / LM Studio, else Ollama;
+  a chosen helper that is not ready is
   never replaced by another one: ``HelperUnavailable``).
 - Running (``AskRunner``): ``plugin_ai.ask`` builds the argv (no shell, no tools: Claude Code
   ``--tools ""``, Codex read-only without shell/web, pi ``--no-tools`` …), gives the helper a minimal
@@ -54,7 +55,8 @@ import plugin_ai  # noqa: E402  (vendored at the plugin root; never edited here)
 __all__ = [
     "ASK_TIMEOUT", "MAX_ANSWER_BYTES", "PLUGIN", "AskError", "HelperUnavailable", "HelperChanged", "HelperNotLocal",
     "AskRunner", "helper_states", "choose_helper", "can_search_web", "helper_for", "run_in_background",
-    "ollama_model_is_local", "is_local_helper_id", "is_ollama_id", "OLLAMA_NOTE",
+    "ollama_model_is_local", "is_local_helper_id", "is_ollama_id", "OLLAMA_NOTE", "helper_tier", "helper_ready",
+    "automatic_order", "automatic_helper",
 ]
 
 ASK_TIMEOUT = 240.0
@@ -136,8 +138,39 @@ def is_local_helper_id(helper_id: str) -> bool:
 
 
 def is_ollama_id(helper_id) -> bool:
-    """An ``ollama:`` helper id (listed and labelled like an agent, never as local)."""
+    """An ``ollama:`` helper id (its own tier, never local)."""
     return isinstance(helper_id, str) and helper_id.startswith("ollama:")
+
+
+# --- Automatic: one order for every place that picks or lists helpers ----------------------------------
+# Signed-in agents first, then the strictly local servers (llama-server, LM Studio), Ollama last (it can
+# forward a question to a cloud model): Automatic only reaches Ollama when no local server is ready.
+# helper_states() lists in this order; choose_helper(), ChordsAi._resolve_helper() and the window
+# (ui/model.py ai_helper_in_use, ui/ask_ai_page.py) all pick through automatic_helper(), so what the
+# window shows is what a question is sent to.
+
+def helper_tier(state) -> int:
+    """0 agent, 1 local server (``llama:`` / ``lmstudio:``), 2 Ollama: by the id, whatever the dict says."""
+    hid = state.get("id") if isinstance(state, dict) else None
+    if is_ollama_id(hid):
+        return 2
+    return 1 if is_local_helper_id(hid) else 0
+
+
+def helper_ready(state) -> bool:
+    """Whether a helper state can answer now (``ready``, else ``signed_in``; missing: no)."""
+    return isinstance(state, dict) and state.get("ready", state.get("signed_in")) is True
+
+
+def automatic_order(states) -> list[dict]:
+    """The helper states (dicts with a str id) in Automatic's order; stable within a tier."""
+    return sorted((s for s in states or () if isinstance(s, dict) and isinstance(s.get("id"), str)),
+                  key=helper_tier)
+
+
+def automatic_helper(states) -> dict | None:
+    """The helper Automatic uses: the first ready one in ``automatic_order``; None when none is ready."""
+    return next((s for s in automatic_order(states) if helper_ready(s)), None)
 
 
 # --- Ollama cloud models ------------------------------------------------------------------------------
@@ -209,15 +242,16 @@ def _not_local_state(state: dict, kind: str = "cloud", note: str = OLLAMA_CLOUD_
 
 
 def helper_states(home: str | None = None, env: dict | None = None, probe_local: bool = True) -> list[dict]:
-    """Every helper ``plugin_ai`` finds on this PC, as dicts: id, name, kind ("agent"/"local"),
+    """Every helper ``plugin_ai`` finds on this PC, as dicts: id, name, kind ("agent"/"local"/"ollama"),
     tokens ("plan"/"free"), ready, note, web, login, verified, plus the Dart ``helperStates`` keys
-    installed, signed_in (= ready) and local (no tokens). Agents first, then local LLMs. Local is
-    ``is_local_helper_id`` only: an agent (also ``pi:<provider>/<model>``) and every Ollama entry are
-    kind "agent" with tokens "plan", so the id the window showed also says whether it was shown as
-    local. An Ollama model gets ``OLLAMA_NOTE`` instead of plugin_ai's "nothing leaves this PC"; one
-    that runs in the cloud (by its name or Ollama's /api/tags) is kind "cloud", never ready, with
-    ``OLLAMA_CLOUD_NOTE``; when /api/tags can not be read, every Ollama model is kind "unchecked", not
-    ready (``OLLAMA_UNCHECKED_NOTE``)."""
+    installed, signed_in (= ready) and local (no tokens). In ``automatic_order``: agents, then
+    llama-server / LM Studio, then Ollama. Local is ``is_local_helper_id`` only: an agent (also
+    ``pi:<provider>/<model>``) is kind "agent", an Ollama entry kind "ollama", both with tokens "plan"
+    and local False, so the id the window showed also says whether it was shown as local. An Ollama
+    model gets ``OLLAMA_NOTE`` instead of plugin_ai's "nothing leaves this PC"; one that runs in the
+    cloud (by its name or Ollama's /api/tags) is kind "cloud", never ready, with ``OLLAMA_CLOUD_NOTE``;
+    when /api/tags can not be read, every Ollama model is kind "unchecked", not ready
+    (``OLLAMA_UNCHECKED_NOTE``)."""
     out = []
     found = plugin_ai.helpers(home=home, env=env, probe_local=probe_local)
     has_ollama = any(h.id.startswith("ollama:") and len(h.id) > len("ollama:") for h in found)
@@ -226,7 +260,7 @@ def helper_states(home: str | None = None, env: dict | None = None, probe_local:
         state = h.as_dict()
         local = is_local_helper_id(h.id)
         if not local:
-            state.update(kind="agent", tokens="plan")
+            state.update(kind="ollama" if is_ollama_id(h.id) else "agent", tokens="plan")
             # plugin_ai still words pi/Hermes local models as "on this PC"; for Chords they are agents
             note = str(state.get("note") or "").replace("Its model runs on this PC.", "")
             state["note"] = " ".join(re.sub(r"^Local model \(([^)]*)\) through pi\.", r"pi profile (\1).", note).split())
@@ -239,22 +273,20 @@ def helper_states(home: str | None = None, env: dict | None = None, probe_local:
         elif model:
             state["note"] = OLLAMA_NOTE          # never plugin_ai's "no tokens, nothing leaves this PC"
         out.append(state)
-    return out
+    return automatic_order(out)
 
 
 def choose_helper(preferred: str = "", states: list[dict] | None = None) -> str | None:
     """The preferred helper when it is ready (None when it is not: no switch to another helper), with
-    no preference the first ready agent, else the first ready local LLM (``plugin_ai.choose_helper``
-    over ``states``, default ``helper_states()``)."""
+    no preference ``automatic_helper`` over ``states`` (default ``helper_states()``): the first ready
+    agent, else llama-server / LM Studio, else Ollama."""
     states = helper_states() if states is None else states
     preferred = (preferred or "").strip()
     if preferred and preferred != "shared":    # the user's choice or nothing: never another helper
-        return preferred if any(isinstance(s, dict) and s.get("id") == preferred
-                                and s.get("ready", s.get("signed_in")) is True for s in states) else None
-    found = [plugin_ai.Helper(str(s.get("id")), str(s.get("name") or s.get("id")), str(s.get("kind") or "agent"),
-                              str(s.get("tokens") or "plan"), s.get("ready", s.get("signed_in")) is True)
-             for s in states if isinstance(s, dict) and isinstance(s.get("id"), str)]
-    return plugin_ai.choose_helper((preferred or "").strip(), found=found)
+        return preferred if any(isinstance(s, dict) and s.get("id") == preferred and helper_ready(s)
+                                for s in states) else None
+    chosen = automatic_helper(states)
+    return chosen["id"] if chosen else None
 
 
 # A cancel() that arrives while no Ask runs yet (the UI scheduled one on a worker thread that has not
@@ -332,7 +364,7 @@ class AskRunner:
         sends a local server's request once, also on 503). An ``ollama:<model>`` is only asked when Ollama
         shows that exact model to run on this PC (``ollama_model_is_local``, right before sending); else
         ``HelperNotLocal`` and nothing is sent. That check is best effort, not a "stays local" promise:
-        Ollama models are labelled like agents (``OLLAMA_NOTE``)."""
+        Ollama models are never labelled local (``OLLAMA_NOTE``)."""
         with self.session() as cancel:
             if cancel.is_set():
                 raise AskError("cancelled")

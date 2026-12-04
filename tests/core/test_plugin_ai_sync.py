@@ -1,5 +1,5 @@
 """1.4.3/1.4.4 Lows: the vendored plugin_ai.py is the shared library's 1f1692f (1.4.8: plus one local
-change, _ask_server() sends once without the 503 resend loop; 1.4.3: e807040,
+changes, _ask_server() sends once without the 503 resend loop and never starts ollama.service; 1.4.3: e807040,
 malformed local replies stay AskError, a FIFO run-log lock never blocks, …; 1.4.4: first_json()
 bounded, RecursionError is no answer); hostile inputs from those changes, run against Chords' own
 copy."""
@@ -19,7 +19,8 @@ import plugin_ai
 ROOT = Path(__file__).resolve().parents[2]
 SHARED = Path("/mnt/Data/Projects/omarchy-plugin-ai")
 HEADER = ("# Vendored from ~/Projects/omarchy-plugin-ai (vendor.py): do not edit here.\n"
-          "# Chords 1.4.8 (review #16363): _ask_server() sends once, without the 503 resend loop.\n")
+          "# Chords 1.4.8 (review #16363): _ask_server() sends once, without the 503 resend loop, and never\n"
+          "# starts ollama.service (_prepare_local(start=False)).\n")
 # 1.4.8: the one local change until the shared library has it: one request, never a resend.
 RESEND_LOOP = """    deadline = time.monotonic() + timeout
     before = _prepare_local(local, env, stopped)
@@ -35,7 +36,8 @@ RESEND_LOOP = """    deadline = time.monotonic() + timeout
     finally:
         _remember(local, before)
 """
-ONE_SEND = """    before = _prepare_local(local, env, stopped)
+ONE_SEND = """    # A direct Ollama question never starts ollama.service: Ollama that is down is an error (Chords 1.4.8)
+    before = _prepare_local(local, env, stopped, start=kind != "ollama")
     try:
         # Exactly one request: a failure (also 503 "still loading") is an error, never a second send.
         code, data = local_http("POST", port, path, body, timeout=timeout, cancel=stopped)
@@ -45,15 +47,40 @@ ONE_SEND = """    before = _prepare_local(local, env, stopped)
         raise AskError(f"{LOCAL_NAMES[kind]} is still loading the model: ask again in a moment")
 """
 
+PREPARE_OLD = """def _prepare_local(m: LocalModel, env: dict, stopped) -> bool | None:
+    \"\"\"Make sure the model's server listens (starting its unit if needed); whether the model was
+    loaded before (False: this ask loads it).\"\"\"
+    trusted, kind = port_is_trusted(m.port), _kind_of_port(m.port)
+    if trusted is False:
+        raise AskError(f"port {m.port} is not your model server")
+    if trusted:
+        return _loaded(kind, m.port, m.model) if kind else None
+    if kind is None:
+        raise AskError(f"the local model server ({m.provider}) is not running")
+"""
+PREPARE_NEW = """def _prepare_local(m: LocalModel, env: dict, stopped, start: bool = True) -> bool | None:
+    \"\"\"Make sure the model's server listens (starting its unit if needed; start=False: never, a server
+    that is down is an error); whether the model was loaded before (False: this ask loads it).\"\"\"
+    trusted, kind = port_is_trusted(m.port), _kind_of_port(m.port)
+    if trusted is False:
+        raise AskError(f"port {m.port} is not your model server")
+    if trusted:
+        return _loaded(kind, m.port, m.model) if kind else None
+    if kind is None or not start:
+        raise AskError(f"{LOCAL_NAMES.get(kind) or f'the local model server ({m.provider})'} is not running")
+"""
+LOCAL_CHANGES = ((RESEND_LOOP, ONE_SEND), (PREPARE_OLD, PREPARE_NEW))
+
 
 class VendoredCopyTest(unittest.TestCase):
     @unittest.skipUnless((SHARED / ".git").is_dir(), "the shared plugin_ai checkout is not here")
     def test_same_as_shared_1f1692f(self):
         shared = subprocess.run(["git", "-C", str(SHARED), "show", "1f1692f:plugin_ai.py"], capture_output=True,
                                 text=True, check=True).stdout
-        self.assertEqual(shared.count(RESEND_LOOP), 1)
-        self.assertEqual((ROOT / "plugin_ai.py").read_text(encoding="utf-8"),
-                         HEADER + shared.replace(RESEND_LOOP, ONE_SEND))
+        for old, new in LOCAL_CHANGES:
+            self.assertEqual(shared.count(old), 1)
+            shared = shared.replace(old, new)
+        self.assertEqual((ROOT / "plugin_ai.py").read_text(encoding="utf-8"), HEADER + shared)
 
 
 class MalformedLocalReplyTest(unittest.TestCase):

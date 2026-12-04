@@ -7,6 +7,10 @@ but the chat request names the model only and was resent while Ollama answered 5
   ``OLLAMA_NOTE`` instead of plugin_ai's "nothing leaves this PC"); llama.cpp and LM Studio still are.
 - ``ui.labels.helper_runs_here``: decided by the helper id, so no state dict can label Ollama local.
 - ``AskRunner.run`` passes an Ask on to ``plugin_ai.ask`` once and raises its failure as it is.
+- Round 1 of the pre-publish review: Ollama has its own tier ("ollama"), Automatic orders agents, then
+  llama.cpp / LM Studio, then Ollama (``automatic_order`` / ``automatic_helper``, used by
+  ``helper_states``, ``choose_helper`` and ``ChordsAi``), and a direct Ollama question never starts
+  ollama.service (``_prepare_local(start=False)``).
 
 Runs without a display and without a model server."""
 from __future__ import annotations
@@ -27,7 +31,7 @@ class OneRequestTest(unittest.TestCase):
             calls.append((method, port, path, body))
             return replies.pop(0)
         with mock.patch.object(plugin_ai, "local_http", http), \
-                mock.patch.object(plugin_ai, "_prepare_local", lambda *_a: True), \
+                mock.patch.object(plugin_ai, "_prepare_local", lambda *_a, **_kw: True), \
                 mock.patch.object(plugin_ai, "_remember", lambda *_a: None):
             try:
                 return plugin_ai._ask_server(kind, "qwen3", "Which key?", None, 30, lambda: False, {}), calls
@@ -52,6 +56,23 @@ class OneRequestTest(unittest.TestCase):
         answer, calls = self.send("ollama", [(200, {"message": {"content": "G major"}})])
         self.assertEqual(answer[0], "G major")
         self.assertEqual([c[2] for c in calls], ["/api/chat"])
+
+    def test_a_direct_ollama_question_never_starts_ollama(self):
+        started = []
+        with mock.patch.object(plugin_ai, "port_is_trusted", lambda *_a, **_kw: None), \
+                mock.patch.object(plugin_ai, "_start_server", lambda kind, *_a: started.append(kind)), \
+                mock.patch.object(plugin_ai, "local_http", lambda *_a, **_kw: self.fail("sent")):
+            with self.assertRaises(plugin_ai.AskError) as caught:
+                plugin_ai._ask_server("ollama", "qwen3", "Which key?", None, 30, lambda: False, {})
+            self.assertEqual(str(caught.exception), "Ollama is not running")
+            self.assertEqual(started, [])
+            # llama-server is still started through its user unit (and the ask goes on from there)
+            with mock.patch.object(plugin_ai, "_loaded", lambda *_a: False):
+                try:
+                    plugin_ai._prepare_local(plugin_ai.LocalModel("llama", "g", "127.0.0.1", 8080), {}, lambda: False)
+                except plugin_ai.AskError:
+                    pass
+            self.assertEqual(started, ["llama"])
 
     def test_runner_never_asks_twice(self):
         asked = []
@@ -84,13 +105,28 @@ class OllamaIsNotLocalTest(unittest.TestCase):
                 mock.patch.object(ask_ai, "ollama_cloud_models", lambda: set()):
             states = {s["id"]: s for s in ask_ai.helper_states()}
         s = states["ollama:qwen3"]
-        self.assertEqual((s["kind"], s["tokens"], s["local"], s["ready"]), ("agent", "plan", False, True))
+        self.assertEqual((s["kind"], s["tokens"], s["local"], s["ready"]), ("ollama", "plan", False, True))
         self.assertEqual(s["note"], ask_ai.OLLAMA_NOTE)
         self.assertNotIn("this PC", s["note"])
-        self.assertEqual((states["ollama:"]["kind"], states["ollama:"]["local"]), ("agent", False))
+        self.assertEqual((states["ollama:"]["kind"], states["ollama:"]["local"]), ("ollama", False))
         self.assertEqual((states["llama:gemma"]["kind"], states["llama:gemma"]["local"]), ("local", True))
-        # Automatic: Ollama is not picked as "the local LLM" any more; it counts with the agents
-        self.assertEqual(ask_ai.choose_helper("", list(states.values())), "ollama:qwen3")
+        # Automatic: a ready local server comes before Ollama, and helper_states lists in that order
+        self.assertEqual(ask_ai.choose_helper("", list(states.values())), "llama:gemma")
+        self.assertEqual(list(states), ["llama:gemma", "ollama:qwen3", "ollama:"])
+
+    def test_automatic_order(self):
+        def st(hid, ready=True):
+            return {"id": hid, "ready": ready, "signed_in": ready}
+        states = [st("ollama:q"), st("llama:g"), st("claude"), st("lmstudio:m")]
+        self.assertEqual([s["id"] for s in ask_ai.automatic_order(states)],
+                         ["claude", "llama:g", "lmstudio:m", "ollama:q"])
+        self.assertEqual(ask_ai.automatic_helper(states)["id"], "claude")
+        self.assertEqual(ask_ai.automatic_helper([st("ollama:q"), st("lmstudio:m")])["id"], "lmstudio:m")
+        self.assertEqual(ask_ai.automatic_helper([st("ollama:q"), st("llama:g", False)])["id"], "ollama:q")
+        self.assertIsNone(ask_ai.automatic_helper([st("llama:g", False)]))
+        # a dict that calls Ollama "local" is still the last tier
+        self.assertEqual(ask_ai.automatic_helper([{"id": "ollama:q", "kind": "local", "ready": True},
+                                                  st("llama:g")])["id"], "llama:g")
 
     def test_window_never_labels_ollama_local(self):
         from ui.labels import helper_is_ollama, helper_runs_here

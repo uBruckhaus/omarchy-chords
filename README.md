@@ -163,15 +163,16 @@ Everything comes with Omarchy; nothing is installed by the plugin.
   **automatic**: on as soon as one of them is ready, until you switch it off in Settings › AI (your choice is
   kept). Settings › AI lists what was found, with what each helper may do, and lets you pick one; the Ask AI
   page has the same choice as a **Helper** drop-down (Automatic, each ready agent, each local LLM) with a
-  Refresh button.
+  Refresh button. Automatic takes the first ready one in this order: signed-in agents, then llama.cpp and
+  LM Studio, then Ollama (only when no agent and no local server is ready); both lists show that order.
   - Nothing is sent to an AI without a click: Enter in the Library's quick-add field only searches your
     library; the **Ask AI** button asks.
   - The Ask AI page says what a question costs (an online agent's tokens or plan, or free on this PC); the
     hint can be closed or switched off. Only llama.cpp and LM Studio count as "on this PC"; an agent never
     does, also pi or Hermes set to a local model (their settings can switch to an online model).
   - **Ollama is not counted as local** (since 1.4.8): its daemon can forward a question to a cloud model,
-    and Chords can not tie a question to a model it checked on this PC. Ollama models are offered like
-    agents, without "(Local)", and the hints say "Ollama can forward a question to a cloud model". Models
+    and Chords can not tie a question to a model it checked on this PC. Ollama models are listed last,
+    without "(Local)", and the hints say "Ollama can forward a question to a cloud model". Models
     Ollama itself reports as cloud ones (for example `gpt-oss:120b-cloud`) are skipped as well (Settings › AI
     lists them as not ready), but that is a best-effort filter, not a promise.
   - It gives chords and the song's structure only, never lyrics.
@@ -319,9 +320,9 @@ executable binaries.
   `ui/labels.py` → `helper_runs_here()`): Ollama's daemon on `127.0.0.1:11434` can forward a prompt to a
   cloud model (`-cloud` / `:cloud` names, `remote_model` / `remote_host` in `/api/tags` and `/api/show`), and
   its `/api/chat` request names the model only, with no local-only switch, so a check before the send can
-  not hold for the send itself. Every `ollama:` entry is therefore kind "agent", not local, with the note
-  "Ollama can forward a question to a cloud model: Chords does not count it as local."; the Ask AI page and
-  the Library hint never say "runs on this PC" for it (the window decides that by the helper id: only
+  not hold for the send itself. Every `ollama:` entry is therefore kind "ollama", not local and last in
+  Automatic's order, with the note "Ollama can forward a question to a cloud model: Chords does not count it
+  as local."; the Ask AI page and the Library hint never say "runs on this PC" for it (the window decides that by the helper id: only
   `llama:` / `lmstudio:`). Each question is sent once: a failed request (also HTTP 503 while a model loads)
   is an error, never a second request (`plugin_ai.py` → `_ask_server()`).
 - **Ollama cloud models** (`chords/ai/ask_ai.py` → `helper_states()`, `ollama_model_is_local()`,
@@ -339,8 +340,9 @@ executable binaries.
   `ollama.service` (port 11434), only when that user unit exists. Nothing else is started, and a unit is
   never stopped. Which questions can start one: a direct `llama:<model>` question (`llama-server.service`),
   and pi, `pi:<provider>/<model>` or Hermes set to a loopback model on port 8080 or 11434 (`_ask_agent()` →
-  `_prepare_local()`). A direct `ollama:<model>` question never starts `ollama.service`: its `/api/show`
-  check comes first and needs Ollama running already.
+  `_prepare_local()`). A direct `ollama:<model>` question never starts `ollama.service`
+  (`_ask_server()` → `_prepare_local(start=False)`): when Ollama is down the question stops with "Ollama is
+  not running", and its `/api/show` check needs Ollama running anyway.
 - **Subprocesses** (argv lists, never a shell):
   - The engine: `python3 -I engine/main.py` (`ui/core_bridge.py` → `EngineClient.start()`), JSON lines on
     its stdin and stdout (the engine accepts request lines of at most 2 MiB, the window sends at most 64 KiB;

@@ -894,7 +894,7 @@ class ChordsAi:
         if not self.enabled:
             raise AskError("AI is off; turn it on in Settings › AI")
         states = [s for s in self.list_helpers() if isinstance(s, dict) and isinstance(s.get("id"), str)]
-        ready = [s["id"] for s in states if s.get("signed_in") is True]
+        ready = [s["id"] for s in states if ask_ai.helper_ready(s)]
         preferred = (self._helper() or "").strip() if self._helper is not None else ""
         if preferred and preferred != "shared":
             # The helper the user chose, or nothing: never a silent switch to another one (a local
@@ -903,9 +903,10 @@ class ChordsAi:
                 return preferred, states
             name = next((str(s.get("name") or preferred) for s in states if s["id"] == preferred), preferred)
             raise HelperUnavailable(name)
-        if not ready:
+        chosen = ask_ai.automatic_helper(states)      # the same pick as the window's (ui/model.py)
+        if chosen is None:
             raise AskError("no signed-in AI helper available")
-        return ready[0], states
+        return chosen["id"], states
 
     def _ask(self, prompt: str, schema: dict, task: str, parse: Callable[[str], object], shown_helper=_NOT_SHOWN):
         # One runner session from the helper look-up on: a cancel() while the helpers are probed

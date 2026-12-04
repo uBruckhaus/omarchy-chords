@@ -11,9 +11,18 @@ the `/api/show` check could still send the question through Ollama's cloud forwa
   ask again in a moment"), never a second request.
 - **Ollama no longer counts as local** (`chords/ai/ask_ai.py` → `is_local_helper_id()`, `helper_states()`):
   Ollama can not bind a chat request to the model that was checked, so no per-send guarantee exists. Only
-  `llama:` and `lmstudio:` are "on this PC". Every `ollama:` entry is kind "agent" with tokens "plan" (no
-  "(Local)" label; Automatic treats it like an agent) and the note "Ollama can forward a question to a cloud
-  model: Chords does not count it as local." instead of plugin_ai's "nothing leaves this PC".
+  `llama:` and `lmstudio:` are "on this PC". Every `ollama:` entry is kind "ollama" with tokens "plan" and
+  local False (no "(Local)" label) and the note "Ollama can forward a question to a cloud model: Chords does
+  not count it as local." instead of plugin_ai's "nothing leaves this PC".
+- **One Automatic order everywhere** (`chords/ai/ask_ai.py` → `automatic_order()`, `automatic_helper()`):
+  signed-in agents, then llama.cpp / LM Studio, then Ollama, so Automatic only reaches Ollama when no
+  agent and no local server is ready. `helper_states()` lists in this order, and `choose_helper()`,
+  `ChordsAi._resolve_helper()` (`chords/ai/prompts.py`), `ui/model.py` → `ai_helper_in_use` /
+  `ai_ready_helpers`, the Ask AI page's drop-down and Settings › AI all use it: the helper the window shows
+  is the one a question goes to (no `HelperChanged` loop), and Settings' "The first one that is ready"
+  means the first one in its list.
+- **A direct Ollama question never starts `ollama.service`** (`plugin_ai.py` → `_prepare_local(start=False)`
+  from `_ask_server()`): Ollama that is down stops the question with "Ollama is not running".
 - The window decides "runs on this PC" by the helper id (`ui/labels.py` → `helper_runs_here()`, used by the
   Ask AI page's hint and helper drop-down and the Library's Ask AI hint), so no state can label Ollama local.
   For Ollama the hints now say "Every question goes to Ollama · …" / "Ollama can forward a question to a

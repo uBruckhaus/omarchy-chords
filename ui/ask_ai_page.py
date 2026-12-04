@@ -98,22 +98,17 @@ def _helper_display_label(h: dict) -> str:
 
 
 def _auto_helper(ready: list[dict]) -> dict | None:
-    if not ready:
-        return None
-    agents = [h for h in ready if h.get("kind", "agent") != "local"]
-    return (agents or ready)[0]
+    return core.automatic_helper(ready)
 
 
 def helper_choices(model) -> list[tuple[str, str]]:
-    """(helper_id, display_label) choices for the Ask AI helper drop-down: Automatic first, then
-    every ready CLI agent, then every ready local LLM."""
-    ready = list(model.ai_ready_helpers)
-    agents = [h for h in ready if h.get("kind", "agent") != "local"]
-    locals_ = [h for h in ready if h.get("kind") == "local"]
+    """(helper_id, display_label) choices for the Ask AI helper drop-down: Automatic first, then every
+    ready helper in Automatic's order (CLI agents, llama.cpp / LM Studio, Ollama last)."""
+    ready = core.automatic_order(model.ai_ready_helpers)
     auto = _auto_helper(ready)
     auto_label = trf("Automatic ({0})", [auto.get("name") or auto.get("id")]) if auto else tr("Automatic")
     choices: list[tuple[str, str]] = [("", auto_label)]
-    for h in agents + locals_:
+    for h in ready:
         choices.append((h["id"], _helper_display_label(h)))
     saved = model.ai_helper_choice             # a legacy "shared" is Automatic
     if saved and all(c[0] != saved for c in choices):

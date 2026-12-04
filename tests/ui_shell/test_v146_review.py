@@ -35,9 +35,12 @@ class AgentsAreNeverLocalTest(unittest.TestCase):
         with mock.patch.object(plugin_ai, "helpers", lambda **_kw: found), \
                 mock.patch.object(ask_ai, "ollama_cloud_models", lambda: set()):   # 1.4.7: Ollama's list read
             states = {s["id"]: s for s in ask_ai.helper_states()}
-        for hid in ("pi", "hermes", "pi:ollama/qwen3", "ollama:qwen3"):     # 1.4.8: Ollama is not local
+        for hid in ("pi", "hermes", "pi:ollama/qwen3"):
             self.assertEqual((states[hid]["local"], states[hid]["kind"], states[hid]["tokens"]),
                              (False, "agent", "plan"), hid)
+        # 1.4.8: Ollama is not local (its own tier, after the local servers)
+        self.assertEqual((states["ollama:qwen3"]["local"], states["ollama:qwen3"]["kind"],
+                          states["ollama:qwen3"]["tokens"]), (False, "ollama", "plan"))
         for hid in ("llama:gemma", "lmstudio:"):
             self.assertEqual((states[hid]["local"], states[hid]["kind"], states[hid]["tokens"]),
                              (True, "local", "free"), hid)

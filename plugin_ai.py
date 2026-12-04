@@ -1,5 +1,6 @@
 # Vendored from ~/Projects/omarchy-plugin-ai (vendor.py): do not edit here.
-# Chords 1.4.8 (review #16363): _ask_server() sends once, without the 503 resend loop.
+# Chords 1.4.8 (review #16363): _ask_server() sends once, without the 503 resend loop, and never
+# starts ollama.service (_prepare_local(start=False)).
 """plugin_ai: let an installed AI agent (Claude Code, Codex, pi, Hermes, Copilot …) or a local LLM
 (llama-server, Ollama, LM Studio) do small jobs for a plugin, and keep one log of those jobs and
 their tokens for all of Uwe Bruckhaus's plugins.
@@ -1120,16 +1121,16 @@ def _start_server(kind: str, port: int, env: dict, stopped) -> None:
     raise AskError(f"{unit} did not answer")
 
 
-def _prepare_local(m: LocalModel, env: dict, stopped) -> bool | None:
-    """Make sure the model's server listens (starting its unit if needed); whether the model was
-    loaded before (False: this ask loads it)."""
+def _prepare_local(m: LocalModel, env: dict, stopped, start: bool = True) -> bool | None:
+    """Make sure the model's server listens (starting its unit if needed; start=False: never, a server
+    that is down is an error); whether the model was loaded before (False: this ask loads it)."""
     trusted, kind = port_is_trusted(m.port), _kind_of_port(m.port)
     if trusted is False:
         raise AskError(f"port {m.port} is not your model server")
     if trusted:
         return _loaded(kind, m.port, m.model) if kind else None
-    if kind is None:
-        raise AskError(f"the local model server ({m.provider}) is not running")
+    if kind is None or not start:
+        raise AskError(f"{LOCAL_NAMES.get(kind) or f'the local model server ({m.provider})'} is not running")
     _start_server(kind, m.port, env, stopped)
     return False
 
@@ -1386,7 +1387,8 @@ def _ask_server(kind, model, prompt, schema, timeout, stopped, env) -> tuple[str
     else:
         path, body = "/v1/chat/completions", {"model": model, "stream": False, "temperature": 0.2,
                                               "messages": messages}
-    before = _prepare_local(local, env, stopped)
+    # A direct Ollama question never starts ollama.service: Ollama that is down is an error (Chords 1.4.8)
+    before = _prepare_local(local, env, stopped, start=kind != "ollama")
     try:
         # Exactly one request: a failure (also 503 "still loading") is an error, never a second send.
         code, data = local_http("POST", port, path, body, timeout=timeout, cancel=stopped)
