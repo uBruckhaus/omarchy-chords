@@ -1,4 +1,5 @@
-"""The vendored plugin_ai.py is the shared library's 4bba707, unchanged (plugin_costs.py is not shipped: Chords never imports it).
+"""The vendored plugin_ai.py is the shared library's 3d53396, unchanged (plugin_costs.py is not shipped: Chords never imports it).
+1.4.12: agy reads the prompt as stream-json on stdin (its -p needs an argument).
 1.4.11: prompt-never-in-argv hardening (every CLI helper uses stdin=True, ask_argv rejects {prompt}).
 1.4.10: API 3 (no locality promise: destination(), FORWARDING_WARNING, ask(approved=) instead of
 require_local=, is_local() only an ordering tier). 1.4.9: the library absorbed Chords 1.4.8's changes
@@ -7,6 +8,7 @@ require_local=, is_local() only an ordering tier). 1.4.9: the library absorbed C
 blocks, first_json() bounded), run against Chords' own copy."""
 from __future__ import annotations
 
+import json
 import os
 import socket
 import subprocess
@@ -20,7 +22,7 @@ import plugin_ai
 
 ROOT = Path(__file__).resolve().parents[2]
 SHARED = Path("/mnt/Data/Projects/omarchy-plugin-ai")
-LIBRARY_COMMIT = "4bba707"
+LIBRARY_COMMIT = "3d53396"
 HEADER = "# Vendored from ~/Projects/omarchy-plugin-ai (vendor.py): do not edit here.\n"
 
 
@@ -41,7 +43,11 @@ class VendoredCopyTest(unittest.TestCase):
             self.assertFalse(any("{prompt}" in tok for tok in facts.argv), f"{hid} must not put prompt in argv")
             argv, stdin_bytes = plugin_ai.ask_argv(hid, f"/usr/bin/{hid}", "SECRET_SONG_PROMPT")
             self.assertFalse(any("SECRET_SONG_PROMPT" in tok for tok in argv), hid)
-            self.assertEqual(stdin_bytes, b"SECRET_SONG_PROMPT", hid)
+            if facts.stdin_format == "agy-stream-json":       # agy: one NDJSON user message (1.4.12)
+                sent = json.loads(stdin_bytes.decode())["message"]["content"][0]["text"]
+                self.assertEqual(sent, "SECRET_SONG_PROMPT", hid)
+            else:
+                self.assertEqual(stdin_bytes, b"SECRET_SONG_PROMPT", hid)
 
 
 class MalformedLocalReplyTest(unittest.TestCase):

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.12 (2026-12-04)
+
+- **Ask AI with agy works again**: agy's `-p` needs the prompt as its argument, so the stdin-only form of 1.4.11
+  (`agy … -p`, prompt on stdin) failed with "flag needs an argument". agy now gets the question as one
+  stream-json user message on stdin (`--input-format stream-json --output-format stream-json`, no `-p`) and the
+  answer is read from its final `result` event; the prompt still never appears in process arguments.
+  Re-vendored `plugin_ai.py` from omarchy-plugin-ai 3d53396.
+
 ## 1.4.11 (2026-12-04)
 
 Marketplace review (#16363, 2026-12-04), two Mediums at `593f967`:
