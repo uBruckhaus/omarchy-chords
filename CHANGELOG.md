@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.4.14 (2026-12-05)
+
+- **The coach's send notice lists the song details that go along** (#16363 review): a coach question on
+  the Ask AI page carries the open song's title, artist, instruments, key, capo, tempo and chords when
+  present; the pinned notice now lists exactly those fields ("Sent along from the open song: …"), and the
+  send carries only the fields that notice showed, taken at the click (`ChordsModel.coach_context_fields`,
+  `ask_guitar_coach(shown_context=)`). A notice rendered before a song was opened sends nothing from it.
+- The Sheet's Ask AI menu and the Ask AI page's current-song card say what their two buttons send (chords, key and tempo; tips also the capo; the
+  check also when each chord is played; never title or artist).
+- 8 languages; README section on the send notice updated.
+
 ## 1.4.13 (2026-12-04)
 
 - **Hybrid YIN + spectral harmonic tuner** (`engine/tuner.py`, `engine/engine.py`): upgraded live

@@ -239,6 +239,21 @@ def send_notice(h, missing: str | None = None) -> str:
     return f"{trf('Ask AI sends to {0}.', [helper_destination(h)])} {helper_forwarding(h)}"
 
 
+# --- what a send carries from the open song (1.4.14, #16363 Medium) --------------------------------------
+SONG_FIELD_LABELS = {"title": "title", "artist": "artist", "instruments": "instruments", "key": "key",
+                     "capo": "capo", "tempo": "tempo", "chords": "chords"}
+SONG_CONTEXT_NOTICE = "Sent along from the open song: {0}."
+SHEET_AI_SENDS = ("These buttons send the song's chords, key and tempo (tips also the capo; the check also "
+                  "when each chord is played), but not its title or artist.")
+
+
+def song_context_notice(fields) -> str:
+    """The coach's send notice addition: which details of the open song go along with the question
+    ('' when none do). ``fields`` are ChordsModel.COACH_CONTEXT_FIELDS names; unknown names are skipped."""
+    names = [tr(SONG_FIELD_LABELS[f]) for f in (fields or ()) if f in SONG_FIELD_LABELS]
+    return trf(SONG_CONTEXT_NOTICE, [", ".join(names)]) if names else ""
+
+
 def helper_note(note: str) -> str:
     """A plugin_ai helper note in the interface language (plain text, at most 300 characters)."""
     import re

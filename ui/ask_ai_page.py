@@ -14,7 +14,7 @@ from ui.app_look import (AppSpace, guard_text_field, button, chip, clear, css, f
                          scrolled, window_header)
 from ui.core_bridge import naming_of, tr, trf  # noqa: E402
 from ui.labels import (SPARKLE, chord_name, helper_destination, helper_is_first_tier, helper_is_ollama,  # noqa: E402
-                       key_name, send_notice)
+                       key_name, send_notice, song_context_notice, SHEET_AI_SENDS)
 from ui.model import instrument_display_name, spawn  # noqa: E402
 from ui.rhythm_painter import RhythmMiniStripWidget  # noqa: E402
 
@@ -356,7 +356,8 @@ class AskAiPage:
             m.ask_ai_for_song(text, shown_helper=shown)
             return
         m.ask_guitar_coach(text, category=self.category, instrument=self.instrument,
-                           language=m.settings.get("language"), shown_helper=shown)
+                           language=m.settings.get("language"), shown_helper=shown,
+                           shown_context=list(getattr(self, "_ai_shown_context", None) or []))
 
     def _cancel(self) -> None:
         if self.category == "songs":
@@ -373,6 +374,15 @@ class AskAiPage:
         helper = getattr(m, "ai_helper_in_use", None)
         missing = getattr(m, "ai_helper_unavailable", None)
         text = send_notice(helper, missing)
+        # 1.4.14: a coach question also names the open song's details that go along; the send then
+        # carries only these fields (self._ai_shown_context), never one the notice did not list.
+        fields = []
+        if text and not missing and self.category != "songs":
+            fields = list(m.coach_context_fields()) if hasattr(m, "coach_context_fields") else []
+            extra = song_context_notice(fields)
+            if extra:
+                text = f"{text} {extra}"
+        self._ai_shown_context = fields
         self.send_notice.set_label(text)
         self.send_notice.set_visible(bool(text))
         self._ai_shown_helper = (
@@ -521,6 +531,8 @@ class AskAiPage:
         if m.has_detection:
             flow_add(card, button(tr("Check the detected chords"), "object-select-symbolic", kind="text",
                                   on_click=check, sensitive=not m.asking_ai))
+        # 1.4.14: what these two sends carry from the song (the pinned notice above says where they go)
+        flow_add(card, label(tr(SHEET_AI_SENDS), "chords-dim chords-small", wrap=True))
         self.context.append(card)
 
     def _audition_rhythm(self, preset) -> None:

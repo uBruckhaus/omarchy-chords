@@ -24,6 +24,7 @@ from ui.core_bridge import (EngineError, EventStream, call_maybe_async, naming_o
 from chords.settings import (MAX_COLLAPSED_GROUPS, ai_effective, clamp_practice_speed, practice_speed_limits,
                              valid_collapsed_group_key)
 from ui.labels import error_text, style_label
+from chords.ai.sanitize import clip_line
 
 # --- async plumbing ------------------------------------------------------------------------------
 
@@ -2664,14 +2665,74 @@ class ChordsModel(ChangeNotifier):
         return True
 
     # --- AI on the sheet & interactive Guitar Coach ---------------------------------------------------
+    # What a coach question carries from the open song (1.4.14, #16363 Medium): the Ask page lists these
+    # fields in its send notice, and a send carries only the fields that notice showed.
+    COACH_CONTEXT_FIELDS = ("title", "artist", "instruments", "key", "capo", "tempo", "chords")
+
+    def _coach_context(self) -> dict:
+        """The open song's details for a coach question (the ``guitar_coach`` keyword arguments)."""
+        s, b = self.sheet, self.base
+        return dict(detected_instruments=list(self.practice.solo_instruments) if self.practice else [],
+                    song_title=b.title if b else None, artist=b.artist if b else None,
+                    chords=list(s.played.distinct_chords) if s else [], key=s.sounding_key if s else None,
+                    capo=s.capo if s else 0, tempo_bpm=self.shown_tempo)
+
+    @staticmethod
+    def _context_fields(ctx: dict) -> list:
+        """The fields of ``ctx`` the coach prompt would include (same tests as build_guitar_coach_prompt)."""
+        def text(v):
+            return isinstance(v, str) and clip_line(v, 120) != ""
+        tempo = ctx.get("tempo_bpm")
+        present = {
+            "title": text(ctx.get("song_title")),
+            "artist": text(ctx.get("artist")),
+            "instruments": bool(ctx.get("detected_instruments")),
+            "key": ctx.get("key") is not None,
+            "capo": isinstance(ctx.get("capo"), int) and ctx.get("capo") > 0,
+            "tempo": isinstance(tempo, (int, float)) and math.isfinite(tempo) and tempo > 0,
+            "chords": bool(ctx.get("chords")),
+        }
+        return [f for f in ChordsModel.COACH_CONTEXT_FIELDS if present[f]]
+
+    @staticmethod
+    def _limit_context(ctx: dict, allowed) -> dict:
+        """``ctx`` without every field that is not in ``allowed`` (the fields the notice showed)."""
+        allowed = set(allowed or ())
+        out = dict(ctx)
+        if "title" not in allowed:
+            out["song_title"] = None
+        if "artist" not in allowed:
+            out["artist"] = None
+        if "instruments" not in allowed:
+            out["detected_instruments"] = []
+        if "key" not in allowed:
+            out["key"] = None
+        if "capo" not in allowed:
+            out["capo"] = 0
+        if "tempo" not in allowed:
+            out["tempo_bpm"] = None
+        if "chords" not in allowed:
+            out["chords"] = []
+        return out
+
+    def coach_context_fields(self) -> list:
+        """The song details the next coach question would carry (for the Ask page's send notice)."""
+        return self._context_fields(self._coach_context())
+
     def ask_guitar_coach(self, question: str, category: str = "chords", instrument: str | None = None,
-                         language: str | None = None, *, shown_helper=_USE_MODEL_SHOWN):
-        """Ask the multi-instrument coach; ``shown_helper`` is bound synchronously before dispatch."""
+                         language: str | None = None, *, shown_helper=_USE_MODEL_SHOWN,
+                         shown_context=_USE_MODEL_SHOWN):
+        """Ask the multi-instrument coach. ``shown_helper`` and ``shown_context`` (the song fields the
+        send notice listed) are bound synchronously before dispatch; the song's details are taken now,
+        at the click, and only the fields in ``shown_context`` are sent."""
         shown = self.ai_helper_shown if shown_helper is _USE_MODEL_SHOWN else shown_helper
-        return spawn(self._ask_guitar_coach(question, category, instrument, language, shown))
+        ctx = self._coach_context()
+        allowed = self._context_fields(ctx) if shown_context is _USE_MODEL_SHOWN else shown_context
+        ctx = self._limit_context(ctx, allowed)
+        return spawn(self._ask_guitar_coach(question, category, instrument, language, shown, ctx))
 
     async def _ask_guitar_coach(self, question: str, category: str, instrument: str | None,
-                                language: str | None, shown: str | None):
+                                language: str | None, shown: str | None, ctx: dict | None = None):
         q = question.strip()
         if not q or self.asking_coach or await self._ai_off_after_check() or self.asking_coach:
             return
@@ -2682,14 +2743,11 @@ class ChordsModel(ChangeNotifier):
         self.coach_error = None
         self.notify_listeners()
         try:
-            s, b = self.sheet, self.base
+            if ctx is None:     # no shown fields given: nothing from the song goes along
+                ctx = self._limit_context(self._coach_context(), ())
             res = await call_maybe_async(
                 self.services.ai.guitar_coach, question=q, category=category, instrument=instrument,
-                detected_instruments=list(self.practice.solo_instruments) if self.practice else [],
-                song_title=b.title if b else None, artist=b.artist if b else None,
-                chords=list(s.played.distinct_chords) if s else [], key=s.sounding_key if s else None,
-                capo=s.capo if s else 0, tempo_bpm=self.shown_tempo, language=language,
-                shown_helper=shown)
+                **ctx, language=language, shown_helper=shown)
             if self._disposed or seq != self._coach_seq:
                 return
             self.coach_answer = res

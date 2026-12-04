@@ -175,6 +175,13 @@ Everything comes with Omarchy; nothing is installed by the plugin.
     every send click is bound synchronously to the exact helper ID that was rendered in that notice. Chords
     makes **no promise that a question stays on this computer**, for any helper: a program listening on a
     loopback port can itself forward what it gets.
+  - **What goes along from the open song is listed too** (since 1.4.14). A coach question on the Ask AI
+    page adds the open song's details to the question; the notice lists the ones that will be sent (for
+    example "Sent along from the open song: title, artist, key, tempo, chords."), and the send carries only
+    the fields that notice listed, taken at the click. Without an open song, only the question, topic and
+    instrument are sent. The Sheet's Ask AI menu and the Ask AI page's current-song card say that their two buttons send the song's chords, key and
+    tempo (tips also the capo, the chord check also when each chord is played), never its title or artist.
+    Looking up a song sends only the title and artist you typed.
   - The Ask AI page also has a token hint about costs only (an agent's tokens or plan; llama-server and
     LM Studio use no API tokens of an online service); it can be closed or switched off.
   - Models Ollama reports as cloud ones (for example `gpt-oss:120b-cloud`) are skipped (left out of the list

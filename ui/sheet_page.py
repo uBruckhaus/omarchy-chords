@@ -1165,11 +1165,13 @@ class SheetPage:
         notice = self.ai_send_notice
         if notice is None:
             return
-        from ui.labels import send_notice
+        from ui.labels import SHEET_AI_SENDS, send_notice, tr as _tr
         m = self.model
         helper = getattr(m, "ai_helper_in_use", None)
         missing = getattr(m, "ai_helper_unavailable", None)
         text = send_notice(helper, missing)
+        if text and not missing:        # 1.4.14: which song details the two direct sends carry
+            text = f"{text} {_tr(SHEET_AI_SENDS)}"
         notice.set_label(text)
         notice.set_visible(bool(text))
         # Pin the exact helper id actually rendered in the notice (None when empty or "not available")
