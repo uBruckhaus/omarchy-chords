@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.15 (2026-12-05)
+
+- **One endpoint per model server** (#16741 review of the shared library, same code here): `plugin_ai.py`
+  re-vendored from the shared library's `api3-maint` branch (`e262814`). A model server is reached only at
+  `127.0.0.1:<port>`, the address the send notice names; the former fallback to a separate `[::1]` listener
+  on the same port is gone. The port ownership check still reads `/proc/net/tcp6` (a dual-stack socket can
+  take IPv4 connections). Tests: `tests/core/test_plugin_ai_sync.py` pins `e262814`.
+
 ## 1.4.14 (2026-12-05)
 
 - **The coach's send notice lists the song details that go along** (#16363 review): a coach question on
