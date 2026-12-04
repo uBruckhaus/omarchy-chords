@@ -340,7 +340,7 @@ executable binaries.
   (`shown_helper=`, bound before `spawn(...)` in `ui/model.py`), so a discovery result between render,
   click, and dispatch fails closed (`HelperChanged`, `HelperUnavailable`) and sends nothing without fresh
   confirmation. CLI helpers always receive prompts via stdin, never in process argv (`plugin_ai.py`
-  `4bba707`). Each question is sent once: a failed request (also HTTP 503 while a model loads,
+  `1494f0a`; agy as one stream-json user message). Each question is sent once: a failed request (also HTTP 503 while a model loads,
   or HTTP 400 when the server refuses the answer's JSON schema) is an error, never a second request
   (`plugin_ai.py` → `_ask_server()`). With a schema the one request carries structured output at temperature
   0 (Ollama `format: <schema>`, llama-server / LM Studio `response_format: json_schema`, `_server_body()`).
@@ -376,9 +376,9 @@ executable binaries.
     field): Claude Code, Codex, Antigravity (`agy`), Cursor, GitHub Copilot, Grok, Hermes, Oh My Pi,
     OpenClaw or pi, whichever is installed and chosen, each in its no-tools or read-only mode (Settings › AI
     shows the mode), in a new empty temporary folder, its own process group, a minimal environment (only its
-    own key variables), `prlimit --fsize` 256 MiB, at most 240 s and a 512 KiB answer. Claude Code, Codex,
-    Hermes and pi get the question on stdin; the others take it as a command-line argument, which other
-    accounts on this PC can see in the process list while it runs. A question holds the song's title and
+    own key variables), `prlimit --fsize` 256 MiB, at most 240 s and a 512 KiB answer. Every helper gets
+    the question on stdin (agy as one stream-json user message), never as a command-line argument, so other
+    accounts on this PC cannot see it in the process list. A question holds the song's title and
     artist and, for tips and checks, its chords, never files, paths or audio. The answer is data: it is
     parsed and checked, never run. Whether an agent is signed in is judged by its sign-in file existing or
     its key variable being set; their contents are never read. `mise which <agent>` runs only when a mise

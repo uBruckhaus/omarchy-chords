@@ -6,7 +6,9 @@
   (`agy … -p`, prompt on stdin) failed with "flag needs an argument". agy now gets the question as one
   stream-json user message on stdin (`--input-format stream-json --output-format stream-json`, no `-p`) and the
   answer is read from its final `result` event; the prompt still never appears in process arguments.
-  Re-vendored `plugin_ai.py` from omarchy-plugin-ai 3d53396.
+  Re-vendored `plugin_ai.py` from omarchy-plugin-ai 1494f0a (also: a question with a lone surrogate, e.g. from a
+  non-UTF-8 file name, is cleaned instead of failing; agy's answer lines are split on LF only).
+- README: the Ask AI section no longer says some helpers take the question as a command-line argument.
 
 ## 1.4.11 (2026-12-04)
 
