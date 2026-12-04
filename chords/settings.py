@@ -1,7 +1,7 @@
 """Chords' settings (port of ``flutter_app/lib/settings_store.dart``):
 ``~/.config/omarchy/chords/settings.json``, written atomically (0600 file in a 0700 folder),
 unknown keys kept, broken values fall back to their defaults. Same JSON keys as Maprisma Chords,
-plus ``ai_enabled`` (``None`` = automatic: Ask AI is on as soon as an AI agent or local LLM is ready;
+plus ``ai_enabled`` (``None`` = automatic: Ask AI is on as soon as an AI agent or model server is ready;
 ``True``/``False`` only once the user switched it), ``ai_helper`` (the ``plugin_ai`` helper id; '' = the
 first ready one), ``ai_token_hint`` (the token-use hint on the Ask AI page) and ``launcher_entry``
 (``None`` = not asked yet, nothing written; ``True`` = the user agreed to the app-launcher entry;

@@ -1,7 +1,8 @@
-"""The vendored plugin_ai.py is the shared library's 1ec3e68, unchanged (plugin_costs.py is not shipped: Chords never imports it) (1.4.9:
-the library absorbed Chords 1.4.8's local changes, so there are none left: one request per question
-without a resend, ollama.service never started, Ollama never local, no pi:<provider>/<model> ids).
-1.4.3/1.4.4 Lows: hostile inputs (malformed local replies stay AskError, a FIFO run-log lock never
+"""The vendored plugin_ai.py is the shared library's d4d39b8, unchanged (plugin_costs.py is not shipped: Chords never imports it).
+1.4.10: API 3 (no locality promise: destination(), FORWARDING_WARNING, ask(approved=) instead of
+require_local=, is_local() only an ordering tier). 1.4.9: the library absorbed Chords 1.4.8's changes
+(one request per question without a resend, ollama.service never started, no pi:<provider>/<model> ids).
+1.4.3/1.4.4 Lows: hostile inputs (malformed loopback replies stay AskError, a FIFO run-log lock never
 blocks, first_json() bounded), run against Chords' own copy."""
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ import plugin_ai
 
 ROOT = Path(__file__).resolve().parents[2]
 SHARED = Path("/mnt/Data/Projects/omarchy-plugin-ai")
-LIBRARY_COMMIT = "1ec3e68"
+LIBRARY_COMMIT = "d4d39b8"
 HEADER = "# Vendored from ~/Projects/omarchy-plugin-ai (vendor.py): do not edit here.\n"
 
 

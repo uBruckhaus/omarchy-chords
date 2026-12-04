@@ -5,7 +5,7 @@ Chords listen to what your desktop plays: it finds the key, the tempo and the ch
 synced sheet with guitar, piano and bass diagrams. Practice plays the song under scrolling lanes for the
 chords, the beat, the solos and the notation, slower if you like, with an audible count-in and A–B loop. A
 **Tuner** for guitar, violin, bass and ukulele (with Chromatic mode) and a **Rhythm** page with 14 grooves
-and 10 percussion kits help you get ready. **Ask AI** answers with the agent or local LLM you pick. Every
+and 10 percussion kits help you get ready. **Ask AI** answers with the agent or model server you pick. Every
 song stays in your library.
 
 Chords is an Omarchy plugin: a guitar icon in the bar opens a normal app window. It is a Python port of
@@ -122,7 +122,7 @@ Real pages of Chords 1.4.2, with a synthetic demo song and public-domain songs m
 | **Library** | **Notes PDF** |
 | ![Library: import field, filters and the Songs / Rhythms switch](docs/screenshots/library.png) | ![Notes PDF: notation and tab of the guitar part](docs/screenshots/notes-pdf.png) |
 | **Ask AI** | |
-| ![Ask AI: Helper drop-down with a local LLM, token hint and question categories](docs/screenshots/askai.png) | |
+| ![Ask AI: Helper drop-down, token hint and question categories](docs/screenshots/askai.png) | |
 
 ## Requirements
 
@@ -134,7 +134,7 @@ Everything comes with Omarchy; nothing is installed by the plugin.
   Tuner through PipeWire)
 - `libnotify` (`notify-send`) and `xdg-utils` (`xdg-open`)
 - Optional: `python-onnxruntime-cpu` (with `python-numpy`) for the neural instrument detection; without it
-  a built-in classifier is used. Optional: any AI agent or local LLM for Ask AI (see below).
+  a built-in classifier is used. Optional: any AI agent or model server for Ask AI (see below).
 
 ## How it works
 
@@ -157,26 +157,27 @@ Everything comes with Omarchy; nothing is installed by the plugin.
   timbre classifier takes its place, with the same labels, and tells instruments apart less reliably on
   dense band recordings. Settings › About says which one runs.
 - **Muting an instrument:** this filters it live (EQ and panning) instead of rendering a separate muted copy.
-- **Ask AI:** it uses an AI agent that is already signed in on this PC (Claude Code, Codex, pi and the
-  others listed under *Maintainer notes*) or a local LLM (llama.cpp, LM Studio; also Ollama, which does not
-  count as local, see below). It is
+- **Ask AI:** it uses an AI agent that is already signed in (Claude Code, Codex, pi and the others listed
+  under *Maintainer notes*) or a model server on a loopback port (llama-server, LM Studio, Ollama). It is
   **automatic**: on as soon as one of them is ready, until you switch it off in Settings › AI (your choice is
   kept). Settings › AI lists what was found, with what each helper may do, and lets you pick one; the Ask AI
-  page has the same choice as a **Helper** drop-down (Automatic, each ready agent, each local LLM) with a
-  Refresh button. Automatic takes the first ready one in this order: signed-in agents, then llama.cpp and
-  LM Studio, then Ollama (only when no agent and no local server is ready); both lists show that order.
+  page has the same choice as a **Helper** drop-down (Automatic, each ready helper) with a Refresh button.
+  Automatic takes the first ready one in this order: signed-in agents, then llama-server and LM Studio, then
+  Ollama; both lists show that order.
   - Nothing is sent to an AI without a click: Enter in the Library's quick-add field only searches your
     library; the **Ask AI** button asks.
-  - The Ask AI page says what a question costs (an online agent's tokens or plan, or free on this PC); the
-    hint can be closed or switched off. Only llama.cpp and LM Studio count as "on this PC"; an agent never
-    does, also pi or Hermes set to a local model (their settings can switch to an online model).
-  - **Ollama is not counted as local** (since 1.4.8): its daemon can forward a question to a cloud model,
-    and Chords can not tie a question to a model it checked on this PC. Ollama models are listed last,
-    without "(Local)", and the hints say "Ollama can forward a question to a cloud model". Models
-    Ollama itself reports as cloud ones (for example `gpt-oss:120b-cloud`) are skipped as well (left out of
-    the list or listed as not ready), but that is a best-effort filter, not a promise.
-  - A question to a local LLM asks for the answer's JSON shape directly (structured output at temperature
-    0). A server or model that can not do that gives an error; Chords does not ask again without it.
+  - **Every place that sends says where it goes, before you click** (since 1.4.10): the Ask AI page, the
+    Sheet's Ask AI menu (tips, chord check) and the Library's quick-add field name the helper — for a model
+    server also its address, e.g. "llama-server · gemma at 127.0.0.1:8080" — and always show: "*Helper* may
+    pass your question on to other services (for example a cloud model); Chords cannot check this." This
+    line can not be closed. Chords makes **no promise that a question stays on this computer**, for any
+    helper: a program listening on a loopback port can itself forward what it gets.
+  - The Ask AI page also has a token hint about costs only (an agent's tokens or plan; llama-server and
+    LM Studio use no API tokens of an online service); it can be closed or switched off.
+  - Models Ollama reports as cloud ones (for example `gpt-oss:120b-cloud`) are skipped (left out of the list
+    or listed as not ready); that is a best-effort filter, not a promise.
+  - A question to a model server asks for the answer's JSON shape directly (structured output at
+    temperature 0). A server or model that can not do that gives an error; Chords does not ask again without it.
   - It gives chords and the song's structure only, never lyrics.
   - Nothing changes until you press Apply.
 - **Speed:** analysis is pure Python. A 4-minute song takes about 35 s on a desktop Ryzen; 60 s of audio
@@ -184,8 +185,8 @@ Everything comes with Omarchy; nothing is installed by the plugin.
 
 ## Privacy and data
 
-Everything stays on this computer, private to your user (folders 0700, files 0600), except the launcher
-entry and its icon, which launchers must be able to read (0644).
+Chords' files are private to your user (folders 0700, files 0600), except the launcher entry and its icon,
+which launchers must be able to read (0644). What leaves the computer is listed below the table.
 
 | What | Where |
 |---|---|
@@ -208,8 +209,9 @@ What leaves the computer: a YouTube link you import is fetched from YouTube, and
 videos of a song only when you press **Search YouTube** (or **Retry**) on its videos card; a rhythm-pack link you type into Web Packs & Import (Rhythm page or
 Library › Rhythms) is downloaded (see *Maintainer notes*). The microphone is used only while the Tuner
 listens (after **Listen (Mic)**), and only for the pitch shown there; nothing is recorded or stored. When you
-press Ask AI, your question goes to the agent you chose (llama.cpp or LM Studio keep it on this PC; Ollama
-may forward it to a cloud model); when the chosen
+press Ask AI, your question goes to the helper you chose, named with its address before you click; any
+helper may pass it on to other services (an agent to its provider, a model server or a program on its port
+to a cloud model), which Chords cannot check; when the chosen
 helper is not available, Ask AI stops with "… is not available" and never switches to another helper by
 itself, and a question only goes to the helper the window shows (if another one became the first ready
 helper since, nothing is sent and the window says so). There is no telemetry.
@@ -309,7 +311,7 @@ executable binaries.
   preview (speaker icon) and Practice's count-in clicks use the same one-hit preview (`ui/model.py` →
   `preview_chord_freqs()`, `preview_count_in_click()`; at most 6 frequencies, each 25–2000 Hz), only on a
   click or while Practice counts in.
-- **Local LLMs** (`plugin_ai.py` → `helpers()`, `local_http()`): when the window starts, when the Ask AI
+- **Model servers** (`plugin_ai.py` → `helpers()`, `local_http()`): when the window starts, when the Ask AI
   page or Settings is opened, after a question was stopped because the helper changed or was not available, and on
   Settings › AI › Refresh or the Ask AI page's Refresh button (`ui/ask_ai_page.py` → `_refresh_helpers()`,
   not while a question runs), Chords asks `127.0.0.1` / `::1` on ports 8080 (llama-server), 11434 (Ollama) and
@@ -318,20 +320,25 @@ executable binaries.
   `tcp6`); another account's listener makes it unused. Plain loopback HTTP without a proxy, one deadline per
   request (1.5 s for a probe) and a 1 MiB reply cap. Models are unloaded again only when one of Chords' own
   questions loaded them.
-- **Ollama is never "local"** (`chords/ai/ask_ai.py` → `is_local_helper_id()`, `helper_states()`;
-  `ui/labels.py` → `helper_runs_here()`): Ollama's daemon on `127.0.0.1:11434` can forward a prompt to a
-  cloud model (`-cloud` / `:cloud` names, `remote_model` / `remote_host` in `/api/tags` and `/api/show`), and
-  its `/api/chat` request names the model only, with no local-only switch, so a check before the send can
-  not hold for the send itself. Every `ollama:` entry is therefore kind "ollama", not local and last in
-  Automatic's order, with the note "Ollama can forward a question to a cloud model: Chords does not count it
-  as local."; the Ask AI page and the Library hint never say "runs on this PC" for it (the window decides that by the helper id: only
-  `llama:` / `lmstudio:`). Each question is sent once: a failed request (also HTTP 503 while a model loads,
+- **No locality promise; every send names its destination** (1.4.10; `ui/labels.py` → `send_notice()`,
+  `helper_destination()`, `helper_forwarding()`; `chords/ai/ask_ai.py` → `helper_destination()` over
+  `plugin_ai.destination()`): a same-user listener on a loopback port that answers like llama-server is no
+  proof that a model runs here (it can be a proxy to a cloud model), Ollama forwards its cloud models, and
+  agents send to their providers. So no text, label or note says a question stays on this computer, and
+  nothing is decided by such a test: `is_first_tier_id()` (`llama:` / `lmstudio:`) only orders Automatic
+  and picks the token hint's cost wording. Before every send the window shows the destination (the agent's
+  name, or the server, model and `127.0.0.1:<port>` taken from the helper id) and the warning "… may pass
+  your question on to other services (for example a cloud model); Chords cannot check this.": on the Ask AI
+  page above all its send buttons (`ui/ask_ai_page.py` → `_fill_send_notice()`, never hidden with the token
+  hint), in the Sheet's Ask AI menu above "Beginner tips" and "Check the detected chords"
+  (`ui/sheet_page.py` → `_ai_menu()`, filled each time it opens) and under the Library's quick-add field.
+  A question only goes to the helper the window named (`HelperChanged`, `HelperUnavailable`). Each question is sent once: a failed request (also HTTP 503 while a model loads,
   or HTTP 400 when the server refuses the answer's JSON schema) is an error, never a second request
   (`plugin_ai.py` → `_ask_server()`). With a schema the one request carries structured output at temperature
   0 (Ollama `format: <schema>`, llama-server / LM Studio `response_format: json_schema`, `_server_body()`).
   An Ollama question first reads `GET /api/tags` once and stops without sending when the model is not
   listed or is listed as a cloud one.
-- **Ollama cloud models** (`chords/ai/ask_ai.py` → `helper_states()`, `ollama_model_is_local()`,
+- **Ollama cloud models** (`chords/ai/ask_ai.py` → `helper_states()`, `ollama_model_not_cloud()`,
   `AskRunner.run()`), a best-effort filter on top, not a promise: a model Ollama reports as a cloud one is
   left out of the model list (`plugin_ai.py` → `_server_models()`: `remote_host` / `remote_model`, a
   `-cloud` / `:cloud` tag) or listed with `ready=False` and the note "Ollama runs this model in the cloud:
@@ -340,14 +347,14 @@ executable binaries.
   ("Ollama's model list could not be checked: Chords does not use its models now.") until the next check. Right before every question to an `ollama:<model>`, Chords asks `POST /api/show` for exactly that
   model and sends only when the answer is HTTP 200 with its `details` and no `remote_*` field and the name
   has no `cloud` part; anything else (also an error, a timeout or a stopped server) stops the question with
-  "… is not available" (`HelperNotLocal`) and nothing is sent. There is no confirmation path for cloud
+  "… is not available" (`OllamaCloudModel`) and nothing is sent. There is no confirmation path for cloud
   models: they are refused. Ollama could still change a model between this check and the send, which is
-  why no Ollama model is shown as local.
-- **Service management** (`plugin_ai.py` → `_start_server()`): when a question needs a local model server
+  why this is a filter, not a promise (the forwarding warning is shown for Ollama like for any helper).
+- **Service management** (`plugin_ai.py` → `_start_server()`): when a question needs a model server
   that is not running, `systemctl --user start --no-block llama-server.service` (port 8080), only when that
   user unit exists. Nothing else is started (never `ollama.service`), and a unit is never stopped. Only a
   direct `llama:<model>` question can start it; agents (pi and Hermes included, whatever model they are set
-  up with) never start a server and are never local. A direct `ollama:<model>` question never starts
+  up with) never start a server. A direct `ollama:<model>` question never starts
   `ollama.service`
   (`_ask_server()` → `_prepare_local(start=False)`): when Ollama is down the question stops with "Ollama is
   not running", and its `/api/show` check needs Ollama running anyway.

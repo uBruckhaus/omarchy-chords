@@ -122,7 +122,7 @@ class ChordsApp(Gtk.Application):
         # an import that ends while the window is hidden (closed to the bar icon) tells the desktop
         self.model.on_import_finished = self._import_finished
         self.model.notices.listen(self._notice_while_hidden)
-        self.model.refresh_ai_helpers()       # Ask AI turns on by itself when an agent or local LLM is ready
+        self.model.refresh_ai_helpers()       # Ask AI turns on by itself when an agent or model server is ready
         page = os.environ.pop("CHORDS_PAGE", "")
         # words a toggle left while this window was still starting (its SIGUSR1 was ignored then)
         queued = pidfile.take_request() if self._signal_sources else []

@@ -1,4 +1,4 @@
-"""UI tests for the direct AI Helper / Local LLM selector on the Ask AI page."""
+"""UI tests for the direct AI Helper selector on the Ask AI page (1.4.10: every send named, no "(Local)")."""
 from __future__ import annotations
 
 import asyncio
@@ -133,13 +133,17 @@ class AskAiHelperSelectorTest(unittest.TestCase):
                     "Gemini",
                     "pi",
                     "pi · qwen3",                  # an agent, whatever its state dict says
-                    "llama.cpp · gemma3 (Local)",
-                    "LM Studio · mistral (Local)",
-                    "Ollama · qwen3",              # 1.4.8: Ollama is never labelled local
+                    "llama.cpp · gemma3",          # 1.4.10: no helper is labelled "(Local)"
+                    "LM Studio · mistral",
+                    "Ollama · qwen3",
                 ],
             )
             self.assertEqual(dd.get_selected(), 0)
             self.assertIn("Uses the tokens of Claude Code", " ".join(_labels(page.token_hint)))
+            warn = ("may pass your question on to other services (for example a cloud model); Chords cannot "
+                    "check this.")
+            self.assertEqual(page.send_notice.get_label(), f"Ask AI sends to Claude Code. Claude Code {warn}")
+            self.assertTrue(page.send_notice.get_visible())
 
             # Select Ollama -> persists ai_helper, syncs Settings › AI, updates token hint right away.
             # 1.4.8 (review #16363): Ollama can forward a question to a cloud model, so the hint never says
@@ -149,26 +153,40 @@ class AskAiHelperSelectorTest(unittest.TestCase):
             self.assertEqual(app.services.settings.read()["ai_helper"], "ollama:qwen3")
             self.assertEqual(app.model.ai_helper_in_use["id"], "ollama:qwen3")
             hint_text = " ".join(_labels(page.token_hint))
-            self.assertIn("Every question goes to Ollama · qwen3", hint_text)
-            self.assertIn("Ollama can forward a question to a cloud model", hint_text)
-            for promise in ("Runs on this PC", "No tokens and no costs", "never leaves this computer"):
-                self.assertNotIn(promise, hint_text)
+            self.assertIn("Costs with Ollama · qwen3", hint_text)
+            self.assertEqual(page.send_notice.get_label(),
+                             f"Ask AI sends to Ollama · qwen3 at 127.0.0.1:11434. Ollama · qwen3 {warn}")
             app.set_setting("ai_enabled", True)
             lib = app.home.pages["library"]
             lib.ask_field.set_text("Wonderwall Oasis")
             lib._field_changed()
-            self.assertEqual(lib.ai_hint.get_label(), "Ask AI sends the title to Ollama · qwen3, which may forward "
-                                                      "it to a cloud model. Enter only searches your library.")
+            self.assertEqual(lib.ai_hint.get_label(), "Ask AI sends the title to Ollama · qwen3 at 127.0.0.1:11434. "
+                                                      f"Enter only searches your library. Ollama · qwen3 {warn}")
             self.assertEqual(settings_page.ai_helper_dd.values[settings_page.ai_helper_dd.get_selected()],
                              "ollama:qwen3")
 
-            # Select llama.cpp and LM Studio local LLMs -> persist and update token hint.
-            for local_id, expected_name in (("llama:gemma3", "llama.cpp · gemma3"),
-                                            ("lmstudio:mistral", "LM Studio · mistral")):
-                dd.set_selected(dd.values.index(local_id))
+            # Select llama.cpp and LM Studio -> persist; the destination comes from the id (server, model,
+            # loopback address), never from the state's display name; the token hint is about cost only.
+            for server_id, expected_name, where in (
+                    ("llama:gemma3", "llama.cpp · gemma3", "llama-server · gemma3 at 127.0.0.1:8080"),
+                    ("lmstudio:mistral", "LM Studio · mistral", "LM Studio · mistral at 127.0.0.1:1234")):
+                dd.set_selected(dd.values.index(server_id))
                 await asyncio.sleep(0.03)
-                self.assertEqual(app.services.settings.read()["ai_helper"], local_id)
-                self.assertIn(f"Runs on this PC with {expected_name}", " ".join(_labels(page.token_hint)))
+                self.assertEqual(app.services.settings.read()["ai_helper"], server_id)
+                hint_text = " ".join(_labels(page.token_hint))
+                self.assertIn(f"Costs with {expected_name}", hint_text)
+                self.assertIn("use no API tokens of an online service", hint_text)
+                self.assertEqual(page.send_notice.get_label(),
+                                 f"Ask AI sends to {where}. {where.split(' at ')[0]} {warn}")
+                # closing the token hint for good keeps the destination and the warning
+                app.model.close_token_hint(forever=True)
+                await asyncio.sleep(0.03)
+                self.assertFalse(page.token_hint.get_visible())
+                self.assertTrue(page.send_notice.get_visible())
+                self.assertIn(warn, page.send_notice.get_label())
+                app.set_setting("ai_token_hint", True)
+                app.model.token_hint_closed = False
+                app.model.notify_listeners()
 
             # Switch back to Codex (CLI agent) -> cloud token hint returns immediately.
             dd.set_selected(dd.values.index("codex"))

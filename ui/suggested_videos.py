@@ -13,7 +13,7 @@ from ui.core_bridge import tr  # noqa: E402
 
 
 def search_hint() -> str:
-    """What a YouTube search sends, said on its buttons (it is never part of a local Ask AI)."""
+    """What a YouTube search sends, said on its buttons (it is never part of an Ask AI request)."""
     return tr("Searches YouTube online: the song’s title and artist go to YouTube.")
 
 

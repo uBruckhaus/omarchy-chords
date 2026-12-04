@@ -174,7 +174,6 @@ HELPER_NOTES = (
     "No tools, MCP servers, extensions or project files.",
     "Ollama runs this model in the cloud: Chords does not use it.",
     "Ollama's model list could not be checked: Chords does not use its models now.",
-    "Ollama can forward a question to a cloud model: Chords does not count it as local.",
     "Not tried with Ask AI yet.",
     "Not signed in.",
 )
@@ -184,7 +183,8 @@ HELPER_NOTE_TEMPLATES = (
     "{0} is installed but not running.",
     "{0} is running without a chat model.",
     "{0} is not running.",
-    "Local model ({0}, {1}): no tokens, nothing leaves this PC.",
+    "{0} at {1}.",
+    "{0} may pass your question on to other services (for example a cloud model); {1} cannot check this.",
 )
 
 
@@ -197,18 +197,46 @@ def _template_re(t: str):
 _NOTE_PATTERNS: list = []
 
 
-def helper_runs_here(h) -> bool:
-    """Whether the window may say a helper "runs on this PC" / "never leaves this computer": only a
-    llama-server or LM Studio model (``is_local_helper_id``, by its id, whatever else the dict says).
-    Never an agent and never Ollama, which can forward a question to a cloud model (1.4.8)."""
-    if not isinstance(h, dict) or not core.is_local_helper_id(h.get("id")):
-        return False
-    return h.get("kind") == "local" or h.get("tokens") == "free"
-
-
 def helper_is_ollama(h) -> bool:
-    """An ``ollama:`` helper (its own non-local wording in the hints)."""
+    """An ``ollama:`` helper (its own cost wording in the token hint)."""
     return isinstance(h, dict) and core.is_ollama_id(h.get("id"))
+
+
+def helper_is_first_tier(h) -> bool:
+    """A llama-server / LM Studio helper, by its id (its own cost wording in the token hint only: never
+    a statement where a question goes, 1.4.10)."""
+    return isinstance(h, dict) and core.is_first_tier_id(h.get("id"))
+
+
+# --- where a send goes (1.4.10: every send names it first, with the forwarding warning) -------------------
+FORWARDING_WARNING = ("{0} may pass your question on to other services (for example a cloud model); "
+                      "{1} cannot check this.")
+
+
+def helper_destination(h) -> str:
+    """Where a send to this helper goes, in the interface language: the agent's name, or for a model
+    server the server, the model and its loopback address ("llama-server · gemma at 127.0.0.1:8080").
+    The server's name comes from its id (``plugin_ai.destination``), never from a display name."""
+    if not isinstance(h, dict) or not isinstance(h.get("id"), str):
+        return ""
+    return core.helper_destination(h, at=trf("{0} at {1}", ["{name}", "{address}"]))
+
+
+def helper_forwarding(h) -> str:
+    """The forwarding warning for this helper (always shown before a send, never closable)."""
+    if not isinstance(h, dict) or not isinstance(h.get("id"), str):
+        return ""
+    return trf(FORWARDING_WARNING, [core.helper_destination(h, address=False), "Chords"])
+
+
+def send_notice(h, missing: str | None = None) -> str:
+    """The line every place that sends shows before the click: "Ask AI sends to <destination>." plus
+    the forwarding warning; the chosen helper that is not ready; '' when there is no helper."""
+    if missing:
+        return trf("{0} is not available. Start it or choose another helper in Settings › AI.", [missing])
+    if not isinstance(h, dict) or not isinstance(h.get("id"), str):
+        return ""
+    return f"{trf('Ask AI sends to {0}.', [helper_destination(h)])} {helper_forwarding(h)}"
 
 
 def helper_note(note: str) -> str:

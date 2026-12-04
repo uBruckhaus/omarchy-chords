@@ -59,7 +59,7 @@ def spawn(coro) -> asyncio.Task:
 
 
 def _load_ai_helpers(services) -> list[dict]:
-    """chords.ai's helper list (agents + local LLMs) as dicts: id, name, ready, note, kind, tokens."""
+    """chords.ai's helper list (agents + model servers) as dicts: id, name, ready, note, kind, tokens."""
     try:
         states = services.ai_helper_states()
     except Exception as e:  # noqa: BLE001 - no helpers is a normal state
@@ -721,7 +721,7 @@ class ChordsModel(ChangeNotifier):
 
     @property
     def ai_ready_helpers(self) -> list[dict]:
-        """The helpers (agents, local LLMs, Ollama) that can answer now, in Automatic's order
+        """The helpers (agents, llama-server / LM Studio, Ollama) that can answer now, in Automatic's order
         (``ask_ai.automatic_order``)."""
         return [h for h in core.automatic_order(self.ai_helpers or []) if core.helper_ready(h)]
 
@@ -733,7 +733,7 @@ class ChordsModel(ChangeNotifier):
 
     @property
     def ai_enabled(self) -> bool:
-        """Settings › AI › Ask AI: the user's switch, else on as soon as an agent or local LLM is ready."""
+        """Settings › AI › Ask AI: the user's switch, else on as soon as an agent or model server is ready."""
         return ai_effective(self.settings.get("ai_enabled"), self.ai_ready_helpers)
 
     @property
@@ -798,7 +798,7 @@ class ChordsModel(ChangeNotifier):
 
     @fire
     async def refresh_ai_helpers(self):
-        """Which agents and local LLMs are installed and ready (checked off the GTK loop). A second
+        """Which agents and model servers are installed and ready (checked off the GTK loop). A second
         call while one check runs waits for that one (and gets its answer), never None."""
         running = self._ai_helpers_task
         if running is not None and not running.done():
@@ -1731,7 +1731,7 @@ class ChordsModel(ChangeNotifier):
     async def ask_ai_for_song(self, request: str):
         """Ask AI for a song: chords and structure only (no lyrics), as a library entry. Only the chosen
         AI helper gets the title and artist: YouTube is searched only when the user presses Search
-        YouTube on the Sheet (a local helper's "never leaves this computer" stays true)."""
+        YouTube on the Sheet (the window names the helper as the only destination of the request)."""
         words = request.strip()
         shown = self.ai_helper_shown    # what the window showed at the click (None before the first check)
         if not words or await self._ai_off_after_check():

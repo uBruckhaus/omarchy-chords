@@ -128,7 +128,9 @@ class ReviewWindowTest(unittest.TestCase):
             lib.ask_field.set_text("Wonderwall Oasis")
             lib._field_changed()
             self.assertTrue(lib.ai_hint.get_visible())
-            self.assertIn("tokens", lib.ai_hint.get_label())
+            # 1.4.10: the hint names where the title goes and warns that the helper may pass it on
+            self.assertIn("Ask AI sends the title to X.", lib.ai_hint.get_label())
+            self.assertIn("X may pass your question on to other services", lib.ai_hint.get_label())
             lib.ask_field.emit("activate")
             await asyncio.sleep(0.02)
             self.assertEqual(asked, [])

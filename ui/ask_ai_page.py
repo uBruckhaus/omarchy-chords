@@ -13,7 +13,8 @@ from ui import core_bridge as core  # noqa: E402
 from ui.app_look import (AppSpace, guard_text_field, button, chip, clear, css, flow, flow_add, icon, label, scrolled,  # noqa: E402
                          window_header)
 from ui.core_bridge import naming_of, tr, trf  # noqa: E402
-from ui.labels import SPARKLE, chord_name, helper_is_ollama, helper_runs_here, key_name  # noqa: E402
+from ui.labels import (SPARKLE, chord_name, helper_destination, helper_is_first_tier, helper_is_ollama,  # noqa: E402
+                       key_name, send_notice)
 from ui.model import instrument_display_name, spawn  # noqa: E402
 from ui.rhythm_painter import RhythmMiniStripWidget  # noqa: E402
 
@@ -86,15 +87,9 @@ def _examples(cat: str, hard: str | None = None, has_song: bool = False) -> list
             ("media-playlist-repeat-symbolic", tr("How to practise a tricky solo or chord change with an A–B loop"))]
 
 
-def _is_local_helper(h: dict) -> bool:
-    return helper_runs_here(h)
-
-
 def _helper_display_label(h: dict) -> str:
-    name = str(h.get("name") or h.get("id") or "")
-    if _is_local_helper(h):
-        return trf("{0} (Local)", [name])
-    return name
+    """The helper's name in the drop-down, nothing added (no label says where it sends, 1.4.10)."""
+    return str(h.get("name") or h.get("id") or "")
 
 
 def _auto_helper(ready: list[dict]) -> dict | None:
@@ -145,10 +140,15 @@ class AskAiPage:
         self.context = Gtk.Box()
         self.composer = self._build_composer()
         self.result = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.md)
+        # Where a question goes, with the forwarding warning: ALWAYS shown while a helper would answer
+        # (1.4.10), above every button of this page that sends (Ask, the song's tips and chord check);
+        # never part of the closable token hint.
+        self.send_notice = label("", "chords-small", wrap=True)
+        self.send_notice.set_name("ask-ai-send-notice")
         self.token_hint = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self._hint_sig = None
-        for w in (self.helper_bar, self.token_hint, self.categories, self.instruments, self.help_card, self.context,
-                  self.composer, self.result):
+        for w in (self.helper_bar, self.send_notice, self.token_hint, self.categories, self.instruments,
+                  self.help_card, self.context, self.composer, self.result):
             self.body.append(w)
         from ui.suggested_videos import SuggestedVideosCard
         self.videos = SuggestedVideosCard(model, for_song_id=None)
@@ -172,7 +172,7 @@ class AskAiPage:
     def shown(self):
         self.refresh()
         # the helpers again (idle only): the banner names the helper the next question really uses,
-        # also when an agent signed in or a local LLM started since the last check
+        # also when an agent signed in or a model server started since the last check
         self._refresh_helpers()
         GLib.idle_add(lambda: (self.entry.grab_focus(), GLib.SOURCE_REMOVE)[1])
 
@@ -187,15 +187,15 @@ class AskAiPage:
         dd = Gtk.DropDown()
         dd.set_name("ask-ai-helper-select")
         dd.set_valign(Gtk.Align.CENTER)
-        dd.set_tooltip_text(tr("Choose which AI agent or local LLM Ask AI uses for song lookup, chord checks and "
-                               "practice coaching."))
+        dd.set_tooltip_text(tr("Choose which AI agent or model server Ask AI uses for song lookup, chord checks "
+                               "and practice coaching."))
         dd.values = []
         dd.ready = False
         dd.connect("notify::selected", self._on_helper_selected)
         self.helper_dropdown = dd
         row.append(dd)
         self.helper_refresh_btn = button(None, "view-refresh-symbolic", kind="icon",
-                                         tooltip=tr("Refresh AI agents and local LLMs"),
+                                         tooltip=tr("Refresh AI agents and model servers"),
                                          on_click=self._refresh_helpers)
         self.helper_refresh_btn.set_name("ask-ai-helper-refresh")
         self.helper_refresh_btn.set_valign(Gtk.Align.CENTER)
@@ -350,9 +350,18 @@ class AskAiPage:
             self.model.cancel_coach()
 
     # --- refresh ---------------------------------------------------------------------------------------
+    def _fill_send_notice(self) -> None:
+        """Where the next question goes and that the helper may pass it on: always visible (never closed
+        with the token hint), the chosen helper that is not ready, or nothing without a helper."""
+        m = self.model
+        text = send_notice(m.ai_helper_in_use, m.ai_helper_unavailable)
+        self.send_notice.set_label(text)
+        self.send_notice.set_visible(bool(text))
+
     def _fill_token_hint(self) -> None:
-        """What a question costs: an online agent's tokens or plan, or nothing for a local LLM. Closable
-        (this run) and switchable off (Settings › AI › Token hint brings it back)."""
+        """What a question costs (cost only, never where it goes: that is ``send_notice``): an agent's
+        tokens or plan; llama-server / LM Studio use no API tokens of an online service. Closable (this
+        run) and switchable off (Settings › AI › Token hint brings it back)."""
         m = self.model
         helper = m.ai_helper_in_use
         sig = (m.show_token_hint, helper.get("id") if helper else None,
@@ -366,32 +375,28 @@ class AskAiPage:
         self.token_hint.set_visible(m.show_token_hint)
         if not m.show_token_hint:
             return
-        local = _is_local_helper(helper)
-        ollama = not local and helper_is_ollama(helper)
         name = helper.get("name") or helper.get("id")
         card = Gtk.Box(spacing=AppSpace.md)
         css(card, "chords-card-accent")
-        ic = icon("computer-symbolic" if local else "dialog-information-symbolic", 18)
+        ic = icon("dialog-information-symbolic", 18)
         ic.set_valign(Gtk.Align.START)
         ic.add_css_class("chords-accent")
         card.append(ic)
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.xs, hexpand=True)
-        if local:
-            text.append(label(trf("Runs on this PC with {0}", [name]), "chords-strong", wrap=True))
-            text.append(label(tr("No tokens and no costs: the question never leaves this computer."),
+        # cost only (1.4.10): no text here says where a question goes or that it stays anywhere
+        if helper_is_first_tier(helper):
+            text.append(label(trf("Costs with {0}", [name]), "chords-strong", wrap=True))
+            text.append(label(tr("llama-server and LM Studio use no API tokens of an online service."),
                               "chords-dim chords-small", wrap=True))
-        elif ollama:
-            # Ollama can forward a question to a cloud model, and Chords can not bind the send to a model
-            # it checked: no "on this PC" promise (review #16363, 1.4.8)
-            text.append(label(trf("Every question goes to {0}", [name]), "chords-strong", wrap=True))
-            text.append(label(tr("Ollama can forward a question to a cloud model, so Chords does not promise that "
-                                 "it stays on this PC. For questions that never leave this computer, choose "
-                                 "llama.cpp or LM Studio in Settings › AI."), "chords-dim chords-small", wrap=True))
+        elif helper_is_ollama(helper):
+            text.append(label(trf("Costs with {0}", [name]), "chords-strong", wrap=True))
+            text.append(label(tr("Ollama's cloud models count against your ollama.com account; Chords does not "
+                                 "use the models Ollama lists as cloud ones."), "chords-dim chords-small", wrap=True))
         else:
             text.append(label(trf("Uses the tokens of {0}", [name]), "chords-strong", wrap=True))
-            text.append(label(tr("Every question goes to this agent and counts against its plan limits or API "
-                                 "tokens. A local LLM (llama.cpp, LM Studio) answers for free: choose it "
-                                 "in Settings › AI."), "chords-dim chords-small", wrap=True))
+            text.append(label(tr("Every question counts against this agent's plan limits or API tokens. "
+                                 "llama-server and LM Studio use no API tokens of an online service: choose "
+                                 "one in Settings › AI."), "chords-dim chords-small", wrap=True))
         never = button(tr("Don't show again"), kind="text", on_click=lambda: m.close_token_hint(forever=True))
         never.set_halign(Gtk.Align.START)
         text.append(never)
@@ -405,6 +410,7 @@ class AskAiPage:
     def refresh(self) -> None:
         m = self.model
         self._sync_helper_selector()
+        self._fill_send_notice()
         self._fill_token_hint()
         running = self.running
         self.loading.set_visible(running)
@@ -424,9 +430,9 @@ class AskAiPage:
         use = m.ai_helper_in_use
         missing = m.ai_helper_unavailable
         self.helper_label.set_label(
-            trf("AI: {0} · Never returns lyrics.", [use.get("name") or use.get("id")]) if use else
+            trf("AI: {0} · Never returns lyrics.", [helper_destination(use)]) if use else
             trf("{0} is not available. Start it or choose another helper in Settings › AI.", [missing]) if missing else
-            tr("Uses the AI agent or LLM chosen in Settings › AI. Never returns lyrics."))
+            tr("Uses the AI agent or model server chosen in Settings › AI. Never returns lyrics."))
         sig = (m.has_song, m.current_id, m.asking_ai, m.options.transpose, m.options.capo, m.options.easy,
                m.coach_question, id(m.coach_answer), m.coach_error, m.has_detection,
                m.settings.get("note_names"), self.category,

@@ -1163,6 +1163,21 @@ class SheetPage:
             mb.set_sensitive(False)
         pop = Gtk.Popover()
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        # Where the two direct sends below go, with the forwarding warning: always shown above them
+        # (1.4.10), filled again each time the menu opens (the helper may have changed meanwhile).
+        notice = Gtk.Label(xalign=0, wrap=True, max_width_chars=44)
+        notice.set_name("sheet-ai-send-notice")
+        notice.add_css_class("dim-label")
+        col.append(notice)
+
+        def fill_notice(*_):
+            from ui.labels import send_notice
+            text = send_notice(getattr(m, "ai_helper_in_use", None), getattr(m, "ai_helper_unavailable", None))
+            notice.set_label(text)
+            notice.set_visible(bool(text))
+        fill_notice()
+        pop.connect("show", fill_notice)
+        self.ai_send_notice = notice
 
         def item(name, icon, text, fn, sensitive=True):
             btn = _button(text, icon, name=name)

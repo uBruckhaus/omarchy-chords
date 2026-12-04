@@ -262,7 +262,7 @@ class ChordsSettingsPage:
 
     # --- AI ----------------------------------------------------------------------------------------
     def _refresh_helpers(self) -> None:
-        """The agents and local LLMs plugin_ai finds (the model checks them off the GTK loop; a check
+        """The agents and model servers plugin_ai finds (the model checks them off the GTK loop; a check
         already running at start is joined, so this never shows "none found" too early)."""
         self._loading = True
         self._fill_ai(self.model.settings)
@@ -305,11 +305,11 @@ class ChordsSettingsPage:
         on = self.model.ai_enabled
         auto = self.model.ai_auto
         box.append(_row(tr("Ask AI"), self._switch("ai_enabled", on),
-                        tr("Song look-ups, chord checks, tips and the practice coach through an AI agent or a local "
-                           "LLM on this PC. On by itself as soon as one is installed, until you switch it off. "
-                           "Off: nothing is sent anywhere.") if auto else
-                        tr("Song look-ups, chord checks, tips and the practice coach through an AI agent or a local "
-                           "LLM on this PC. Off: nothing is sent anywhere.")))
+                        tr("Song look-ups, chord checks, tips and the practice coach through an AI agent or a model "
+                           "server. On by itself as soon as one is installed, until you switch it off. Off: nothing "
+                           "is sent anywhere.") if auto else
+                        tr("Song look-ups, chord checks, tips and the practice coach through an AI agent or a model "
+                           "server. Off: nothing is sent anywhere.")))
         everything = core.automatic_order(self._helpers or [])   # the order "The first one that is ready" means
         ready = [h for h in everything if core.helper_ready(h)]
         saved = self.model.ai_helper_choice           # a legacy "shared" is Automatic
@@ -321,12 +321,13 @@ class ChordsSettingsPage:
         helper.set_sensitive(on and not self.model.ai_busy)     # not while a question runs on the old one
         self.ai_helper_dd = helper
         box.append(_row(tr("AI agent & LLM"), helper,
-                        tr("Choose which AI agent or local LLM Ask AI uses for song lookup, chord checks and practice "
-                           "coaching.")))
+                        tr("Choose which AI agent or model server Ask AI uses for song lookup, chord checks "
+                           "and practice coaching.")))
         names = [h["name"] for h in ready]
         waiting = [h["name"] for h in everything if not core.helper_ready(h)]
-        status = tr("Checking available agents and local LLMs…") if self._loading else (
-            tr("No signed-in AI agent or running local LLM found. Sign in to an agent or start a local LLM server.")
+        status = tr("Checking available agents and model servers…") if self._loading else (
+            tr("No signed-in AI agent or running model server found. Sign in to an agent or start a model server "
+               "(llama-server, Ollama, LM Studio).")
             if not names else trf("Ready: {0}", [", ".join(names)]))
         if waiting and not self._loading:
             status += " · " + trf("Installed but not ready: {0}", [", ".join(waiting)])
@@ -343,8 +344,9 @@ class ChordsSettingsPage:
         if everything and not self._loading:
             box.append(self._helper_list(everything))
         box.append(_row(tr("Token hint"), self._switch("ai_token_hint", s.get("ai_token_hint") is not False),
-                        tr("Shows on the Ask AI page what a question costs: an online agent uses its tokens or plan "
-                           "limits, a local LLM runs on this PC for free.")))
+                        tr("Shows on the Ask AI page what a question costs: an agent uses its tokens or plan limits, "
+                           "llama-server and LM Studio use no API tokens of an online service. Where a question "
+                           "goes is always shown.")))
         card.append(section_card(tr("AI"), box))
         self.ready = was
 
@@ -393,7 +395,7 @@ class ChordsSettingsPage:
             "YouTube; when you press Search YouTube on a song’s videos card, "
             "the song’s title and artist are searched on YouTube; optional web rhythm "
             "packs you import are downloaded over HTTPS; with Ask AI on, "
-            "your request goes to the AI agent you chose above.")))
+            "your request goes to the AI helper you chose above, which may pass it on to other services.")))
         return section_card(tr("About"), box)
 
     def dispose(self) -> None:

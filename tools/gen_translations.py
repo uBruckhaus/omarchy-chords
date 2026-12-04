@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -59,6 +60,16 @@ def parse_dart(text: str) -> dict[str, dict[str, str]]:
 
 PLUGIN_STRINGS = ROOT / "tools" / "plugin_strings.json"
 
+# Maprisma Chords' texts that promise a question stays on this computer (or call a helper "local"): Chords
+# makes no such promise (1.4.10, every send names its destination with a forwarding warning), so they are
+# left out of the catalogs, by the English key (also the renamed copies). The plugin's own texts never have them.
+NO_LOCAL_PROMISE = re.compile(r"(?i)local LLM|local model|\(local\b|on this PC|this computer|nothing leaves|"
+                              r"never leaves?|stays? local|count(?:s|ed)? as local|runs here|or LLM chosen")
+
+
+def promises_locality(key: str) -> bool:
+    return bool(NO_LOCAL_PROMISE.search(key))
+
 
 def plugin_strings() -> dict[str, dict[str, str]]:
     """The plugin's own texts (not in Maprisma Chords), {lang: {english: translation}}."""
@@ -75,10 +86,10 @@ def build(catalogs: dict[str, dict[str, str]], extra: dict[str, dict[str, str]] 
             out[code] = {}
             continue
         source = catalogs.get(code, {})
-        catalog = dict(source)
+        catalog = {k: v for k, v in source.items() if not promises_locality(k)}
         for key, value in source.items():
             renamed = rename(key)
-            if renamed != key and renamed not in source:
+            if renamed != key and renamed not in source and not promises_locality(renamed):
                 catalog[renamed] = rename(value)
         for key, value in (extra or {}).get(code, {}).items():
             catalog.setdefault(key, value)

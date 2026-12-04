@@ -884,7 +884,7 @@ class ChordsAi:
         none); when the helper found now differs, nothing is sent (``HelperChanged``)."""
         helper_id, states = self._resolve_helper()
         if shown_helper is not _NOT_SHOWN and helper_id != shown_helper:
-            # the name from the same look-up (no second probe of the local servers)
+            # the name from the same look-up (no second probe of the model servers)
             name = next((str(s.get("name") or helper_id) for s in states if s["id"] == helper_id), helper_id)
             raise HelperChanged(name)
         return helper_id
@@ -897,8 +897,8 @@ class ChordsAi:
         ready = [s["id"] for s in states if ask_ai.helper_ready(s)]
         preferred = (self._helper() or "").strip() if self._helper is not None else ""
         if preferred and preferred != "shared":
-            # The helper the user chose, or nothing: never a silent switch to another one (a local
-            # LLM that is down must not hand the question to a signed-in cloud agent).
+            # The helper the user chose, or nothing: never a silent switch to another one (the
+            # question goes only to the destination the window named).
             if preferred in ready:
                 return preferred, states
             name = next((str(s.get("name") or preferred) for s in states if s["id"] == preferred), preferred)

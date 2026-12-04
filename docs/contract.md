@@ -126,8 +126,9 @@ Code: `chords/styles.py` (port of styles.dart), `chords/library.py` (categories,
 ## AI
 
 Ask AI (song by title/artist, check the detected chords, beginner tips and strumming, suggested videos)
-uses the vendored `plugin_ai.py` (API 2: the agents signed in on the PC — Claude Code, Codex, pi … — and
-local LLMs; look-ups only, no tools except web where the original allows it). **Automatic** (Uwe's rule):
+uses the vendored `plugin_ai.py` (API 3: the agents signed in on the PC — Claude Code, Codex, pi … — and
+model servers on loopback ports; no promise where a question goes, every send names its destination with the
+forwarding warning; look-ups only, no tools except web where the original allows it). **Automatic** (Uwe's rule):
 setting `ai_enabled` None = on while a helper is ready (`chords.ai.ask_ai.helper_states()`), the user's
 switch (True/False) always wins; Settings › AI lists the helpers with their notes (through `tr()`) and picks
 one; the Ask AI page shows a closable token hint (`ai_token_hint`). **Nothing is sent to an AI without an

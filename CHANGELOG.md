@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.4.10 (2026-12-04)
+
+Marketplace review (#16363, 2026-12-04), two Mediums: (a) the Sheet's Ask AI menu sent the song's data
+without naming the helper or warning that it may forward it, and the Ask AI page's Ollama warning went away
+with the closable token hint; (b) a same-user OpenAI-compatible listener on a loopback port was taken as
+proof that a model runs on this computer, so a local forwarding service could get the full prompt while the
+window said the data stays here. Chords now promises nothing about where a question goes, for any helper.
+
+- **Every send names its destination first, with an always-visible forwarding warning** (`ui/labels.py` →
+  `send_notice()`, `helper_destination()`, `helper_forwarding()`): the agent's name, or the server, model and
+  address taken from the helper id ("llama-server · gemma at 127.0.0.1:8080"), and "*Helper* may pass your
+  question on to other services (for example a cloud model); Chords cannot check this." Shown on the Ask AI
+  page above all its send buttons (`ui/ask_ai_page.py` → `_fill_send_notice()`; not part of the token hint,
+  so closing or switching that off keeps it), at the top of the Sheet's Ask AI menu above "Beginner tips and
+  strumming" and "Check the detected chords" (`ui/sheet_page.py` → `_ai_menu()`, filled again each time it
+  opens) and under the Library's quick-add field. A question still only goes to the helper the window named.
+- **No locality promise anywhere**: "Runs on this PC", "never leaves this computer", "(Local)", "nothing
+  leaves this PC" and "local LLM" are gone from the window, the helper notes, the README and all eight
+  translation catalogs (`tools/gen_translations.py` leaves Maprisma Chords' texts with such promises out).
+  `ui/labels.py` → `helper_runs_here()` is gone; `chords/ai/ask_ai.py` → `is_local_helper_id()` is now
+  `is_first_tier_id()`, used only for Automatic's order (agents, then llama-server / LM Studio, then Ollama:
+  unchanged) and the token hint's cost wording. `OLLAMA_NOTE` is gone; helper states carry no "local" key.
+  `HelperNotLocal` / `ollama_model_is_local()` are now `OllamaCloudModel` / `ollama_model_not_cloud()` (the
+  same best-effort cloud-model filter, no promise).
+- The token hint is about cost only (an agent's tokens or plan; llama-server and LM Studio use no API tokens
+  of an online service; Ollama's cloud models count against the ollama.com account).
+- `plugin_ai.py` re-vendored from the shared library (omarchy-plugin-ai d4d39b8, API 3: `destination()`,
+  `FORWARDING_WARNING`, no "nothing leaves this PC" note, `is_local()` only an ordering tier, `ask(approved=)`
+  instead of `require_local=`); `plugin_costs.py` still not shipped.
+- Unchanged: Chords' Automatic order, one request per question without a resend, no fallback to another
+  helper, no `ollama.service` start.
+
 ## 1.4.9 (2026-12-04)
 
 `plugin_ai.py` re-vendored from the shared library (omarchy-plugin-ai 1ec3e68) with its `vendor.py`, unchanged

@@ -46,7 +46,7 @@ def _make_ai(env, settings: SettingsStore):
 
 
 def _helper_states() -> list:
-    """The agents and local LLMs chords.ai / plugin_ai find on this PC."""
+    """The agents and model servers chords.ai / plugin_ai find."""
     from chords.ai import ask_ai
     return ask_ai.helper_states()
 
@@ -60,7 +60,7 @@ class ChordsServices:
         self.engine_factory = engine_factory
         # Ask AI through plugin_ai (Settings › AI), on by itself while a helper is ready.
         self.ai = ai
-        # Lists the installed agents and local LLMs (tests: a fake that finds nothing).
+        # Lists the installed agents and model servers (tests: a fake that finds nothing).
         self.ai_helper_states = ai_helper_states or _helper_states
         self.read_look = read_look
         # Where Export puts the PDF and the .cho: ~/Documents/Chords.

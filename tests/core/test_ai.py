@@ -339,7 +339,7 @@ class ChordsAiTest(TempState):
         self.assertEqual(list(by_id), ["claude", "pi"])
         claude = by_id["claude"]
         self.assertEqual((claude["name"], claude["kind"], claude["tokens"], claude["ready"], claude["signed_in"],
-                          claude["installed"], claude["local"]), ("Claude Code", "agent", "plan", True, True, True, False))
+                          claude["installed"], "local" in claude), ("Claude Code", "agent", "plan", True, True, True, False))
         self.assertIn("note", claude)
         self.assertFalse(by_id["pi"]["ready"])                 # not signed in, no local default model
         self.assertIn("Not signed in", by_id["pi"]["note"])

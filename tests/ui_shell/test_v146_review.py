@@ -35,17 +35,17 @@ class AgentsAreNeverLocalTest(unittest.TestCase):
         with mock.patch.object(plugin_ai, "helpers", lambda **_kw: found), \
                 mock.patch.object(ask_ai, "ollama_cloud_models", lambda: set()):   # 1.4.7: Ollama's list read
             states = {s["id"]: s for s in ask_ai.helper_states()}
+        # 1.4.10: no state carries "local" at all; kind/tokens are the id's tier and cost only
         for hid in ("pi", "hermes", "pi:ollama/qwen3"):
-            self.assertEqual((states[hid]["local"], states[hid]["kind"], states[hid]["tokens"]),
+            self.assertEqual(("local" in states[hid], states[hid]["kind"], states[hid]["tokens"]),
                              (False, "agent", "plan"), hid)
-        # 1.4.8: Ollama is not local (its own tier, after the local servers)
-        self.assertEqual((states["ollama:qwen3"]["local"], states["ollama:qwen3"]["kind"],
+        self.assertEqual(("local" in states["ollama:qwen3"], states["ollama:qwen3"]["kind"],
                           states["ollama:qwen3"]["tokens"]), (False, "ollama", "plan"))
         for hid in ("llama:gemma", "lmstudio:"):
-            self.assertEqual((states[hid]["local"], states[hid]["kind"], states[hid]["tokens"]),
-                             (True, "local", "free"), hid)
-        self.assertFalse(ask_ai.is_local_helper_id("pi:llama/x"))
-        self.assertFalse(ask_ai.is_local_helper_id(None))
+            self.assertEqual(("local" in states[hid], states[hid]["kind"], states[hid]["tokens"]),
+                             (False, "local", "free"), hid)
+        self.assertFalse(ask_ai.is_first_tier_id("pi:llama/x"))
+        self.assertFalse(ask_ai.is_first_tier_id(None))
 
 
 class ResolveOnceTest(unittest.TestCase):
@@ -150,8 +150,9 @@ class OfferDeadlineTest(unittest.TestCase):
 
 class AgentNotesTest(unittest.TestCase):
     def test_agent_notes_never_say_on_this_pc(self):
-        """1.4.9: plugin_ai (1ec3e68) no longer words pi/Hermes as local and has no pi:<provider>/<model>
-        ids, so Chords passes agent notes on as they are (its own rewrite is gone)."""
+        """1.4.9: plugin_ai no longer words pi/Hermes as local and has no pi:<provider>/<model> ids, so
+        Chords passes agent notes on as they are. 1.4.10: server notes too (plugin_ai d4d39b8 names the
+        server and its address and ends with the forwarding warning; Chords' OLLAMA_NOTE is gone)."""
         from unittest import mock
         import plugin_ai
         from chords.ai import ask_ai
@@ -165,14 +166,14 @@ class AgentNotesTest(unittest.TestCase):
 
         for facts in plugin_ai.HELPERS.values():
             self.assertNotIn("this PC", facts.note)
+        warning = plugin_ai.FORWARDING_WARNING.format(helper="Ollama", app="Chords")
         found = [H("pi", "No tools, MCP servers, extensions or project files."),
-                 H("ollama:q", "Ollama can forward a question to a cloud model, so this plugin does not promise "
-                               "that it stays on this PC.")]
+                 H("ollama:q", f"Ollama at 127.0.0.1:11434. {warning}")]
         with mock.patch.object(ask_ai.plugin_ai, "helpers", return_value=found), \
                 mock.patch.object(ask_ai, "ollama_cloud_models", lambda: set()):   # 1.4.7: Ollama's list read
             notes = {s["id"]: s["note"] for s in ask_ai.helper_states()}
         self.assertEqual(notes["pi"], "No tools, MCP servers, extensions or project files.")
-        self.assertEqual(notes["ollama:q"], ask_ai.OLLAMA_NOTE)       # 1.4.8: Chords' own note
+        self.assertEqual(notes["ollama:q"], f"Ollama at 127.0.0.1:11434. {warning}")
 
 
 if __name__ == "__main__":
