@@ -394,7 +394,7 @@ class ModelFixesTest(unittest.TestCase):
             m.services.settings.set("ai_enabled", True)
             m.ai_helpers = [{"id": "x", "name": "X", "ready": True}]
             asked = []
-            m.ask_ai_for_song = lambda w: asked.append(w)
+            m.ask_ai_for_song = lambda w, *, shown_helper=None: asked.append((w, shown_helper))
             from ui.library_page import LibraryPage
 
             class Field:
@@ -408,6 +408,7 @@ class ModelFixesTest(unittest.TestCase):
                     self.t = t
             page = LibraryPage.__new__(LibraryPage)
             page.model, page.ask_field, page.search = m, Field("Wonderwall Oasis"), Field("")
+            page._ai_shown_helper = "x"
             page._ask_or_import()
             self.assertEqual(asked, [])
             self.assertEqual(m.query, "Wonderwall Oasis")
@@ -415,8 +416,8 @@ class ModelFixesTest(unittest.TestCase):
                              "Enter searches your library. To look the song up, press Ask AI.")
             self.assertIsNone(self.notices[-1].action)
             self.assertIsNone(self.notices[-1].on_action)
-            page._go_clicked()                   # only the Ask AI button sends
-            self.assertEqual(asked, ["Wonderwall Oasis"])
+            page._go_clicked()                   # only the Ask AI button sends, bound to _ai_shown_helper
+            self.assertEqual(asked, [("Wonderwall Oasis", "x")])
         asyncio.run(go())
 
     def test_sheet_ai_notice_updates_before_sig_return_and_pins_shown_helper(self):
@@ -523,6 +524,306 @@ class ModelFixesTest(unittest.TestCase):
             await m.ask_check(shown_helper=page._ai_shown_helper)
             self.assertEqual(sent, [("llama:gemma", "beginner-tips"), ("llama:gemma", "check-detection")])
         asyncio.run(go())
+
+    # --- 1.4.11 (#16363 Medium 1 & 2): click-bound shown_helper on AskAiPage, LibraryPage & Model -----
+    def test_ask_ai_page_binds_click_to_rendered_helper_and_fails_closed(self):
+        """1.4.11 (#16363 Medium 1): AskAiPage._fill_send_notice() pins self._ai_shown_helper to the
+        exact helper rendered in send_notice, and _send() passes it synchronously so a discovery result
+        arriving before click or before coroutine start fails closed and sends nothing."""
+        from chords.ai.prompts import ChordsAi
+        from tests.core.test_ai import LOOKUP_ANSWER
+        from ui import model as model_mod
+        from ui.ask_ai_page import AskAiPage
+
+        class FakeLabel:
+            def __init__(self):
+                self.label = ""
+                self.visible = False
+
+            def set_label(self, text):
+                self.label = text
+
+            def set_visible(self, visible):
+                self.visible = bool(visible)
+
+        class FakeEntry:
+            def __init__(self, text):
+                self.text = text
+
+            def get_text(self):
+                return self.text
+
+        async def go():
+            llama = {"id": "llama:gemma", "name": "llama.cpp · gemma", "kind": "local", "tokens": "free", "ready": True}
+            claude = {"id": "claude", "name": "Claude Code", "kind": "agent", "tokens": "plan", "ready": True}
+            live_states = [llama]
+            sent = []
+
+            def fake_ask(helper_id, prompt, schema, task):
+                sent.append((helper_id, task))
+                if task == "song-lookup":
+                    return LOOKUP_ANSWER
+                return '{"answer":"Try capo 2.","tips":[]}'
+
+            m = self.model()
+            m.services.settings.set("ai_enabled", True)
+            m.services.ai_helper_states = lambda: list(live_states)
+            m.services.ai = ChordsAi(
+                enabled=lambda: bool(m.services.settings.read().get("ai_enabled")),
+                helper=lambda: str(m.services.settings.read().get("ai_helper") or ""),
+                states_override=lambda: list(live_states),
+                ask_override=fake_ask,
+            )
+
+            page = AskAiPage.__new__(AskAiPage)
+            page.model = m
+            page.category = "songs"
+            page.instrument = "guitar"
+            page.entry = FakeEntry("Wonderwall – Oasis")
+            page.send_notice = FakeLabel()
+            page._ai_shown_helper = None
+
+            # 1) Probing / unrendered notice: _ai_shown_helper is None; even if discovery populates
+            #    claude before click, _send() passes shown_helper=None -> fails closed, sends nothing.
+            m.ai_helpers = None
+            page._fill_send_notice()
+            self.assertIsNone(page._ai_shown_helper)
+            self.assertFalse(page.send_notice.visible)
+            live_states[:] = [claude]
+            m.ai_helpers = [claude]
+            page._send()
+            await wait_for(lambda: not model_mod._TASKS)
+            self.assertEqual(sent, [], "unrendered AskAiPage notice must never send")
+
+            # 2) Unavailable chosen helper: _ai_shown_helper is None.
+            m.services.settings.set("ai_helper", "llama:gemma")
+            m.ai_helpers = [claude, dict(llama, ready=False)]
+            page._fill_send_notice()
+            self.assertTrue(page.send_notice.visible)
+            self.assertIn("is not available", page.send_notice.label)
+            self.assertIsNone(page._ai_shown_helper)
+            m.services.settings.set("ai_helper", "")
+
+            # 3) Notice rendered llama:gemma; claude arrives before refresh (stale notice).
+            live_states[:] = [llama]
+            m.ai_helpers = [llama]
+            page._fill_send_notice()
+            self.assertEqual(page._ai_shown_helper, "llama:gemma")
+            self.assertIn("llama-server · gemma at 127.0.0.1:8080", page.send_notice.label)
+            self.assertIn("may pass your question on to other services", page.send_notice.label)
+
+            live_states[:] = [claude, llama]
+            m.ai_helpers = [claude, llama]   # discovery updated model, AskAiPage not refreshed yet
+            page.category = "songs"
+            page._send()
+            await wait_for(lambda: not model_mod._TASKS)
+            page.category = "chords"
+            page._send()
+            await wait_for(lambda: not model_mod._TASKS)
+            self.assertEqual(sent, [], "stale AskAiPage notice must fail closed for song lookup and coach")
+
+            # 4) Once AskAiPage re-renders claude, both song lookup and coach succeed with claude.
+            page._fill_send_notice()
+            self.assertEqual(page._ai_shown_helper, "claude")
+            self.assertIn("Ask AI sends to Claude Code.", page.send_notice.label)
+            page.category = "songs"
+            page._send()
+            await wait_for(lambda: not model_mod._TASKS)
+            page.category = "chords"
+            page._send()
+            await wait_for(lambda: not model_mod._TASKS)
+            self.assertEqual(sent, [("claude", "song-lookup"), ("claude", "coach")])
+        asyncio.run(go())
+
+    def test_library_page_binds_click_to_rendered_helper_and_fails_closed(self):
+        """1.4.11 (#16363 Medium 1): LibraryPage._update_ai_hint() pins self._ai_shown_helper to the
+        exact helper rendered in ai_hint, and _go_clicked() / _ask_ai() pass it synchronously."""
+        from chords.ai.prompts import ChordsAi
+        from tests.core.test_ai import LOOKUP_ANSWER
+        from ui import model as model_mod
+        from ui.library_page import LibraryPage
+
+        class FakeLabel:
+            def __init__(self):
+                self.label = ""
+                self.visible = False
+
+            def set_label(self, text):
+                self.label = text
+
+            def set_visible(self, visible):
+                self.visible = bool(visible)
+
+        class FakeEntry:
+            def __init__(self, text):
+                self.text = text
+
+            def get_text(self):
+                return self.text
+
+        async def go():
+            llama = {"id": "llama:gemma", "name": "llama.cpp · gemma", "kind": "local", "tokens": "free", "ready": True}
+            claude = {"id": "claude", "name": "Claude Code", "kind": "agent", "tokens": "plan", "ready": True}
+            live_states = [llama]
+            sent = []
+
+            def fake_ask(helper_id, prompt, schema, task):
+                sent.append((helper_id, task))
+                return LOOKUP_ANSWER
+
+            m = self.model()
+            m.services.settings.set("ai_enabled", True)
+            m.services.ai_helper_states = lambda: list(live_states)
+            m.services.ai = ChordsAi(
+                enabled=lambda: bool(m.services.settings.read().get("ai_enabled")),
+                helper=lambda: str(m.services.settings.read().get("ai_helper") or ""),
+                states_override=lambda: list(live_states),
+                ask_override=fake_ask,
+            )
+
+            page = LibraryPage.__new__(LibraryPage)
+            page.model = m
+            page.ask_field = FakeEntry("Wonderwall – Oasis")
+            page.ai_hint = FakeLabel()
+            page._ai_shown_helper = None
+
+            # 1) Hidden/empty hint (probing) -> _ai_shown_helper is None -> fails closed even after discovery.
+            m.ai_helpers = None
+            page._update_ai_hint()
+            self.assertIsNone(page._ai_shown_helper)
+            self.assertFalse(page.ai_hint.visible)
+            live_states[:] = [claude]
+            m.ai_helpers = [claude]
+            page._go_clicked()
+            await wait_for(lambda: not model_mod._TASKS)
+            self.assertEqual(sent, [], "hidden LibraryPage ai_hint must never send")
+
+            # 2) Hint renders llama:gemma -> claude arrives before refresh -> fails closed.
+            live_states[:] = [llama]
+            m.ai_helpers = [llama]
+            page._update_ai_hint()
+            self.assertEqual(page._ai_shown_helper, "llama:gemma")
+            self.assertTrue(page.ai_hint.visible)
+            self.assertIn("llama-server · gemma at 127.0.0.1:8080", page.ai_hint.label)
+
+            live_states[:] = [claude, llama]
+            m.ai_helpers = [claude, llama]
+            page._go_clicked()
+            await wait_for(lambda: not model_mod._TASKS)
+            self.assertEqual(sent, [], "stale LibraryPage ai_hint must never send to another helper")
+
+            # 3) Hint re-renders claude -> click sends to claude.
+            page._update_ai_hint()
+            self.assertEqual(page._ai_shown_helper, "claude")
+            self.assertIn("Ask AI sends the title to Claude Code.", page.ai_hint.label)
+            page._go_clicked()
+            await wait_for(lambda: not model_mod._TASKS)
+            self.assertEqual(sent, [("claude", "song-lookup")])
+        asyncio.run(go())
+
+    def test_model_binds_shown_helper_synchronously_before_dispatch(self):
+        """1.4.11 (#16363 Medium 1): all four ChordsModel AI send methods capture shown_helper
+        synchronously BEFORE spawn() schedules the coroutine, so a discovery result mutating
+        model.ai_helpers before the task runs cannot silently switch helpers."""
+        from chords.ai.prompts import ChordsAi
+        from tests.core.test_ai import LOOKUP_ANSWER
+        from tests.ui_shell.helpers import make_analysis
+
+        async def go():
+            llama = {"id": "llama:gemma", "name": "llama.cpp · gemma", "kind": "local", "tokens": "free", "ready": True}
+            claude = {"id": "claude", "name": "Claude Code", "kind": "agent", "tokens": "plan", "ready": True}
+            live_states = [llama]
+            sent = []
+
+            def fake_ask(helper_id, prompt, schema, task):
+                sent.append((helper_id, task))
+                if task == "song-lookup":
+                    return LOOKUP_ANSWER
+                if task == "beginner-tips":
+                    return '{"strumming":"D D U","transitions":[],"note":"ok"}'
+                if task == "check-detection":
+                    return '{"corrections":[]}'
+                return '{"answer":"ok","tips":[]}'
+
+            m = self.model()
+            m.services.settings.set("ai_enabled", True)
+            m.services.ai_helper_states = lambda: list(live_states)
+            m.services.ai = ChordsAi(
+                enabled=lambda: bool(m.services.settings.read().get("ai_enabled")),
+                helper=lambda: str(m.services.settings.read().get("ai_helper") or ""),
+                states_override=lambda: list(live_states),
+                ask_override=fake_ask,
+            )
+            await m.import_file(self.audio())
+            m.analysis = make_analysis()
+
+            for label_name, trigger in (
+                ("song", lambda: m.ask_ai_for_song("Wonderwall – Oasis")),
+                ("coach", lambda: m.ask_guitar_coach("How do I strum this?")),
+                ("tips", lambda: m.ask_tips()),
+                ("check", lambda: m.ask_check()),
+            ):
+                live_states[:] = [llama]
+                m.ai_helpers = [llama]
+                task = trigger()
+                # Discovery finishes synchronously between spawn() and the coroutine's first step.
+                live_states[:] = [claude, llama]
+                m.ai_helpers = [claude, llama]
+                await task
+                if m._ai_helpers_task is not None:
+                    await m._ai_helpers_task
+                self.assertEqual(sent, [], f"{label_name} must fail closed when discovery lands after dispatch")
+        asyncio.run(go())
+
+    def test_ask_ai_page_pins_send_notice_outside_scrolled_window(self):
+        """1.4.11 (#16363 Medium 2): AskAiPage pins self.send_notice in a fixed non-scrolling bar
+        outside Gtk.ScrolledWindow, above the scrolled body, and binds shown_helper on all send paths."""
+        import ast
+        path = Path(__file__).resolve().parents[2] / "ui" / "ask_ai_page.py"
+        src = path.read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(path))
+
+        ask_cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "AskAiPage")
+        init_fn = next(n for n in ask_cls.body if isinstance(n, ast.FunctionDef) and n.name == "__init__")
+
+        # Verify root.append(self.pinned_bar) precedes root.append(self.scroll),
+        # self.pinned_bar.append(self.send_notice) is present, and self.send_notice is NOT in self.body.
+        root_appends = []
+        pinned_appends = []
+        body_widgets = []
+        for node in ast.walk(init_fn):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "append":
+                owner = ast.unparse(node.func.value)
+                arg = ast.unparse(node.args[0]) if node.args else ""
+                if owner == "root":
+                    root_appends.append(arg)
+                elif owner == "self.pinned_bar":
+                    pinned_appends.append(arg)
+                elif owner == "self.body":
+                    body_widgets.append(arg)
+            if isinstance(node, ast.For) and isinstance(node.iter, ast.Tuple):
+                # Capture the tuple of widgets appended to self.body
+                if any(isinstance(st, ast.Expr) and isinstance(st.value, ast.Call)
+                       and isinstance(st.value.func, ast.Attribute)
+                       and ast.unparse(st.value.func.value) == "self.body"
+                       and st.value.func.attr == "append" for st in node.body):
+                    body_widgets.extend(ast.unparse(el) for el in node.iter.elts)
+
+        self.assertIn("self.send_notice", pinned_appends, "send_notice must be appended to non-scrolling pinned_bar")
+        self.assertNotIn("self.send_notice", body_widgets, "send_notice must NOT be inside scrolled self.body")
+        self.assertIn("self.pinned_bar", root_appends)
+        self.assertIn("self.scroll", root_appends)
+        self.assertLess(root_appends.index("self.pinned_bar"), root_appends.index("self.scroll"),
+                        "pinned_bar with send_notice must be pinned above self.scroll")
+
+        # Verify _fill_context's tips() and check() both pass shown_helper=
+        ctx_fn = next(n for n in ask_cls.body if isinstance(n, ast.FunctionDef) and n.name == "_fill_context")
+        ctx_calls = {}
+        for node in ast.walk(ctx_fn):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("ask_tips", "ask_check"):
+                ctx_calls[node.func.attr] = [kw.arg for kw in node.keywords]
+        self.assertIn("shown_helper", ctx_calls.get("ask_tips", []))
+        self.assertIn("shown_helper", ctx_calls.get("ask_check", []))
 
 
 class ShellFilesTest(unittest.TestCase):

@@ -10,8 +10,8 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 from ui import core_bridge as core  # noqa: E402
-from ui.app_look import (AppSpace, guard_text_field, button, chip, clear, css, flow, flow_add, icon, label, scrolled,  # noqa: E402
-                         window_header)
+from ui.app_look import (AppSpace, guard_text_field, button, chip, clear, css, flow, flow_add, icon, label, rule,  # noqa: E402
+                         scrolled, window_header)
 from ui.core_bridge import naming_of, tr, trf  # noqa: E402
 from ui.labels import (SPARKLE, chord_name, helper_destination, helper_is_first_tier, helper_is_ollama,  # noqa: E402
                        key_name, send_notice)
@@ -126,13 +126,31 @@ class AskAiPage:
         self.loading.add_css_class("chords-progress")
         self.loading.set_visible(False)
         root.append(self.loading)
-        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.md, margin_start=AppSpace.lg,
-                            margin_end=AppSpace.lg, margin_top=AppSpace.lg, margin_bottom=AppSpace.lg)
-        root.append(scrolled(self.body))
-        self.widget = root
 
         self._helper_choices_sig = None
+        self._ai_shown_helper = None
         self.helper_bar = self._build_helper_bar()
+        # Where a question goes, with the forwarding warning: ALWAYS pinned outside the scroll view
+        # (1.4.11) while a helper would answer, so it can never scroll off-screen while Ask, Enter,
+        # or the song-context tips/chord-check controls remain clickable; never part of the closable
+        # token hint.
+        self.send_notice = label("", "chords-small", wrap=True)
+        self.send_notice.set_name("ask-ai-send-notice")
+        self.pinned_bar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.xs,
+                                  margin_start=AppSpace.lg, margin_end=AppSpace.lg,
+                                  margin_top=AppSpace.md, margin_bottom=AppSpace.sm)
+        self.pinned_bar.set_name("ask-ai-pinned-bar")
+        self.pinned_bar.append(self.helper_bar)
+        self.pinned_bar.append(self.send_notice)
+        root.append(self.pinned_bar)
+        root.append(rule())
+
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.md, margin_start=AppSpace.lg,
+                            margin_end=AppSpace.lg, margin_top=AppSpace.md, margin_bottom=AppSpace.lg)
+        self.scroll = scrolled(self.body)
+        root.append(self.scroll)
+        self.widget = root
+
         self.categories = flow()
         self.instruments = flow(AppSpace.xs)
         self.help_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.xs)
@@ -140,14 +158,9 @@ class AskAiPage:
         self.context = Gtk.Box()
         self.composer = self._build_composer()
         self.result = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=AppSpace.md)
-        # Where a question goes, with the forwarding warning: ALWAYS shown while a helper would answer
-        # (1.4.10), above every button of this page that sends (Ask, the song's tips and chord check);
-        # never part of the closable token hint.
-        self.send_notice = label("", "chords-small", wrap=True)
-        self.send_notice.set_name("ask-ai-send-notice")
         self.token_hint = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self._hint_sig = None
-        for w in (self.helper_bar, self.send_notice, self.token_hint, self.categories, self.instruments,
+        for w in (self.token_hint, self.categories, self.instruments,
                   self.help_card, self.context, self.composer, self.result):
             self.body.append(w)
         from ui.suggested_videos import SuggestedVideosCard
@@ -334,14 +347,16 @@ class AskAiPage:
         text = self.entry.get_text().strip()
         if not text or self.running:
             return
+        # Bind the click/Enter synchronously to the exact helper id rendered in self.send_notice.
+        shown = getattr(self, "_ai_shown_helper", None)
         m = self.model
         if self.category == "songs":
             if m.busy:
                 return
-            m.ask_ai_for_song(text)
+            m.ask_ai_for_song(text, shown_helper=shown)
             return
         m.ask_guitar_coach(text, category=self.category, instrument=self.instrument,
-                           language=m.settings.get("language"))
+                           language=m.settings.get("language"), shown_helper=shown)
 
     def _cancel(self) -> None:
         if self.category == "songs":
@@ -351,12 +366,20 @@ class AskAiPage:
 
     # --- refresh ---------------------------------------------------------------------------------------
     def _fill_send_notice(self) -> None:
-        """Where the next question goes and that the helper may pass it on: always visible (never closed
-        with the token hint), the chosen helper that is not ready, or nothing without a helper."""
+        """Where the next question goes and that the helper may pass it on: always pinned outside the
+        scroll view (never closed with the token hint), the chosen helper that is not ready, or nothing
+        without a helper. Pins ``self._ai_shown_helper`` to the exact helper id rendered here."""
         m = self.model
-        text = send_notice(m.ai_helper_in_use, m.ai_helper_unavailable)
+        helper = getattr(m, "ai_helper_in_use", None)
+        missing = getattr(m, "ai_helper_unavailable", None)
+        text = send_notice(helper, missing)
         self.send_notice.set_label(text)
         self.send_notice.set_visible(bool(text))
+        self._ai_shown_helper = (
+            helper.get("id")
+            if (not missing and isinstance(helper, dict) and isinstance(helper.get("id"), str) and text)
+            else None
+        )
 
     def _fill_token_hint(self) -> None:
         """What a question costs (cost only, never where it goes: that is ``send_notice``): an agent's
@@ -484,12 +507,14 @@ class AskAiPage:
         flow_add(card, label(trf("Current song: {0}", [" · ".join(parts)]), "chords-small", wrap=True))
 
         def tips():
+            shown = getattr(self, "_ai_shown_helper", None)
             self.home.open("sheet")
-            m.ask_tips()
+            m.ask_tips(shown_helper=shown)
 
         def check():
+            shown = getattr(self, "_ai_shown_helper", None)
             self.home.open("sheet")
-            m.ask_check()
+            m.ask_check(shown_helper=shown)
         t = button(tr("Beginner tips and strumming"), "dialog-information-symbolic", kind="text", on_click=tips,
                    sensitive=not m.asking_ai)
         flow_add(card, t)

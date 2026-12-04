@@ -181,7 +181,8 @@ def _enum(name: str, member: str):
     return getattr(e, member, member) if e is not None else member
 
 
-#: Sentinel for ask_tips/ask_check: read model.ai_helper_shown unless the caller pins a rendered id.
+#: Sentinel for AI send methods: bind model.ai_helper_shown synchronously before dispatch unless the
+#: caller pins the helper id rendered in its visible notice.
 _USE_MODEL_SHOWN = object()
 
 #: The most UTF-8 bytes of one part of an export file name (title, instrument).
@@ -1730,13 +1731,17 @@ class ChordsModel(ChangeNotifier):
             return True
         return self._ai_off()
 
-    @fire
-    async def ask_ai_for_song(self, request: str):
+    def ask_ai_for_song(self, request: str, *, shown_helper=_USE_MODEL_SHOWN):
         """Ask AI for a song: chords and structure only (no lyrics), as a library entry. Only the chosen
         AI helper gets the title and artist: YouTube is searched only when the user presses Search
-        YouTube on the Sheet (the window names the helper as the only destination of the request)."""
+        YouTube on the Sheet (the window names the helper as the only destination of the request).
+        ``shown_helper`` is bound synchronously before dispatch so a discovery result arriving between
+        click/dispatch and coroutine start can never switch helpers without fresh confirmation."""
+        shown = self.ai_helper_shown if shown_helper is _USE_MODEL_SHOWN else shown_helper
+        return spawn(self._ask_ai_for_song(request, shown))
+
+    async def _ask_ai_for_song(self, request: str, shown: str | None):
         words = request.strip()
-        shown = self.ai_helper_shown    # what the window showed at the click (None before the first check)
         if not words or await self._ai_off_after_check():
             return
         j = ImportJob(words, stage="ai")
@@ -2644,11 +2649,15 @@ class ChordsModel(ChangeNotifier):
         return True
 
     # --- AI on the sheet & interactive Guitar Coach ---------------------------------------------------
-    @fire
-    async def ask_guitar_coach(self, question: str, category: str = "chords", instrument: str | None = None,
-                               language: str | None = None):
+    def ask_guitar_coach(self, question: str, category: str = "chords", instrument: str | None = None,
+                         language: str | None = None, *, shown_helper=_USE_MODEL_SHOWN):
+        """Ask the multi-instrument coach; ``shown_helper`` is bound synchronously before dispatch."""
+        shown = self.ai_helper_shown if shown_helper is _USE_MODEL_SHOWN else shown_helper
+        return spawn(self._ask_guitar_coach(question, category, instrument, language, shown))
+
+    async def _ask_guitar_coach(self, question: str, category: str, instrument: str | None,
+                                language: str | None, shown: str | None):
         q = question.strip()
-        shown = self.ai_helper_shown    # what the window showed at the click (None before the first check)
         if not q or self.asking_coach or await self._ai_off_after_check() or self.asking_coach:
             return
         self._coach_seq += 1
@@ -2698,11 +2707,13 @@ class ChordsModel(ChangeNotifier):
         return getattr(self.practice_state, "strum", None) or (self.tips.strumming if self.tips else None) \
             or self.DEFAULT_STRUM
 
-    @fire
-    async def ask_tips(self, *, shown_helper=_USE_MODEL_SHOWN):
-        s = self.sheet
-        # what the window actually rendered at the click (None before the first check / empty notice)
+    def ask_tips(self, *, shown_helper=_USE_MODEL_SHOWN):
+        """Beginner tips and strumming; ``shown_helper`` is bound synchronously before dispatch."""
         shown = self.ai_helper_shown if shown_helper is _USE_MODEL_SHOWN else shown_helper
+        return spawn(self._ask_tips(shown))
+
+    async def _ask_tips(self, shown: str | None):
+        s = self.sheet
         if s is None or self.asking_ai or await self._ai_off_after_check() or self.asking_ai:
             return
         s = self.sheet
@@ -2724,11 +2735,13 @@ class ChordsModel(ChangeNotifier):
         finally:
             self._ai_done(seq)
 
-    @fire
-    async def ask_check(self, *, shown_helper=_USE_MODEL_SHOWN):
-        a = self.analysis
-        # what the window actually rendered at the click (None before the first check / empty notice)
+    def ask_check(self, *, shown_helper=_USE_MODEL_SHOWN):
+        """Check detected chords; ``shown_helper`` is bound synchronously before dispatch."""
         shown = self.ai_helper_shown if shown_helper is _USE_MODEL_SHOWN else shown_helper
+        return spawn(self._ask_check(shown))
+
+    async def _ask_check(self, shown: str | None):
+        a = self.analysis
         if a is None or not a.chords or self.asking_ai or await self._ai_off_after_check() or self.asking_ai:
             return
         a = self.analysis

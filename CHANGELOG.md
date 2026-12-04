@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.4.11 (2026-12-04)
+
+Marketplace review (#16363, 2026-12-04), two Mediums at `593f967`:
+
+- **Every AI click is bound synchronously to the exact helper ID rendered in that page's notice**
+  (`ui/ask_ai_page.py`, `ui/library_page.py`, `ui/model.py`): `AskAiPage` and `LibraryPage` now track
+  `self._ai_shown_helper`, set only when that page's visible notice actually rendered the helper's
+  destination and forwarding warning (`None` whenever empty, hidden, probing, or unavailable). Every send
+  handler (`AskAiPage._send()` for Ask/Enter, `AskAiPage._fill_context()` for tips/chord-check, and
+  `LibraryPage._go_clicked()` / `_ask_ai()`) captures `self._ai_shown_helper` synchronously on click and
+  passes `shown_helper=` into `ChordsModel`. All four AI send methods in `ChordsModel` (`ask_ai_for_song`,
+  `ask_guitar_coach`, `ask_tips`, `ask_check`) now bind `shown_helper` synchronously before `spawn(...)`
+  and never re-read `self.ai_helper_shown` after dispatch or `await`, so a discovery result arriving
+  between render, click, and dispatch fails closed (`HelperChanged`) and sends nothing without fresh
+  confirmation.
+- **Ask AI send notice pinned outside the scroll view** (`ui/ask_ai_page.py`): moved `self.send_notice`
+  (`ask-ai-send-notice`, together with the helper selector bar) out of `Gtk.ScrolledWindow` into a fixed
+  non-scrolling header bar (`self.pinned_bar`) above the scrolled body, so the destination and forwarding
+  warning can never scroll off-screen while Ask, Enter, or the song-context tips/chord-check controls are
+  visible and clickable.
+- **`plugin_ai.py` re-vendored from the shared library (`4bba707`)**: every CLI helper now receives prompts
+  on stdin (never in process argv), and `ask_argv()` rejects `{prompt}` placeholders; `plugin_costs.py`
+  remains unshipped.
+
 ## 1.4.10 (2026-12-04)
 
 Marketplace review (#16363, 2026-12-04), two Mediums: (a) the Sheet's Ask AI menu sent the song's data

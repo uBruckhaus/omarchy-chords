@@ -26,6 +26,7 @@ from ui.rhythm_painter import RhythmMiniStripWidget  # noqa: E402
 SEARCH_DELAY_MS = 200
 #: Song rows built at once; the rest follow in idle steps of this size (big libraries stay fast).
 LAZY_ROWS = 40
+_UNSET = object()
 
 def dictation_command() -> str | None:
     """The dictation program the mic button drives (Superwhisper: `start` / `stop`; it types the text
@@ -144,6 +145,7 @@ class LibraryPage:
         self._rhythm_source_filter = None
         self._rhythm_fav_only = False
         self.rhythm_rows: list = []
+        self._ai_shown_helper = None
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         root.add_css_class("chords-page")
 
@@ -288,18 +290,32 @@ class LibraryPage:
         set_button_label(self.go, tr("Import") if yt or not ai else tr("Ask AI"),
                          "folder-download-symbolic" if yt or not ai else SPARKLE)
         self.go.set_sensitive(bool(text.strip()) and not self.model.busy)
-        # where pressing Ask AI sends the title, with the forwarding warning, right where it is pressed (1.4.10)
+        self._update_ai_hint(text)
+
+    def _update_ai_hint(self, text: str | None = None) -> None:
+        """Where pressing Ask AI sends the title, with the forwarding warning, right where it is pressed.
+        Pins ``self._ai_shown_helper`` to the exact helper id actually rendered in ``self.ai_hint`` (None
+        whenever empty, hidden, probing, or unavailable)."""
+        if text is None:
+            text = self.ask_field.get_text()
         words = text.strip()
-        asking = ai and words and not yt and not re.match(r"^https?://", words, re.I)
+        asking = bool(self.model.ai_enabled and words and not self._is_link(words))
         helper = self.model.ai_helper_in_use if asking else None
         missing = self.model.ai_helper_unavailable if asking else None
+        shown_id = None
         if missing:
             self.ai_hint.set_label(trf("{0} is not available. Start it or choose another helper in Settings › AI.",
                                        [missing]))
-        elif helper is not None:
+            self.ai_hint.set_visible(True)
+        elif isinstance(helper, dict) and isinstance(helper.get("id"), str):
             hint = trf("Ask AI sends the title to {0}. Enter only searches your library.", [helper_destination(helper)])
             self.ai_hint.set_label(f"{hint} {helper_forwarding(helper)}")
-        self.ai_hint.set_visible(helper is not None or bool(missing))
+            self.ai_hint.set_visible(True)
+            shown_id = helper["id"]
+        else:
+            self.ai_hint.set_label("")
+            self.ai_hint.set_visible(False)
+        self._ai_shown_helper = shown_id
 
     @staticmethod
     def _is_link(words: str) -> bool:
@@ -324,14 +340,14 @@ class LibraryPage:
             self.model.notice(tr("Enter searches your library. To look the song up, press Ask AI."))
 
     def _go_clicked(self):
-        """The button: Import for a link, else Ask AI (an explicit click)."""
+        """The button: Import for a link, else Ask AI (an explicit click bound to the rendered helper)."""
         words = self.ask_field.get_text().strip()
         if not words or self.model.busy:
             return
         if self._is_link(words):
             self._import_link(words)
             return
-        self._ask_ai(words)
+        self._ask_ai(words, shown_helper=getattr(self, "_ai_shown_helper", None))
 
     def _import_link(self, words: str) -> None:
         # Smart input: YouTube links (and other URLs) go through take_text so valid YouTube links
@@ -343,13 +359,14 @@ class LibraryPage:
             return
         self.home.take_text(words)
 
-    def _ask_ai(self, words: str) -> None:
+    def _ask_ai(self, words: str, *, shown_helper=_UNSET) -> None:
+        shown = getattr(self, "_ai_shown_helper", None) if shown_helper is _UNSET else shown_helper
         if not self.model.ai_enabled:
             self.model.notice(tr("Ask AI is off. Turn it on in Settings › AI."))
             return
         if self.model.busy:
             return
-        self.model.ask_ai_for_song(words)
+        self.model.ask_ai_for_song(words, shown_helper=shown)
 
     def _paste_chords(self):
         """A chord sheet pasted or typed: ChordPro or chords on their own line above the words."""
@@ -835,8 +852,10 @@ class LibraryPage:
                 self.quick.add_css_class("chords-busy")
             self._quick_kind = kind
         if kind == "rec":
+            self._ai_shown_helper = None
             self._update_recording(job)
         elif kind == "prog":
+            self._ai_shown_helper = None
             self._update_progress(job)
         else:
             self._field_changed()

@@ -166,12 +166,15 @@ Everything comes with Omarchy; nothing is installed by the plugin.
   Ollama; both lists show that order.
   - Nothing is sent to an AI without a click: Enter in the Library's quick-add field only searches your
     library; the **Ask AI** button asks.
-  - **Every place that sends says where it goes, before you click** (since 1.4.10): the Ask AI page, the
-    Sheet's Ask AI menu (tips, chord check) and the Library's quick-add field name the helper — for a model
-    server also its address, e.g. "llama-server · gemma at 127.0.0.1:8080" — and always show: "*Helper* may
-    pass your question on to other services (for example a cloud model); Chords cannot check this." This
-    line can not be closed. Chords makes **no promise that a question stays on this computer**, for any
-    helper: a program listening on a loopback port can itself forward what it gets.
+  - **Every place that sends says where it goes, before you click** (since 1.4.10; pinned on Ask AI and
+    click-bound everywhere since 1.4.11): the Ask AI page (pinned outside the scroll view so it never
+    scrolls away from Ask, Enter, or the song-context actions), the Sheet's Ask AI menu (tips, chord check)
+    and the Library's quick-add field name the helper — for a model server also its address, e.g.
+    "llama-server · gemma at 127.0.0.1:8080" — and always show: "*Helper* may pass your question on to
+    other services (for example a cloud model); Chords cannot check this." This line can not be closed, and
+    every send click is bound synchronously to the exact helper ID that was rendered in that notice. Chords
+    makes **no promise that a question stays on this computer**, for any helper: a program listening on a
+    loopback port can itself forward what it gets.
   - The Ask AI page also has a token hint about costs only (an agent's tokens or plan; llama-server and
     LM Studio use no API tokens of an online service); it can be closed or switched off.
   - Models Ollama reports as cloud ones (for example `gpt-oss:120b-cloud`) are skipped (left out of the list
@@ -329,10 +332,15 @@ executable binaries.
   and picks the token hint's cost wording. Before every send the window shows the destination (the agent's
   name, or the server, model and `127.0.0.1:<port>` taken from the helper id) and the warning "… may pass
   your question on to other services (for example a cloud model); Chords cannot check this.": on the Ask AI
-  page above all its send buttons (`ui/ask_ai_page.py` → `_fill_send_notice()`, never hidden with the token
-  hint), in the Sheet's Ask AI menu above "Beginner tips" and "Check the detected chords"
-  (`ui/sheet_page.py` → `_ai_menu()`, filled each time it opens) and under the Library's quick-add field.
-  A question only goes to the helper the window named (`HelperChanged`, `HelperUnavailable`). Each question is sent once: a failed request (also HTTP 503 while a model loads,
+  page pinned outside the scroll view (`ui/ask_ai_page.py` → `self.pinned_bar`, `_fill_send_notice()`,
+  never hidden with the token hint and never scrolled away from the send controls), in the Sheet's Ask AI
+  menu above "Beginner tips" and "Check the detected chords" (`ui/sheet_page.py` → `_ai_menu()`, filled
+  each time it opens) and under the Library's quick-add field (`ui/library_page.py` → `_update_ai_hint()`).
+  Every click captures the exact helper ID rendered in that page's notice synchronously before dispatch
+  (`shown_helper=`, bound before `spawn(...)` in `ui/model.py`), so a discovery result between render,
+  click, and dispatch fails closed (`HelperChanged`, `HelperUnavailable`) and sends nothing without fresh
+  confirmation. CLI helpers always receive prompts via stdin, never in process argv (`plugin_ai.py`
+  `4bba707`). Each question is sent once: a failed request (also HTTP 503 while a model loads,
   or HTTP 400 when the server refuses the answer's JSON schema) is an error, never a second request
   (`plugin_ai.py` → `_ask_server()`). With a schema the one request carries structured output at temperature
   0 (Ollama `format: <schema>`, llama-server / LM Studio `response_format: json_schema`, `_server_body()`).

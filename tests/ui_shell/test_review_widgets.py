@@ -123,7 +123,7 @@ class ReviewWindowTest(unittest.TestCase):
             app.set_setting("ai_enabled", True)
             m.ai_helpers = [{"id": "x", "name": "X", "ready": True, "kind": "agent", "tokens": "plan"}]
             asked = []
-            m.ask_ai_for_song = lambda w: asked.append(w)
+            m.ask_ai_for_song = lambda w, **_kw: asked.append(w)
             lib = app.home.pages["library"]
             lib.ask_field.set_text("Wonderwall Oasis")
             lib._field_changed()

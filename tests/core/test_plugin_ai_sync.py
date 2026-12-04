@@ -1,4 +1,5 @@
-"""The vendored plugin_ai.py is the shared library's d4d39b8, unchanged (plugin_costs.py is not shipped: Chords never imports it).
+"""The vendored plugin_ai.py is the shared library's 4bba707, unchanged (plugin_costs.py is not shipped: Chords never imports it).
+1.4.11: prompt-never-in-argv hardening (every CLI helper uses stdin=True, ask_argv rejects {prompt}).
 1.4.10: API 3 (no locality promise: destination(), FORWARDING_WARNING, ask(approved=) instead of
 require_local=, is_local() only an ordering tier). 1.4.9: the library absorbed Chords 1.4.8's changes
 (one request per question without a resend, ollama.service never started, no pi:<provider>/<model> ids).
@@ -19,7 +20,7 @@ import plugin_ai
 
 ROOT = Path(__file__).resolve().parents[2]
 SHARED = Path("/mnt/Data/Projects/omarchy-plugin-ai")
-LIBRARY_COMMIT = "d4d39b8"
+LIBRARY_COMMIT = "4bba707"
 HEADER = "# Vendored from ~/Projects/omarchy-plugin-ai (vendor.py): do not edit here.\n"
 
 
@@ -33,6 +34,14 @@ class VendoredCopyTest(unittest.TestCase):
 
     def test_unused_plugin_costs_is_not_shipped(self):
         self.assertFalse((ROOT / "plugin_costs.py").exists())
+
+    def test_prompts_are_passed_on_stdin_never_in_argv(self):
+        for hid, facts in plugin_ai.HELPERS.items():
+            self.assertTrue(facts.stdin, f"{hid} must pass prompts on stdin")
+            self.assertFalse(any("{prompt}" in tok for tok in facts.argv), f"{hid} must not put prompt in argv")
+            argv, stdin_bytes = plugin_ai.ask_argv(hid, f"/usr/bin/{hid}", "SECRET_SONG_PROMPT")
+            self.assertFalse(any("SECRET_SONG_PROMPT" in tok for tok in argv), hid)
+            self.assertEqual(stdin_bytes, b"SECRET_SONG_PROMPT", hid)
 
 
 class MalformedLocalReplyTest(unittest.TestCase):
