@@ -141,6 +141,7 @@ def is_local_helper_id(helper_id: str) -> bool:
 OLLAMA_PORT = plugin_ai.LOCAL_PORTS["ollama"]
 OLLAMA_SHOW_TIMEOUT = 5.0
 OLLAMA_CLOUD_NOTE = "Ollama runs this model in the cloud: Chords does not use it."
+OLLAMA_UNCHECKED_NOTE = "Ollama's model list could not be checked: Chords does not use its models now."
 _CLOUD_NAME = re.compile(r"(?:^|[-_.:/@])cloud(?:[-_.:/@]|$)", re.IGNORECASE)
 
 
@@ -155,17 +156,20 @@ def ollama_cloud_name(model) -> bool:
     return not isinstance(model, str) or bool(_CLOUD_NAME.search(model))
 
 
-def ollama_cloud_models(http: Callable | None = None) -> set[str]:
-    """The names Ollama's model list (/api/tags) marks as remote; empty when it can not be read (the
-    send-time check ``ollama_model_is_local`` still refuses them)."""
+def ollama_cloud_models(http: Callable | None = None) -> set[str] | None:
+    """The names Ollama's model list (/api/tags) marks as remote (remote_* at the top or in its
+    ``details``); None when the list can not be read (an error, a status >= 300, no ``models`` list):
+    ``helper_states`` then lists no Ollama model as ready (fail closed)."""
     try:
         code, data = (http or plugin_ai.local_http)("GET", OLLAMA_PORT, "/api/tags")
-    except Exception:  # noqa: BLE001 - no list: the name rule and the check before sending remain
-        return set()
-    models = data.get("models") if code < 300 and isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001 - no list: fail closed
+        return None
+    models = data.get("models") if isinstance(code, int) and code < 300 and isinstance(data, dict) else None
+    if not isinstance(models, list):
+        return None
     out = set()
-    for item in models if isinstance(models, list) else ():
-        if _remote(item):
+    for item in models:
+        if _remote(item) or (isinstance(item, dict) and _remote(item.get("details"))):
             out.update(str(item.get(k)).strip() for k in ("name", "model") if isinstance(item.get(k), str))
     return out
 
@@ -186,10 +190,10 @@ def ollama_model_is_local(model: str, *, http: Callable | None = None, cancel=No
     return not _remote(data) and not _remote(data.get("details"))
 
 
-def _not_local_state(state: dict) -> None:
-    """An ``ollama:<model>`` that runs in the cloud: listed, never ready, never "on this PC"."""
-    state.update(kind="cloud", tokens="plan", ready=False, signed_in=False, local=False, web=False,
-                 note=OLLAMA_CLOUD_NOTE)
+def _not_local_state(state: dict, kind: str = "cloud", note: str = OLLAMA_CLOUD_NOTE) -> None:
+    """An ``ollama:<model>`` that runs in the cloud (or could not be checked): listed, never ready, never
+    "on this PC"."""
+    state.update(kind=kind, tokens="plan", ready=False, signed_in=False, local=False, web=False, note=note)
 
 
 def helper_states(home: str | None = None, env: dict | None = None, probe_local: bool = True) -> list[dict]:
@@ -199,7 +203,8 @@ def helper_states(home: str | None = None, env: dict | None = None, probe_local:
     ``is_local_helper_id`` only: an agent (also ``pi:<provider>/<model>``) is kind "agent" with tokens
     "plan", so the id the window showed also says whether it was shown as local. An Ollama model that
     runs in the cloud (by its name or Ollama's /api/tags) is kind "cloud", never ready or local, with
-    ``OLLAMA_CLOUD_NOTE``."""
+    ``OLLAMA_CLOUD_NOTE``; when /api/tags can not be read, every Ollama model is kind "unchecked", not
+    ready and not local (``OLLAMA_UNCHECKED_NOTE``)."""
     out = []
     found = plugin_ai.helpers(home=home, env=env, probe_local=probe_local)
     has_ollama = any(h.id.startswith("ollama:") and len(h.id) > len("ollama:") for h in found)
@@ -214,8 +219,10 @@ def helper_states(home: str | None = None, env: dict | None = None, probe_local:
             state["note"] = " ".join(re.sub(r"^Local model \(([^)]*)\) through pi\.", r"pi profile (\1).", note).split())
         state.update(installed=True, signed_in=h.ready, local=local)
         model = h.id[len("ollama:"):] if h.id.startswith("ollama:") else None
-        if model and (ollama_cloud_name(model) or model in cloud):
+        if model and (ollama_cloud_name(model) or (cloud is not None and model in cloud)):
             _not_local_state(state)
+        elif model and cloud is None:
+            _not_local_state(state, "unchecked", OLLAMA_UNCHECKED_NOTE)
         out.append(state)
     return out
 

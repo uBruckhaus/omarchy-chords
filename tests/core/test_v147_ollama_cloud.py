@@ -96,12 +96,27 @@ class HelperStatesTest(unittest.TestCase):
         self.assertEqual((states["llama:gemma"]["local"], states["llama:gemma"]["ready"]), (True, True))
         self.assertIsNone(ask_ai.choose_helper("ollama:mybig", list(states.values())))
 
-    def test_cloud_name_counts_without_a_model_list(self):
+    def test_remote_fields_in_details_count(self):
+        states = self.states(http_answer(200, {"models": [
+            {"name": "qwen3"}, {"name": "mybig", "details": {"remote_host": "https://ollama.com:443"}}]}))
+        self.assertEqual((states["ollama:mybig"]["kind"], states["ollama:mybig"]["ready"]), ("cloud", False))
+        self.assertTrue(states["ollama:qwen3"]["ready"])
+
+    def test_no_model_list_fails_closed(self):
         def down(*_a, **_kw):
             raise plugin_ai.AskError("not running")
-        states = self.states(down)
-        self.assertEqual(states["ollama:gpt-oss:120b-cloud"]["kind"], "cloud")
-        self.assertTrue(states["ollama:mybig"]["ready"], "the check before sending still refuses it")
+        for tags in (down, http_answer(500, {"models": []}), http_answer(200, None), http_answer(200, {}),
+                     http_answer(200, {"models": "x"}), http_answer(200, [])):
+            states = self.states(tags)
+            self.assertEqual(states["ollama:gpt-oss:120b-cloud"]["kind"], "cloud")
+            for hid in ("ollama:mybig", "ollama:qwen3"):
+                s = states[hid]
+                self.assertEqual((s["kind"], s["tokens"], s["ready"], s["signed_in"], s["local"]),
+                                 ("unchecked", "plan", False, False, False), hid)
+                self.assertEqual(s["note"], ask_ai.OLLAMA_UNCHECKED_NOTE)
+            self.assertTrue(states["llama:gemma"]["ready"], "other servers are not affected")
+            self.assertIsNone(ask_ai.ollama_cloud_models(http=tags))
+        self.assertEqual(ask_ai.ollama_cloud_models(http=http_answer(200, {"models": []})), set())
 
 
 class RunnerRefusesTest(unittest.TestCase):
@@ -142,9 +157,10 @@ class NoteTranslatedTest(unittest.TestCase):
     def test_note_in_every_language(self):
         from chords import i18n
         from ui.labels import HELPER_NOTES
-        self.assertIn(ask_ai.OLLAMA_CLOUD_NOTE, HELPER_NOTES)
-        for lang in ("de", "fr", "es", "it", "pt", "nl", "pl"):
-            self.assertIn(ask_ai.OLLAMA_CLOUD_NOTE, i18n.catalog_for(lang), lang)
+        for note in (ask_ai.OLLAMA_CLOUD_NOTE, ask_ai.OLLAMA_UNCHECKED_NOTE):
+            self.assertIn(note, HELPER_NOTES)
+            for lang in ("de", "fr", "es", "it", "pt", "nl", "pl"):
+                self.assertIn(note, i18n.catalog_for(lang), (lang, note))
 
 
 if __name__ == "__main__":

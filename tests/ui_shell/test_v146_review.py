@@ -32,7 +32,8 @@ class AgentsAreNeverLocalTest(unittest.TestCase):
                  plugin_ai.Helper("ollama:qwen3", "Ollama · qwen3", "local", "free", True, ""),
                  plugin_ai.Helper("llama:gemma", "llama.cpp · gemma", "local", "free", True, ""),
                  plugin_ai.Helper("lmstudio:", "LM Studio", "local", "free", False, "")]
-        with mock.patch.object(plugin_ai, "helpers", lambda **_kw: found):
+        with mock.patch.object(plugin_ai, "helpers", lambda **_kw: found), \
+                mock.patch.object(ask_ai, "ollama_cloud_models", lambda: set()):   # 1.4.7: Ollama's list read
             states = {s["id"]: s for s in ask_ai.helper_states()}
         for hid in ("pi", "hermes", "pi:ollama/qwen3"):
             self.assertEqual((states[hid]["local"], states[hid]["kind"], states[hid]["tokens"]),
@@ -159,7 +160,8 @@ class AgentNotesTest(unittest.TestCase):
         found = [H("pi", "Signed in. Its model runs on this PC. Up."),
                  H("pi:ollama/q", "Local model (ollama) through pi. Up."),
                  H("ollama:q", "Its model runs on this PC.")]
-        with mock.patch.object(ask_ai.plugin_ai, "helpers", return_value=found):
+        with mock.patch.object(ask_ai.plugin_ai, "helpers", return_value=found), \
+                mock.patch.object(ask_ai, "ollama_cloud_models", lambda: set()):   # 1.4.7: Ollama's list read
             notes = {s["id"]: s["note"] for s in ask_ai.helper_states()}
         self.assertEqual(notes["pi"], "Signed in. Up.")
         self.assertEqual(notes["pi:ollama/q"], "pi profile (ollama). Up.")

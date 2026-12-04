@@ -10,10 +10,15 @@ Marketplace review (#16363, 2026-12-04), Medium: Ollama cloud models were shown 
   - `helper_states()` lists such a model as kind "cloud", not ready and not local, with the note "Ollama
     runs this model in the cloud: Chords does not use it." (all 8 languages), so it is never offered,
     never picked by Automatic, and a saved choice of it stops with "… is not available".
+    `remote_*` fields inside an entry's `details` count too; when Chords' own `/api/tags` read fails or has
+    no model list, every Ollama model is listed as "unchecked", not ready and not local, with "Ollama's
+    model list could not be checked: Chords does not use its models now." (fails closed).
   - `AskRunner.run()` checks every `ollama:<model>` right before sending: `ollama_model_is_local()` asks
     `POST /api/show` for exactly that model and accepts only HTTP 200 with `details` and no `remote_*`
     field, for a name without a `cloud` part. Anything else (an error, a timeout, a stopped server, an odd
     answer) raises `HelperNotLocal` and nothing is sent. There is no confirmation path for cloud models.
+- README *Service management* says exactly which questions can start `llama-server.service` /
+  `ollama.service` (a direct `ollama:` question never does; pi or Hermes on a loopback model can).
 - Translations regenerated with `tools/gen_translations.py` (also picks up Maprisma Chords 1.7.6's
   "Search YouTube" wording; the unused "Find videos & streams" entry is gone).
 

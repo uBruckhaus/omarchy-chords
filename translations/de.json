@@ -464,6 +464,7 @@
   "Nothing was saved: the folder {0} can be changed by other users or is not yours. Run chmod 700 {1} (in a terminal) and try again.": "Nichts wurde gespeichert: Der Ordner {0} kann von anderen Benutzern geändert werden oder gehört dir nicht. Führe chmod 700 {1} (in einem Terminal) aus und versuche es erneut.",
   "Olive": "Oliv",
   "Ollama runs this model in the cloud: Chords does not use it.": "Ollama führt dieses Modell in der Cloud aus: Chords verwendet es nicht.",
+  "Ollama's model list could not be checked: Chords does not use its models now.": "Die Modellliste von Ollama ließ sich nicht prüfen: Chords verwendet seine Modelle vorerst nicht.",
   "One file at a time: the first one is imported.": "Eine Datei nach der anderen: Die erste wird importiert.",
   "Only Ask or Enter sends the question.": "Erst „Fragen“ oder die Eingabetaste schickt die Frage ab.",
   "Only Ask sends the question.": "Erst „Fragen“ schickt die Frage ab.",

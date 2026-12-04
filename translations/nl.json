@@ -464,6 +464,7 @@
   "Nothing was saved: the folder {0} can be changed by other users or is not yours. Run chmod 700 {1} (in a terminal) and try again.": "Er is niets opgeslagen: de map {0} kan door andere gebruikers worden gewijzigd of is niet van jou. Voer chmod 700 {1} uit (in een terminal) en probeer het opnieuw.",
   "Olive": "Olijf",
   "Ollama runs this model in the cloud: Chords does not use it.": "Ollama draait dit model in de cloud: Chords gebruikt het niet.",
+  "Ollama's model list could not be checked: Chords does not use its models now.": "De modellenlijst van Ollama kon niet worden gecontroleerd: Chords gebruikt de modellen voorlopig niet.",
   "One file at a time: the first one is imported.": "Eén bestand tegelijk: het eerste wordt geïmporteerd.",
   "Only Ask or Enter sends the question.": "Alleen Vragen of de Enter-toets verstuurt de vraag.",
   "Only Ask sends the question.": "Alleen Vragen verstuurt de vraag.",

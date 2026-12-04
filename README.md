@@ -315,15 +315,20 @@ executable binaries.
   `AskRunner.run()`): Ollama's daemon on `127.0.0.1:11434` can forward a prompt to a cloud model
   (`-cloud` / `:cloud` names, `remote_model` / `remote_host` in `/api/tags` and `/api/show`). Such a model is
   listed with `ready=False` and the note "Ollama runs this model in the cloud: Chords does not use it.", never
-  as local. Right before every question to an `ollama:<model>`, Chords asks `POST /api/show` for exactly that
+  as local. When Chords' own `/api/tags` read fails or gives no model list, every Ollama model is listed as
+  not ready and not local ("Ollama's model list could not be checked: Chords does not use its models now.")
+  until the next check. Right before every question to an `ollama:<model>`, Chords asks `POST /api/show` for exactly that
   model and sends only when the answer is HTTP 200 with its `details` and no `remote_*` field and the name
   has no `cloud` part; anything else (also an error, a timeout or a stopped server) stops the question with
   "… is not available" (`HelperNotLocal`) and nothing is sent. There is no confirmation path for cloud
   models: they are refused.
-- **Service management** (`plugin_ai.py` → `_start_server()`): when you ask a local model whose server is
-  not running, `systemctl --user start --no-block llama-server.service` (port 8080), only when that user
-  unit exists. Nothing else is started, and a unit is never stopped. An Ollama model is only asked while
-  Ollama runs (its `/api/show` check comes first), so `ollama.service` is not started by a question.
+- **Service management** (`plugin_ai.py` → `_start_server()`): when a question needs a local model server
+  that is not running, `systemctl --user start --no-block llama-server.service` (port 8080) or
+  `ollama.service` (port 11434), only when that user unit exists. Nothing else is started, and a unit is
+  never stopped. Which questions can start one: a direct `llama:<model>` question (`llama-server.service`),
+  and pi, `pi:<provider>/<model>` or Hermes set to a loopback model on port 8080 or 11434 (`_ask_agent()` →
+  `_prepare_local()`). A direct `ollama:<model>` question never starts `ollama.service`: its `/api/show`
+  check comes first and needs Ollama running already.
 - **Subprocesses** (argv lists, never a shell):
   - The engine: `python3 -I engine/main.py` (`ui/core_bridge.py` → `EngineClient.start()`), JSON lines on
     its stdin and stdout (the engine accepts request lines of at most 2 MiB, the window sends at most 64 KiB;
