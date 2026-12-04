@@ -246,6 +246,81 @@ class PitchDetectorTest(unittest.TestCase):
             d.analyze()
         self.assertLess((time.perf_counter() - t0) / 5, 0.045, "a reading must take less than its 45 ms hop")
 
+    def test_realistic_guitar_e2_e4_g3_disambiguation(self):
+        def guitar_harmonics(f0, harmonics, inharmonicity_b, decay_rate, secs=1.0, rate=RATE):
+            n = int(secs * rate)
+            out = array("f", [0.0]) * n
+            for i in range(n):
+                t = i / rate
+                v = 0.0
+                for idx, amp in enumerate(harmonics):
+                    k = idx + 1
+                    fk = k * f0 * math.sqrt(1.0 + inharmonicity_b * k * k)
+                    env = math.exp(-decay_rate * (1.0 + 0.12 * idx) * t)
+                    v += amp * env * math.sin(2.0 * math.pi * fk * t + 0.37 * k)
+                out[i] = v
+            return out
+
+        # 1. Weak-f1 E2 (laptop mic bass rolloff)
+        e2_weak = guitar_harmonics(82.41, [0.16, 1.0, 0.75, 0.65, 0.35, 0.20], 0.00008, 0.5)
+        r = detect_at(e2_weak, RATE, 0.4)
+        self.assertEqual(r.midi, 40, r)
+        self.assertLessEqual(abs(cents_off(r.hz, 82.41)), 3.0, r)
+
+        # 2. Missing-f1 E2
+        e2_missing = guitar_harmonics(82.41, [0.0, 1.0, 0.70, 0.50, 0.30, 0.15], 0.00005, 0.5)
+        r = detect_at(e2_missing, RATE, 0.4)
+        self.assertEqual(r.midi, 40, r)
+        self.assertLessEqual(abs(cents_off(r.hz, 82.41)), 3.0, r)
+
+        # 3. High E4 with sympathetic open E2 resonance
+        e4_symp = guitar_harmonics(329.63, [0.45, 0.22, 0.12, 0.06], 0.00025, 1.6)
+        symp_e2 = guitar_harmonics(82.41, [0.18, 0.04], 0.00008, 0.4)
+        mixed = array("f", (a + b for a, b in zip(e4_symp, symp_e2)))
+        r = detect_at(mixed, RATE, 0.4)
+        self.assertEqual(r.midi, 64, r)
+        self.assertLessEqual(abs(cents_off(r.hz, 329.63)), 3.0, r)
+
+        # 4. High E4 with 50 Hz mains hum
+        e4_hum = guitar_harmonics(329.63, [0.20, 0.10, 0.06], 0.00025, 1.4)
+        hum50 = sine(50.0, 1.0, RATE, 0.10)
+        mixed_hum = array("f", (a + b for a, b in zip(e4_hum, hum50)))
+        r = detect_at(mixed_hum, RATE, 0.4)
+        self.assertEqual(r.midi, 64, r)
+        self.assertLessEqual(abs(cents_off(r.hz, 329.63)), 3.0, r)
+
+        # 5. Guitar G3 with strong 2nd harmonic (392 Hz), stiffness inharmonicity, and 50 Hz hum
+        g3 = guitar_harmonics(196.0, [0.32, 0.65, 0.30, 0.18, 0.10], 0.00035, 1.0)
+        hum_g3 = sine(50.0, 1.0, RATE, 0.08)
+        mixed_g3 = array("f", (a + b for a, b in zip(g3, hum_g3)))
+        r = detect_at(mixed_g3, RATE, 0.4)
+        self.assertEqual(r.midi, 55, r)
+        self.assertLessEqual(abs(cents_off(r.hz, 196.0)), 4.0, r)
+
+        # 6. Guitar range mode (61.7..440 Hz): all 6 open strings with 50 Hz hum, and pure 50 Hz rejected
+        hum_room = sine(50.0, 1.0, RATE, 0.08)
+        guitar_strings = [
+            ("E2", 82.41, 40, [0.20, 1.0, 0.75, 0.55, 0.30]),
+            ("A2", 110.00, 45, [0.35, 0.95, 0.65, 0.40, 0.25]),
+            ("D3", 146.83, 50, [0.55, 0.85, 0.50, 0.30, 0.15]),
+            ("G3", 196.00, 55, [0.45, 0.80, 0.35, 0.20, 0.10]),
+            ("B3", 246.94, 59, [0.75, 0.45, 0.25, 0.12, 0.06]),
+            ("E4", 329.63, 64, [0.80, 0.35, 0.18, 0.08, 0.04]),
+        ]
+        for name, target_hz, want_midi, harms in guitar_strings:
+            sig = guitar_harmonics(target_hz, harms, 0.00012, 0.9)
+            mix = array("f", (a + b for a, b in zip(sig, hum_room)))
+            d = tuner.PitchDetector(RATE, 440.0, min_hz=61.7, max_hz=440.0)
+            end = int(0.4 * RATE)
+            d.push(mix[end - d.window:end])
+            r = d.analyze()
+            self.assertEqual(r.midi, want_midi, f"{name}: {r}")
+            self.assertLessEqual(abs(cents_off(r.hz, target_hz)), 3.0, f"{name}: {r}")
+
+        d = tuner.PitchDetector(RATE, 440.0, min_hz=61.7, max_hz=440.0)
+        d.push(hum_room[:d.window])
+        self.assertIsNone(d.analyze().hz, "50 Hz hum must be rejected in guitar mode")
+
 
 # ---------------------------------------------------------------- session
 

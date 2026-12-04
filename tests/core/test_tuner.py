@@ -10,14 +10,18 @@ from chords.settings import SETTING_DEFAULTS, Settings, SettingsStore
 from chords.song import downbeat_phase
 from chords.theory import NoteNaming
 from chords.tuner import (
+    ENGINE_MAX_TUNER_HZ,
+    ENGINE_MIN_TUNER_HZ,
     TunerDirection,
     TunerInstrument,
+    TunerStabilizer,
     default_preset_for,
     hz_to_midi_float,
     match_chromatic,
     match_preset_string,
     midi_to_hz,
     preset_by_id,
+    tuner_detection_range,
 )
 
 
@@ -112,6 +116,52 @@ class TunerCoreTests(unittest.TestCase):
 
         self.assertIsNone(match_preset_string(hz=0.0, preset=g))
         self.assertIsNone(match_preset_string(hz=math.nan, preset=g))
+
+    def test_detection_range_and_stabilizer(self):
+        guitar = default_preset_for(TunerInstrument.guitar)
+        lo, hi = tuner_detection_range(guitar)
+        self.assertAlmostEqual(lo, 61.74, delta=0.2)
+        self.assertAlmostEqual(hi, 440.0, delta=0.2)
+
+        uke = default_preset_for(TunerInstrument.ukulele)
+        ulo, uhi = tuner_detection_range(uke)
+        self.assertAlmostEqual(ulo, 196.0, delta=0.3)
+        self.assertAlmostEqual(uhi, 587.33, delta=0.3)
+
+        self.assertEqual(tuner_detection_range(guitar, chromatic=True), (ENGINE_MIN_TUNER_HZ, ENGINE_MAX_TUNER_HZ))
+
+        stab = TunerStabilizer()
+        # Out-of-band 50 Hz hum ignored in Auto mode.
+        self.assertIsNone(stab.update(hz=50.0, rms=0.05, clarity=0.9, preset=guitar))
+
+        # High E4 (index 5) locked immediately.
+        m1 = stab.update(hz=329.63, rms=0.08, clarity=0.92, preset=guitar)
+        assert m1 is not None
+        self.assertEqual(m1.string.index, 5)
+        self.assertTrue(m1.in_tune)
+
+        # Sympathetic E2 glitch (2400c jump) does not hijack E4.
+        self.assertEqual(stab.update(hz=82.41, rms=0.07, clarity=0.90, preset=guitar).string.index, 5)
+        self.assertEqual(stab.update(hz=82.41, rms=0.07, clarity=0.90, preset=guitar).string.index, 5)
+        self.assertEqual(stab.update(hz=329.50, rms=0.06, clarity=0.91, preset=guitar).string.index, 5)
+
+        # Brief unvoiced dropout holds E4 instead of flickering off.
+        d1 = stab.update(hz=None, rms=0.01, clarity=0.40, preset=guitar)
+        assert d1 is not None
+        self.assertEqual(d1.string.index, 5)
+        self.assertTrue(stab.is_holding_dropout)
+
+        # Switching to G3 (index 3) confirms in 2 frames.
+        self.assertEqual(stab.update(hz=196.0, rms=0.14, clarity=0.94, preset=guitar).string.index, 5)
+        s2 = stab.update(hz=196.0, rms=0.14, clarity=0.95, preset=guitar)
+        assert s2 is not None
+        self.assertEqual(s2.string.index, 3)
+        self.assertFalse(stab.is_holding_dropout)
+
+        # Extended silence returns to idle.
+        for _ in range(4):
+            self.assertIsNotNone(stab.update(hz=None, rms=0.0, clarity=0.0, preset=guitar))
+        self.assertIsNone(stab.update(hz=None, rms=0.0, clarity=0.0, preset=guitar))
 
     def test_downbeat_phase(self):
         beats = [0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5]

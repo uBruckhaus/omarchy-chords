@@ -52,8 +52,8 @@ MAX_HZ = 1400.0
 SILENCE_RMS = 0.002
 #: Readings with a lower clarity (1 − CMND minimum) report no pitch.
 MIN_CLARITY = 0.72
-#: YIN absolute threshold: the first CMND dip below it is the period.
-YIN_THRESHOLD = 0.15
+#: Maximum CMND allowed for a candidate valley to participate in spectral arbitration.
+MAX_CANDIDATE_CMND = 0.42
 #: Reading interval (~22 readings per second).
 READING_SECONDS = 0.045
 DEFAULT_A4_HZ = 440.0
@@ -66,6 +66,83 @@ NODE_NAME = "chords-tuner"
 
 SOURCE_ENDED_REASON = "source_ended"
 ERROR_REASON = "error"
+
+
+class _Biquad:
+    """Second-order Butterworth biquad with zero-phase reflected ``filtfilt``."""
+
+    __slots__ = ("b0", "b1", "b2", "a1", "a2")
+
+    def __init__(self, b0: float, b1: float, b2: float, a1: float, a2: float) -> None:
+        self.b0 = b0
+        self.b1 = b1
+        self.b2 = b2
+        self.a1 = a1
+        self.a2 = a2
+
+    @classmethod
+    def lowpass(cls, fc: float, rate: float) -> "_Biquad":
+        w0 = 2.0 * math.pi * _clamp(fc / rate, 1e-4, 0.48)
+        sin_w = math.sin(w0)
+        cos_w = math.cos(w0)
+        alpha = sin_w / math.sqrt(2.0)
+        a0 = 1.0 + alpha
+        return cls(
+            ((1.0 - cos_w) * 0.5) / a0,
+            (1.0 - cos_w) / a0,
+            ((1.0 - cos_w) * 0.5) / a0,
+            (-2.0 * cos_w) / a0,
+            (1.0 - alpha) / a0,
+        )
+
+    @classmethod
+    def highpass(cls, fc: float, rate: float) -> "_Biquad":
+        w0 = 2.0 * math.pi * _clamp(fc / rate, 1e-4, 0.48)
+        sin_w = math.sin(w0)
+        cos_w = math.cos(w0)
+        alpha = sin_w / math.sqrt(2.0)
+        a0 = 1.0 + alpha
+        return cls(
+            ((1.0 + cos_w) * 0.5) / a0,
+            -(1.0 + cos_w) / a0,
+            ((1.0 + cos_w) * 0.5) / a0,
+            (-2.0 * cos_w) / a0,
+            (1.0 - alpha) / a0,
+        )
+
+    def _steady_state(self, x0: float) -> tuple[float, float]:
+        den = 1.0 + self.a1 + self.a2
+        y_ss = (x0 * (self.b0 + self.b1 + self.b2) / den) if abs(den) > 1e-12 else 0.0
+        z2 = self.b2 * x0 - self.a2 * y_ss
+        z1 = (self.b1 + self.b2) * x0 - (self.a1 + self.a2) * y_ss
+        return z1, z2
+
+    def filtfilt(self, data: list[float], pad_len: int) -> list[float]:
+        n = len(data)
+        if n < 4:
+            return data
+        pad = min(pad_len, n - 1)
+        x0 = 2.0 * data[0]
+        xn = 2.0 * data[n - 1]
+        buf = [x0 - data[pad - k] for k in range(pad)] + data + [xn - data[n - 2 - k] for k in range(pad)]
+        b0, b1, b2, a1, a2 = self.b0, self.b1, self.b2, self.a1, self.a2
+        # Forward pass.
+        z1, z2 = self._steady_state(buf[0])
+        for i in range(len(buf)):
+            x = buf[i]
+            y = b0 * x + z1
+            z1 = b1 * x - a1 * y + z2
+            z2 = b2 * x - a2 * y
+            buf[i] = y
+        # Backward pass.
+        z1, z2 = self._steady_state(buf[-1])
+        for i in range(len(buf) - 1, -1, -1):
+            x = buf[i]
+            y = b0 * x + z1
+            z1 = b1 * x - a1 * y + z2
+            z2 = b2 * x - a2 * y
+            buf[i] = y
+        return buf[pad:pad + n]
 
 
 def round_dec(x: float, decimals: int) -> float:
@@ -154,21 +231,31 @@ class ComplexFft:
 
 
 class PitchDetector:
-    """YIN pitch detector over a rolling mono window."""
+    """Hybrid YIN + spectral harmonic pitch detector over a rolling mono window."""
 
-    def __init__(self, rate: int, a4_hz: float = DEFAULT_A4_HZ):
+    def __init__(self, rate: int, a4_hz: float = DEFAULT_A4_HZ, *, min_hz: float = MIN_HZ, max_hz: float = MAX_HZ):
         rate = max(int(rate), 4000)
+        rate_f = float(rate)
         self.rate = rate
         self.a4_hz = _clamp(float(a4_hz), MIN_A4_HZ, MAX_A4_HZ)
-        window = max(int(math.floor(rate * WINDOW_SECONDS + 0.5)), 64)
+        self.min_hz = _clamp(float(min_hz), MIN_HZ, MAX_HZ - 1.0)
+        self.max_hz = _clamp(float(max_hz), min(self.min_hz + 1.0, MAX_HZ), MAX_HZ)
+        window = max(int(math.floor(rate_f * WINDOW_SECONDS + 0.5)), 64)
         self.window = window
-        self.tau_max = min(math.ceil(rate / MIN_HZ), window // 2)
-        self.tau_min = max(math.floor(rate / MAX_HZ), 2)
+        self.tau_max = min(math.ceil(rate_f / self.min_hz), window // 2)
+        self.tau_min = max(math.floor(rate_f / self.max_hz), 2)
         self.w = window - self.tau_max  # integration window
         fft_len = 1 << (window - 1).bit_length()
         self.fft_len = fft_len
         self._fft = ComplexFft(fft_len)
         self._pad = [0.0] * (fft_len - window)
+        self._hann = [0.5 - 0.5 * math.cos(2.0 * math.pi * i / (window - 1)) for i in range(window)]
+        self._filter_pad = min(512, window // 2)
+        # High-pass only when min_hz >= 45 Hz (guitar/violin/ukulele), keeping bass B0/E1
+        # and low-rate signals free of low-cut edge distortion while attenuating 50/60 Hz hum.
+        self._hp = _Biquad.highpass(_clamp(self.min_hz * 0.78, 32.0, 0.25 * rate_f), rate_f) if self.min_hz >= 45.0 else None
+        fc_lp = _clamp(self.max_hz * 3.5, 2200.0, 3400.0)
+        self._lp = _Biquad.lowpass(fc_lp, rate_f) if fc_lp < 0.38 * rate_f else None
         self._ring = array("f", bytes(4 * window))
         self._head = 0  # next write index
         self._filled = 0
@@ -214,13 +301,28 @@ class PitchDetector:
         rms = math.sqrt(math.fsum(map(mul, x, x)) / length)
         if rms < SILENCE_RMS or length < self.window:
             return Reading.unpitched(0.0, rms)
-        found = self.yin(x)
+        # Zero-phase bandpass removes sub-rumble / mains hum and high-frequency buzz/overtones.
+        if self._hp is not None:
+            x = self._hp.filtfilt(x, self._filter_pad)
+        if self._lp is not None:
+            x = self._lp.filtfilt(x, self._filter_pad)
+        fmean = math.fsum(x) / length
+        x = [v - fmean for v in x]
+        filt_rms = math.sqrt(math.fsum(map(mul, x, x)) / length)
+        if filt_rms < SILENCE_RMS * 0.75:
+            return Reading.unpitched(0.0, rms)
+        # Skip half-filled pluck attack transients (silence in first half, sudden loud pluck in second).
+        half = length // 2
+        e_first = math.fsum(map(mul, x[:half], x[:half]))
+        e_second = math.fsum(map(mul, x[half:], x[half:]))
+        if e_second > 12.0 * max(e_first, 1e-12):
+            return Reading.unpitched(0.0, rms)
+        found = self.yin_hybrid(x)
         if found is None:
             return Reading.unpitched(0.0, rms)
-        tau, cmnd_min = found
-        clarity = _clamp(1.0 - cmnd_min, 0.0, 1.0)
+        tau, clarity = found
         hz = self.rate / tau
-        if clarity < MIN_CLARITY or not (MIN_HZ * 0.97 <= hz <= MAX_HZ * 1.03):
+        if clarity < MIN_CLARITY or not (self.min_hz * 0.97 <= hz <= self.max_hz * 1.03):
             return Reading.unpitched(clarity, rms)
         midi, cents = midi_and_cents(hz, self.a4_hz)
         return Reading(round_dec(hz, 2), midi, cents, round_dec(clarity, 3), round_dec(min(rms, 1.0), 3))
@@ -240,43 +342,272 @@ class PitchDetector:
         scale = -1.0 / (4.0 * L)  # Re(i·v) = −Im(v)
         return [v.imag * scale for v in y[:self.tau_max + 1]]
 
-    def yin(self, x: list):
-        """YIN on the mean-free window ``x``: the period in samples
-        (sub-sample) and its CMND value, or ``None``."""
+    def _refine_tau(self, diff: list[float], tau: int) -> float:
+        tau_min, tau_max = self.tau_min, self.tau_max
+        t = max(tau_min, min(tau, tau_max - 1))
+        if t > tau_min and diff[t - 1] < diff[t] and diff[t - 1] <= diff[t + 1]:
+            t -= 1
+        elif t + 1 < tau_max and diff[t + 1] < diff[t] and diff[t + 1] < diff[t - 1]:
+            t += 1
+        if 1 < t < tau_max:
+            return float(t) + parabolic_offset(diff[t - 1], diff[t], diff[t + 1])
+        return float(t)
+
+    def _local_min_near(self, cmnd: list[float], center_tau: float) -> int | None:
+        tau_min, tau_max = self.tau_min, self.tau_max
+        lo = max(tau_min, int(math.floor(center_tau * 0.94)))
+        hi = min(tau_max - 1, int(math.ceil(center_tau * 1.06)))
+        if lo > hi:
+            return None
+        best = lo
+        best_v = cmnd[lo]
+        for t in range(lo + 1, hi + 1):
+            if cmnd[t] < best_v:
+                best_v = cmnd[t]
+                best = t
+        while best > tau_min and cmnd[best - 1] < cmnd[best]:
+            best -= 1
+        while best + 1 < tau_max and cmnd[best + 1] < cmnd[best]:
+            best += 1
+        return best
+
+    def _harmonic_power(self, spec_pow: list[float], f0: float, k: int, nyquist_cap: float, bin_hz: float) -> float:
+        fk = f0 * k
+        if fk <= 0.0 or fk >= nyquist_cap:
+            return 0.0
+        max_bin = len(spec_pow) - 1
+        hw = min(max(0.032 * fk, 0.85 * bin_hz), 0.35 * f0)
+        lo = max(1, int(math.floor((fk - hw) / bin_hz)))
+        hi = min(max_bin - 1, int(math.ceil((fk + hw) / bin_hz)))
+        if lo > hi:
+            return 0.0
+        best_b = -1
+        best_v = 0.0
+        tol_hz = max(0.05 * fk, 0.65 * bin_hz)
+        for b in range(lo, hi + 1):
+            v = spec_pow[b]
+            if v > best_v and v >= spec_pow[b - 1] and v >= spec_pow[b + 1]:
+                if abs(b * bin_hz - fk) <= tol_hz:
+                    best_v = v
+                    best_b = b
+        if best_b < 0:
+            return 0.0
+        # 1x-length Hann main lobe spans 3 bins (b-1..=b+1, >99% of tone power).
+        return spec_pow[best_b - 1] + spec_pow[best_b] + spec_pow[best_b + 1]
+
+    def _refine_hz_spectral(self, spec_pow: list[float], approx_hz: float, bin_hz: float) -> float | None:
+        max_bin = len(spec_pow) - 1
+        hw = max(0.035 * approx_hz, 2.0 * bin_hz)
+        lo = max(2, int(math.floor((approx_hz - hw) / bin_hz)))
+        hi = min(max_bin - 2, int(math.ceil((approx_hz + hw) / bin_hz)))
+        if lo > hi:
+            return None
+        best_b = -1
+        best_v = 0.0
+        for b in range(lo, hi + 1):
+            v = spec_pow[b]
+            if v > best_v and v >= spec_pow[b - 1] and v >= spec_pow[b + 1]:
+                best_v = v
+                best_b = b
+        if best_b < 0 or best_v <= 1e-18:
+            return None
+        l_v = math.log(max(spec_pow[best_b - 1], 1e-30))
+        c_v = math.log(max(spec_pow[best_b], 1e-30))
+        r_v = math.log(max(spec_pow[best_b + 1], 1e-30))
+        den = l_v - 2.0 * c_v + r_v
+        delta = _clamp(0.5 * (l_v - r_v) / den, -0.5, 0.5) if den < -1e-12 else 0.0
+        return (best_b + delta) * bin_hz
+
+    def yin_hybrid(self, x: list[float]):
+        """Hybrid YIN + spectral harmonic arbitration: returns ``(sub_sample_tau, clarity)``."""
         tau_max, tau_min, w = self.tau_max, self.tau_min, self.w
+        if tau_min >= tau_max:
+            return None
         r = self.correlation(x)
         prefix = list(accumulate(map(mul, x, x), initial=0.0))
         e0 = prefix[w]
-        # d(τ) = e0 + e_τ − 2·r(τ), energies of the shifted windows from prefix sums.
         diff = [0.0] + [max(0.0, e0 + prefix[t + w] - prefix[t] - 2.0 * r[t]) for t in range(1, tau_max + 1)]
-        # Cumulative mean normalized difference.
         running = list(accumulate(diff))
         cmnd = [1.0] + [diff[t] * t / running[t] if running[t] > 0.0 else 1.0 for t in range(1, tau_max + 1)]
-        # Absolute threshold: the first dip below it, then down to its minimum.
-        best = None
-        t = tau_min
-        while t < tau_max:
-            if cmnd[t] < YIN_THRESHOLD:
-                while t + 1 < tau_max and cmnd[t + 1] < cmnd[t]:
-                    t += 1
-                best = t
+
+        tau_global = min(range(tau_min, tau_max), key=cmnd.__getitem__)
+        cmnd_global = cmnd[tau_global]
+        if cmnd_global > MAX_CANDIDATE_CMND:
+            return self._refine_tau(diff, tau_global), _clamp(1.0 - cmnd_global, 0.0, 1.0)
+
+        # Hann-windowed power spectrum for harmonic verification.
+        windowed = list(map(mul, x, self._hann)) + self._pad
+        spec = self._fft.forward(windowed)
+        half_len = self.fft_len // 2 + 1
+        spec_pow = [c.real * c.real + c.imag * c.imag for c in spec[:half_len]]
+        bin_hz = self.rate / self.fft_len
+        nyquist_cap = min(0.45 * self.rate, 3500.0)
+        lo_bin = max(1, int(math.floor((self.min_hz * 0.75) / bin_hz)))
+        hi_bin = min(half_len - 1, int(math.ceil(nyquist_cap / bin_hz)))
+        max_dom_bin = min(hi_bin, int(math.ceil((self.max_hz * 1.03) / bin_hz)))
+        total_spec_pow = math.fsum(spec_pow[lo_bin:hi_bin + 1])
+        if total_spec_pow <= 1e-18:
+            return self._refine_tau(diff, tau_global), _clamp(1.0 - cmnd_global, 0.0, 1.0)
+        dom_bin = max(range(lo_bin, max_dom_bin + 1), key=spec_pow.__getitem__)
+
+        # Collect true interior CMND valleys below MAX_CANDIDATE_CMND.
+        valleys: list[int] = []
+        for t in range(tau_min + 1, tau_max - 1):
+            v = cmnd[t]
+            if v <= MAX_CANDIDATE_CMND and v <= cmnd[t - 1] and v < cmnd[t + 1]:
+                valleys.append(t)
+        if not valleys or (tau_min < tau_global < tau_max - 1 and tau_global not in valleys):
+            valleys.append(tau_global)
+
+        # Also seed from the dominant spectral peak and its sub-multiples.
+        dom_hz = dom_bin * bin_hz
+        if dom_hz >= self.min_hz * 0.95:
+            for mult in (1, 2, 3, 4):
+                target_tau = self.rate * mult / dom_hz
+                if tau_min <= target_tau <= tau_max:
+                    cand = self._local_min_near(cmnd, target_tau)
+                    if cand is not None and cmnd[cand] <= MAX_CANDIDATE_CMND and cand not in valleys:
+                        valleys.append(cand)
+
+        # Score candidates by YIN periodicity, harmonic coverage, and low-harmonic energy (k=1..3).
+        best_tau = tau_global
+        best_score = -1e9
+        for cand in valleys:
+            f0 = self.rate / self._refine_tau(diff, cand)
+            max_h = max(1, min(8, int(math.floor(nyquist_cap / f0))))
+            harm_e = 0.0
+            low3_e = 0.0
+            for k in range(1, max_h + 1):
+                p = self._harmonic_power(spec_pow, f0, k, nyquist_cap, bin_hz)
+                harm_e += p
+                if k <= 3:
+                    low3_e += p
+            harm_ratio = _clamp(harm_e / total_spec_pow, 0.0, 1.0)
+            low3_ratio = _clamp(low3_e / total_spec_pow, 0.0, 1.0)
+            periodicity = _clamp(1.0 - cmnd[cand], 0.0, 1.0)
+            score = 0.48 * periodicity + 0.27 * harm_ratio + 0.25 * low3_ratio
+            if score > best_score + 1e-4 or (abs(score - best_score) <= 1e-4 and cand < best_tau):
+                best_score = score
+                best_tau = cand
+
+        # Demote harmonic-UP errors (e.g. detecting E3/E4 when E2 was played with weak f1).
+        for d in (4, 3, 2):
+            target = best_tau * d
+            if target > tau_max:
+                continue
+            tau_down = self._local_min_near(cmnd, float(target))
+            if tau_down is None or cmnd[tau_down] > 0.25 or cmnd[tau_down] > cmnd[best_tau] + 0.06:
+                continue
+            f_down = self.rate / self._refine_tau(diff, tau_down)
+            max_h = max(d, min(12, int(math.floor(nyquist_cap / f_down))))
+            e_mult = 0.0
+            e_non_mult = 0.0
+            max_mult = 0.0
+            max_non_mult = 0.0
+            for k in range(1, max_h + 1):
+                p = self._harmonic_power(spec_pow, f_down, k, nyquist_cap, bin_hz)
+                if k % d == 0:
+                    e_mult += p
+                    if p > max_mult:
+                        max_mult = p
+                else:
+                    e_non_mult += p
+                    if p > max_non_mult:
+                        max_non_mult = p
+            total = e_mult + e_non_mult
+            if total > 0.0 and e_non_mult / total >= 0.22 and max_non_mult >= 0.08 * max_mult:
+                best_tau = tau_down
                 break
-            t += 1
-        if best is None:  # the global minimum; the clarity gate decides
-            if tau_min >= tau_max:
-                return None
-            best = min(range(tau_min, tau_max), key=cmnd.__getitem__)
-        refined = float(best)
-        if 1 < best < tau_max:
-            refined += parabolic_offset(diff[best - 1], diff[best], diff[best + 1])
-        return refined, cmnd[best]
+
+        # Promote subharmonic-DOWN errors (e.g. E4 with sympathetic E2 or 50 Hz hum).
+        promoted_from_deep = False
+        for _ in range(4):
+            f_curr = self.rate / self._refine_tau(diff, best_tau)
+            promoted = False
+            for m in (4, 3, 2, 5, 6, 7, 8, 9):
+                target = best_tau / m
+                if target < tau_min:
+                    continue
+                tau_up = self._local_min_near(cmnd, target)
+                if tau_up is None or cmnd[tau_up] > MAX_CANDIDATE_CMND:
+                    continue
+                cmnd_up = cmnd[tau_up]
+                max_h = max(m, min(16, int(math.floor(nyquist_cap / f_curr))))
+                e_up = 0.0
+                e_non_up = 0.0
+                h_m = 0.0
+                max_mid = 0.0
+                for k in range(1, max_h + 1):
+                    p = self._harmonic_power(spec_pow, f_curr, k, nyquist_cap, bin_hz)
+                    if k % m == 0:
+                        e_up += p
+                        if k == m:
+                            h_m = p
+                    else:
+                        e_non_up += p
+                        if 1 < k < m and p > max_mid:
+                            max_mid = p
+                total = e_up + e_non_up
+                if total <= 0.0 or e_up <= 0.0 or h_m <= 0.0:
+                    continue
+                non_up_ratio = e_non_up / total
+                if m == 2:
+                    should_promote = (
+                        (non_up_ratio < 0.08 and cmnd_up < 0.36)
+                        or (non_up_ratio < 0.12 and cmnd_up <= cmnd[best_tau] + 0.03)
+                    )
+                else:
+                    should_promote = (
+                        (non_up_ratio < 0.20 and max_mid < 0.25 * h_m and cmnd_up < 0.38)
+                        or (non_up_ratio < 0.35 and max_mid < 0.10 * h_m and e_up > 1.8 * e_non_up and cmnd_up < 0.38)
+                        or (m >= 4 and max_mid < 0.05 * h_m and e_up > 1.15 * e_non_up and cmnd_up < 0.38)
+                    )
+                if should_promote:
+                    if cmnd[best_tau] < 0.18 and e_up / total_spec_pow > 0.50:
+                        promoted_from_deep = True
+                    best_tau = tau_up
+                    promoted = True
+                    break
+            if not promoted:
+                break
+
+        refined = self._refine_tau(diff, best_tau)
+        cmnd_best = cmnd[best_tau]
+        clarity = _clamp(1.0 - cmnd_best, 0.0, 1.0)
+        # Spectral log-parabolic peak refinement when low-frequency interference biases time-domain diff.
+        approx_hz = self.rate / refined
+        if (promoted_from_deep or cmnd_best > 0.08) and approx_hz >= 120.0:
+            f1_pow = self._harmonic_power(spec_pow, approx_hz, 1, nyquist_cap, bin_hz)
+            if f1_pow >= 0.25 * total_spec_pow:
+                spec_hz = self._refine_hz_spectral(spec_pow, approx_hz, bin_hz)
+                if spec_hz is not None and abs(spec_hz / approx_hz - 1.0) <= 0.03:
+                    refined = self.rate / spec_hz
+
+        if promoted_from_deep and cmnd_best < 0.38:
+            clarity = max(clarity, _clamp(0.88 * (1.0 - cmnd_global), 0.0, 1.0))
+        elif clarity < MIN_CLARITY and cmnd_best < 0.36:
+            f0 = self.rate / refined
+            max_h = max(1, min(6, int(math.floor(nyquist_cap / f0))))
+            harm_e = math.fsum(self._harmonic_power(spec_pow, f0, k, nyquist_cap, bin_hz) for k in range(1, max_h + 1))
+            if _clamp(harm_e / total_spec_pow, 0.0, 1.0) >= 0.55 and cmnd_best <= 0.32:
+                clarity = max(clarity, MIN_CLARITY + 0.04)
+
+        return refined, clarity
+
+    def yin(self, x: list):
+        """Backwards-compatible alias for :meth:`yin_hybrid`."""
+        res = self.yin_hybrid(x)
+        if res is None:
+            return None
+        tau, clarity = res
+        return tau, 1.0 - clarity
 
 
 class TunerMeter:
     """Feeds a detector with interleaved blocks; a reading every ~45 ms of audio."""
 
-    def __init__(self, fmt: Format, a4_hz: float = DEFAULT_A4_HZ):
-        self.detector = PitchDetector(fmt.rate, a4_hz)
+    def __init__(self, fmt: Format, a4_hz: float = DEFAULT_A4_HZ, *, min_hz: float = MIN_HZ, max_hz: float = MAX_HZ):
+        self.detector = PitchDetector(fmt.rate, a4_hz, min_hz=min_hz, max_hz=max_hz)
         self.channels = max(1, fmt.channels)
         self.hop = max(1, int(math.floor(fmt.rate * READING_SECONDS + 0.5)))
         self.since = 0
@@ -436,7 +767,7 @@ def _stop_backend(backend: Backend) -> None:
 
 
 def run_session(backend: Backend, blocks: queue.Queue, fmt: Format, a4_hz: float, ctl: queue.Queue,
-                sink: TunerSink):
+                sink: TunerSink, *, min_hz: float = MIN_HZ, max_hz: float = MAX_HZ):
     """Run one tuner session until a message arrives on ``ctl`` or the source
     ends (blocking; call on its own thread). ``blocks`` is the queue the
     already started ``backend`` writes to. The backend is always stopped.
@@ -444,7 +775,7 @@ def run_session(backend: Backend, blocks: queue.Queue, fmt: Format, a4_hz: float
     Returns the ``ctl`` message that stopped the session, or ``None`` when it
     ended by itself (then ``sink.stopped`` has been called)."""
     try:
-        meter = TunerMeter(fmt, a4_hz)
+        meter = TunerMeter(fmt, a4_hz, min_hz=min_hz, max_hz=max_hz)
         while True:
             try:
                 return ctl.get_nowait()

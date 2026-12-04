@@ -530,6 +530,7 @@ class ChordsModel(ChangeNotifier):
         self.tuner_listening = False
         self.tuner_busy = False
         self.tuner_event = None
+        self._tuner_stabilizer = core.TunerStabilizer()
         self.tuner_error: str | None = None
         self.tuner_locked_string: int | None = None
         self.tuner_chromatic = False
@@ -1219,12 +1220,25 @@ class ChordsModel(ChangeNotifier):
         elif kind == "TunerEvent":
             if self.tuner_listening:
                 self.tuner_event = e
+                if self.tuner_suppress_mic:
+                    self._tuner_stabilizer.reset()
+                else:
+                    self._tuner_stabilizer.update(
+                        hz=e.hz if e.voiced else None,
+                        rms=e.rms,
+                        clarity=e.clarity,
+                        preset=self.tuner_preset,
+                        a4_hz=float(self.tuner_a4_hz),
+                        chromatic=self.tuner_chromatic,
+                        locked_index=self.tuner_locked_string,
+                    )
                 self._notify_tuner()
         elif kind == "TunerStoppedEvent":
             self._tuner_mic_maybe_open = False      # the engine closed the microphone itself
             if self.tuner_listening:
                 self.tuner_listening = False
                 self.tuner_event = None
+                self._tuner_stabilizer.reset()
                 self.tuner_error = tr("Microphone stopped responding.")
                 self._notify_tuner()
         elif kind == "RhythmTickEvent":
@@ -1250,6 +1264,7 @@ class ChordsModel(ChangeNotifier):
             if self.tuner_listening or self.tuner_playing_string is not None:
                 self.tuner_listening = False
                 self.tuner_event = None
+                self._tuner_stabilizer.reset()
                 self.tuner_playing_string = None
                 if self._tuner_tone_handle is not None:
                     self._tuner_tone_handle.cancel()
@@ -2921,10 +2936,19 @@ class ChordsModel(ChangeNotifier):
     def tuner_suppress_mic(self) -> bool:
         return self.tuner_playing_string is not None or self._tuner_mic_tail
 
+    @property
+    def tuner_match(self):
+        return self._tuner_stabilizer.current_match if (self.tuner_listening and not self.tuner_suppress_mic) else None
+
+    @property
+    def tuner_holding_dropout(self) -> bool:
+        return self.tuner_listening and not self.tuner_suppress_mic and self._tuner_stabilizer.is_holding_dropout
+
     def _start_tuner_mic_tail(self) -> None:
         if self._tuner_tail_handle is not None:
             self._tuner_tail_handle.cancel()
         self._tuner_mic_tail = True
+        self._tuner_stabilizer.reset()
 
         def _done():
             self._tuner_mic_tail = False
@@ -2938,6 +2962,13 @@ class ChordsModel(ChangeNotifier):
             self._tuner_mic_tail = False
             self._tuner_tail_handle = None
 
+    async def _restart_tuner(self) -> None:
+        expected = self._tuner_session_seq + 1
+        await self.stop_tuner()
+        if self._disposed or self._tuner_session_seq != expected:
+            return
+        await self.start_tuner()
+
     def set_tuner_instrument(self, inst) -> None:
         parsed = core.TunerInstrument.parse(inst)
         if self.tuner_instrument == parsed:
@@ -2946,10 +2977,13 @@ class ChordsModel(ChangeNotifier):
         self.tuner_preset = core.default_preset_for(parsed)
         self.tuner_locked_string = None
         self.tuner_tuned_strings.clear()
+        self._tuner_stabilizer.reset()
         spawn(self.stop_tuner_tone())
         self._save_setting("tuner_instrument", parsed.id)
         self._save_setting("tuner_preset", self.tuner_preset.id)
         self.notify_listeners()
+        if self.tuner_listening:
+            spawn(self._restart_tuner())
 
     def set_tuner_preset(self, preset) -> None:
         if self.tuner_preset.id == preset.id:
@@ -2959,10 +2993,13 @@ class ChordsModel(ChangeNotifier):
         if self.tuner_locked_string is not None and self.tuner_locked_string >= len(preset.strings):
             self.tuner_locked_string = None
         self.tuner_tuned_strings.clear()
+        self._tuner_stabilizer.reset()
         spawn(self.stop_tuner_tone())
         self._save_setting("tuner_instrument", preset.instrument.id)
         self._save_setting("tuner_preset", preset.id)
         self.notify_listeners()
+        if self.tuner_listening:
+            spawn(self._restart_tuner())
 
     def add_tuner_listener(self, cb) -> None:
         if cb not in self._tuner_listeners:
@@ -2986,18 +3023,25 @@ class ChordsModel(ChangeNotifier):
         if self.tuner_a4_hz == clamped:
             return
         self.tuner_a4_hz = clamped
+        self._tuner_stabilizer.reset()
         self._save_setting("tuner_a4_hz", clamped)
         self.notify_listeners()
+        if self.tuner_listening:
+            spawn(self._restart_tuner())
 
     def set_tuner_locked_string(self, index: int | None) -> None:
         nxt = index if (index is not None and 0 <= index < len(self.tuner_preset.strings)) else None
+        was_chromatic = self.tuner_chromatic
         changed = self.tuner_locked_string != nxt
         self.tuner_locked_string = nxt
         if nxt is not None and self.tuner_chromatic:
             self.tuner_chromatic = False
             changed = True
         if changed:
+            self._tuner_stabilizer.reset()
             self.notify_listeners()
+            if was_chromatic and not self.tuner_chromatic and self.tuner_listening:
+                spawn(self._restart_tuner())
 
     def set_tuner_chromatic(self, enabled: bool) -> None:
         val = bool(enabled)
@@ -3007,7 +3051,10 @@ class ChordsModel(ChangeNotifier):
             self.tuner_locked_string = None
             changed = True
         if changed:
+            self._tuner_stabilizer.reset()
             self.notify_listeners()
+            if self.tuner_listening:
+                spawn(self._restart_tuner())
 
     def set_tuner_repeat_tone(self, repeat: bool) -> None:
         if self.tuner_repeat_tone == repeat:
@@ -3048,13 +3095,19 @@ class ChordsModel(ChangeNotifier):
             if self._disposed or seq != self._tuner_session_seq:
                 return
             self._tuner_mic_maybe_open = True
-            await self.engine.tuner_start(a4_hz=float(self.tuner_a4_hz))
+            min_hz, max_hz = core.tuner_detection_range(
+                self.tuner_preset,
+                a4_hz=float(self.tuner_a4_hz),
+                chromatic=self.tuner_chromatic,
+            )
+            await self.engine.tuner_start(a4_hz=float(self.tuner_a4_hz), min_hz=min_hz, max_hz=max_hz)
             if self._disposed or seq != self._tuner_session_seq:
                 if not self.tuner_listening and not self.tuner_busy:
                     self._send_tuner_stop()
                 return
             self.tuner_listening = True
             self.tuner_event = None
+            self._tuner_stabilizer.reset()
         except EngineError as e:
             # a start that failed or timed out on our side may still open the microphone in the
             # engine a moment later: tell the engine to stop (idempotent there) — but a stale start
@@ -3111,6 +3164,7 @@ class ChordsModel(ChangeNotifier):
         self.tuner_listening = False
         self.tuner_busy = False
         self.tuner_event = None
+        self._tuner_stabilizer.reset()
         if not self._disposed:
             self.notify_listeners()
         eng = self._live_engine()
@@ -3145,6 +3199,7 @@ class ChordsModel(ChangeNotifier):
             self._tuner_tone_handle.cancel()
             self._tuner_tone_handle = None
         self.tuner_playing_string = index
+        self._tuner_stabilizer.reset()
         self.tuner_error = None
         self.notify_listeners()
         try:

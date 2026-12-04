@@ -130,10 +130,12 @@ class FakeEngine:
     async def capture_cancel(self):
         self._check("capture_cancel")
 
-    async def tuner_start(self, *, a4_hz: float = 440.0):
-        self._check("tuner_start", a4_hz=a4_hz)
+    async def tuner_start(self, *, a4_hz: float = 440.0, min_hz: float | None = None, max_hz: float | None = None):
+        self._check("tuner_start", a4_hz=a4_hz, min_hz=min_hz, max_hz=max_hz)
         self.tuning = True
         self.tuner_a4_hz = a4_hz
+        self.tuner_min_hz = min_hz
+        self.tuner_max_hz = max_hz
 
     async def tuner_stop(self):
         self._check("tuner_stop")

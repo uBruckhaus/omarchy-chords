@@ -1029,6 +1029,14 @@ class Engine:
             a4 = tuner.DEFAULT_A4_HZ
         if not (tuner.MIN_A4_HZ <= a4 <= tuner.MAX_A4_HZ):
             raise EngineError(BAD_REQUEST, "`a4_hz` must be in 415..466")
+        min_hz = req.f64_param("min_hz")
+        if min_hz is None:
+            min_hz = tuner.MIN_HZ
+        max_hz = req.f64_param("max_hz")
+        if max_hz is None:
+            max_hz = tuner.MAX_HZ
+        if not (tuner.MIN_HZ <= min_hz <= tuner.MAX_HZ) or not (tuner.MIN_HZ <= max_hz <= tuner.MAX_HZ) or min_hz + 1.0 > max_hz:
+            raise EngineError(BAD_REQUEST, "`min_hz` and `max_hz` must be in 28..1400 with min_hz < max_hz")
         if self.capturing():
             raise EngineError(BUSY, "a capture is running; stop it before tuning")
         sess = _TunerSession()
@@ -1069,7 +1077,7 @@ class Engine:
                 except BaseException:
                     capture.stop_backend(backend)
                     raise
-                stop_msg = tuner.run_session(backend, blocks, f, a4, sess.ctl, sink)
+                stop_msg = tuner.run_session(backend, blocks, f, a4, sess.ctl, sink, min_hz=min_hz, max_hz=max_hz)
             except EngineError as e:
                 if not ran:
                     # Slot first: a client retrying at once must not see `busy`.

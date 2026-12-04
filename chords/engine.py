@@ -672,10 +672,21 @@ def capture_start_params(dest_dir: str, max_seconds: int = MAX_CAPTURE_SECONDS, 
     return {"dest_dir": dest_dir, "max_seconds": max_seconds, "stop_on_silence": stop_on_silence}
 
 
-def tuner_start_params(a4_hz: float = 440.0) -> dict:
+def tuner_start_params(a4_hz: float = 440.0, min_hz: float | None = None, max_hz: float | None = None) -> dict:
     if not _finite(a4_hz) or not (TUNER_A4_MIN <= float(a4_hz) <= TUNER_A4_MAX):
         raise ValueError(f"a4_hz must be in {TUNER_A4_MIN}..{TUNER_A4_MAX}, got {a4_hz}")
-    return {"a4_hz": float(a4_hz)}
+    params: dict[str, float] = {"a4_hz": float(a4_hz)}
+    if min_hz is not None:
+        if not _finite(min_hz) or not (28.0 <= float(min_hz) <= 1400.0):
+            raise ValueError(f"min_hz must be in 28..1400, got {min_hz}")
+        params["min_hz"] = float(min_hz)
+    if max_hz is not None:
+        if not _finite(max_hz) or not (28.0 <= float(max_hz) <= 1400.0):
+            raise ValueError(f"max_hz must be in 28..1400, got {max_hz}")
+        params["max_hz"] = float(max_hz)
+    if min_hz is not None and max_hz is not None and float(min_hz) + 1.0 > float(max_hz):
+        raise ValueError(f"min_hz ({min_hz}) must be at least 1 Hz below max_hz ({max_hz})")
+    return params
 
 
 def play_tone_params(hz: float, instrument: str = "guitar", duration: float = 2.2) -> dict:
@@ -1167,14 +1178,16 @@ class FakeEngine:
         self._check("capture_cancel")
         self.capturing = False
 
-    def tuner_start(self, *, a4_hz: float = 440.0) -> None:
-        params = tuner_start_params(a4_hz)
+    def tuner_start(self, *, a4_hz: float = 440.0, min_hz: float | None = None, max_hz: float | None = None) -> None:
+        params = tuner_start_params(a4_hz, min_hz=min_hz, max_hz=max_hz)
         self._check("tuner_start", params)
         if self.capturing or getattr(self, "tuning", False):
             raise EngineError("busy", "Another audio capture or tuner session is active")
         self.playing = False
         self.tuning = True
         self.tuner_a4_hz = float(a4_hz)
+        self.tuner_min_hz = float(min_hz) if min_hz is not None else None
+        self.tuner_max_hz = float(max_hz) if max_hz is not None else None
 
     def tuner_stop(self) -> None:
         self._check("tuner_stop")

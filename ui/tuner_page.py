@@ -143,6 +143,7 @@ class TunerPage:
         self._anim = TunerAnimState()
         self._target_cents = 0.0
         self._in_tune_hold = 0.0
+        self._in_tune_string_idx: int | None = None
         self._last_locked_tuned_idx: int | None = None
         self._tick_id = 0
         self._last_frame_s = 0.0
@@ -450,22 +451,7 @@ class TunerPage:
         return naming_of(self.model.settings.get("note_names"))
 
     def _current_match(self):
-        m = self.model
-        ev = m.tuner_event
-        if not m.tuner_listening or m.tuner_suppress_mic or ev is None or not ev.voiced or ev.hz is None:
-            return None
-        if getattr(m, "tuner_chromatic", False):
-            return match_chromatic(
-                hz=ev.hz,
-                a4_hz=float(m.tuner_a4_hz),
-                prefer_flat=m.tuner_preset.prefer_flat,
-            )
-        return match_preset_string(
-            hz=ev.hz,
-            preset=m.tuner_preset,
-            a4_hz=float(m.tuner_a4_hz),
-            locked_index=m.tuner_locked_string,
-        )
+        return self.model.tuner_match
 
     def _cancel_reduced_hold(self) -> None:
         if self._reduced_hold_id:
@@ -567,8 +553,13 @@ class TunerPage:
         reduced = self._is_reduced_or_offscreen()
         chromatic = bool(getattr(m, "tuner_chromatic", False))
         if match is not None:
+            next_idx = None if chromatic else match.string.index
+            if self._in_tune_string_idx != next_idx:
+                self._in_tune_string_idx = next_idx
+                self._in_tune_hold = 0.0
+                self._last_locked_tuned_idx = None
             self._anim.voiced = True
-            self._anim.active_string = None if chromatic else match.string.index
+            self._anim.active_string = next_idx
             self._anim.direction = match.direction
             self._target_cents = match.gauge_cents
             if reduced:
@@ -585,8 +576,9 @@ class TunerPage:
                     self._cancel_reduced_hold()
             else:
                 self._cancel_reduced_hold()
-                rms_boost = min(1.0, max(0.35, ((m.tuner_event.rms if m.tuner_event else 0.1) * 5.0)))
-                self._anim.amplitude = max(self._anim.amplitude, rms_boost)
+                if not m.tuner_holding_dropout:
+                    rms_boost = min(1.0, max(0.35, ((m.tuner_event.rms if m.tuner_event else 0.1) * 5.0)))
+                    self._anim.amplitude = max(self._anim.amplitude, rms_boost)
         elif playing is not None:
             self._cancel_reduced_hold()
             self._anim.voiced = False
@@ -594,6 +586,7 @@ class TunerPage:
             self._anim.direction = None
             self._target_cents = 0.0
             self._in_tune_hold = 0.0
+            self._in_tune_string_idx = None
             self._anim.amplitude = max(self._anim.amplitude, 0.92)
             if reduced:
                 self._anim.needle_cents = 0.0
@@ -605,6 +598,7 @@ class TunerPage:
             self._anim.active_string = None if chromatic else m.tuner_locked_string
             self._target_cents = 0.0
             self._in_tune_hold = 0.0
+            self._in_tune_string_idx = None
             if reduced:
                 self._anim.needle_cents = 0.0
                 self._anim.amplitude = 0.0
@@ -698,9 +692,16 @@ class TunerPage:
             _disable_flow_child_focus(self._strings_row)
         for idx, sb, top_lbl in self._string_widgets:
             s = preset.strings[idx]
-            is_sel = m.tuner_locked_string == idx or playing == idx
+            is_locked = m.tuner_locked_string == idx
+            is_sel = is_locked or playing == idx
             is_tuned = idx in m.tuner_tuned_strings
-            want_top = f"{s.label(naming=naming)} ✓" if is_tuned else s.label(naming=naming)
+            base = s.label(naming=naming)
+            if is_tuned:
+                want_top = f"{base} ✓"
+            elif is_locked and playing != idx:
+                want_top = f"{base} 🔒"
+            else:
+                want_top = base
             if top_lbl.get_label() != want_top:
                 top_lbl.set_label(want_top)
             if is_sel:
@@ -783,9 +784,11 @@ class TunerPage:
         if m.tuner_playing_string is not None:
             floor = 0.78 if m.tuner_instrument == TunerInstrument.violin else 0.35
             self._anim.amplitude = max(floor, self._anim.amplitude * math.exp(-dt * 0.7))
-        elif self._anim.voiced:
+        elif self._anim.voiced and not m.tuner_holding_dropout:
             rms_lvl = min(1.0, max(0.30, ((m.tuner_event.rms if m.tuner_event else 0.08) * 5.0)))
             self._anim.amplitude += (rms_lvl - self._anim.amplitude) * (1.0 - math.exp(-dt * 8.0))
+        elif self._anim.voiced and m.tuner_holding_dropout:
+            self._anim.amplitude = max(0.22, self._anim.amplitude * math.exp(-dt * 1.8))
         else:
             self._anim.amplitude *= math.exp(-dt * 3.8)
             if self._anim.amplitude < 0.01:
@@ -794,7 +797,8 @@ class TunerPage:
         in_tune_now = self._anim.voiced and self._anim.direction == TunerDirection.in_tune
         if in_tune_now:
             self._anim.lock_glow = min(1.0, self._anim.lock_glow + dt * 4.5)
-            self._in_tune_hold += dt
+            if not m.tuner_holding_dropout:
+                self._in_tune_hold += dt
             idx = self._anim.active_string
             if self._in_tune_hold >= 0.35 and idx is not None and idx >= 0 and self._last_locked_tuned_idx != idx:
                 self._last_locked_tuned_idx = idx

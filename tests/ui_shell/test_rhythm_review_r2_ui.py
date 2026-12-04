@@ -38,8 +38,8 @@ class RoundTwoModelTests(unittest.TestCase):
             class Eng(FakeEngine):
                 n = 0
 
-                async def tuner_start(self, *, a4_hz: float = 440.0):
-                    self._check("tuner_start", a4_hz=a4_hz)
+                async def tuner_start(self, *, a4_hz: float = 440.0, min_hz: float | None = None, max_hz: float | None = None):
+                    self._check("tuner_start", a4_hz=a4_hz, min_hz=min_hz, max_hz=max_hz)
                     Eng.n += 1
                     if Eng.n == 1:
                         await gate.wait()

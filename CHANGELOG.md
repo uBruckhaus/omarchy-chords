@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.13 (2026-12-04)
+
+- **Hybrid YIN + spectral harmonic tuner** (`engine/tuner.py`, `engine/engine.py`): upgraded live
+  pitch detection with zero-phase bandpass pre-filtering and Hann-windowed spectral harmonic
+  arbitration, eliminating octave/harmonic confusions (e.g. guitar E2 ↔ E4, G3 ↔ G4) and 50/60 Hz
+  mains hum interference. `tuner_start` now accepts validated `min_hz` and `max_hz` range bounds
+  (`28..1400 Hz`).
+- **Tuner stabilization & range-bounded detection** (`chords/tuner.py`, `chords/engine.py`,
+  `ui/core_bridge.py`, `ui/model.py`, `ui/tuner_page.py`): added `TunerStabilizer` (string-switch
+  hysteresis, harmonic-jump guard, brief unvoiced dropout hold for decaying high strings, and
+  median/EMA pitch smoothing with immediate fast-turn tracking) and wired active preset / locked
+  string frequency bounds (`tuner_detection_range`) into live tuning.
+
 ## 1.4.12 (2026-12-04)
 
 - **Ask AI with agy works again**: agy's `-p` needs the prompt as its argument, so the stdin-only form of 1.4.11

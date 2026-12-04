@@ -840,8 +840,8 @@ class EngineClient:
     async def capture_cancel(self):
         await self._request("capture_cancel")
 
-    async def tuner_start(self, *, a4_hz: float = 440.0):
-        await self._request("tuner_start", tuner_start_params(a4_hz))
+    async def tuner_start(self, *, a4_hz: float = 440.0, min_hz: float | None = None, max_hz: float | None = None):
+        await self._request("tuner_start", tuner_start_params(a4_hz, min_hz=min_hz, max_hz=max_hz))
 
     async def tuner_stop(self):
         await self._request("tuner_stop")

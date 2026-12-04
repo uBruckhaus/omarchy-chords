@@ -241,6 +241,47 @@ class TunerWindowTests(unittest.TestCase):
 
         self.run_app(check, words=["--page", "tuner"])
 
+    def test_guitar_bounds_high_e4_stabilization_and_g3_e2_string_animation(self):
+        async def check(app, eng):
+            page = app.home.pages["tuner"]
+            m = app.model
+            await m.start_tuner()
+            self.assertAlmostEqual(eng.tuner_min_hz, 61.74, delta=0.2)
+            self.assertAlmostEqual(eng.tuner_max_hz, 440.0, delta=0.2)
+
+            # High E4 (329.63 Hz) animates string 5 (E4).
+            eng.emit_tuner(hz=329.63, midi=64, cents=0.0, clarity=0.92, rms=0.09)
+            await asyncio.sleep(0.02)
+            self.assertEqual(page._anim.active_string, 5)
+            self.assertEqual(page._note_lbl.get_label(), "E4")
+
+            # Momentary sympathetic E2 glitch does not hijack E4.
+            eng.emit_tuner(hz=82.41, midi=40, cents=0.0, clarity=0.90, rms=0.08)
+            await asyncio.sleep(0.02)
+            self.assertEqual(page._anim.active_string, 5)
+            self.assertEqual(page._note_lbl.get_label(), "E4")
+
+            # Brief dropout frame holds E4 in tune so 350 ms hold still marks E4 tuned.
+            eng.emit_tuner(hz=None, midi=None, cents=None, clarity=0.30, rms=0.01)
+            await asyncio.sleep(0.42)
+            self.assertIn(5, m.tuner_tuned_strings)
+
+            # Playing G3 (196.0 Hz) confirms onto string 3 (G3).
+            eng.emit_tuner(hz=196.0, midi=55, cents=0.0, clarity=0.94, rms=0.14)
+            eng.emit_tuner(hz=196.0, midi=55, cents=0.0, clarity=0.95, rms=0.14)
+            await asyncio.sleep(0.02)
+            self.assertEqual(page._anim.active_string, 3)
+            self.assertEqual(page._note_lbl.get_label(), "G3")
+
+            # Playing Low E2 (82.41 Hz) confirms onto string 0 (E2), distinct from E4.
+            eng.emit_tuner(hz=82.41, midi=40, cents=0.0, clarity=0.95, rms=0.25)
+            eng.emit_tuner(hz=82.41, midi=40, cents=0.0, clarity=0.95, rms=0.25)
+            await asyncio.sleep(0.02)
+            self.assertEqual(page._anim.active_string, 0)
+            self.assertEqual(page._note_lbl.get_label(), "E2")
+
+        self.run_app(check, words=["--page", "tuner"])
+
 
 def _all_labels(widget) -> str:
     from gi.repository import Gtk
