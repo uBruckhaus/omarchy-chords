@@ -247,7 +247,6 @@
   "Enter a valid https:// rhythm preset URL.": "Wpisz poprawny adres URL https:// presetu rytmicznego.",
   "Enter searches your library. To look the song up, press Ask AI.": "Enter przeszukuje bibliotekę. Aby wyszukać utwór, naciśnij „Zapytaj AI”.",
   "Esc": "Esc",
-  "Every question goes to this agent and counts against its plan limits or API tokens. A local LLM (Ollama, llama.cpp, LM Studio) answers for free: choose it in Settings › AI.": "Każde pytanie trafia do tego agenta i liczy się do limitów jego planu lub tokenów API. Lokalny LLM (Ollama, llama.cpp, LM Studio) odpowiada bezpłatnie: wybierz go w Ustawienia › AI.",
   "Every question goes to this agent and counts against its plan limits or API tokens. A local LLM (llama.cpp, LM Studio) answers for free: choose it in Settings › AI.": "Każde pytanie trafia do tego agenta i liczy się do limitów jego planu lub tokenów API. Lokalny LLM (llama.cpp, LM Studio) odpowiada bezpłatnie: wybierz go w Ustawienia › AI.",
   "Every question goes to {0}": "Każde pytanie trafia do {0}",
   "Every song you import is kept here, ready to practise again.": "Każdy zaimportowany utwór jest tu przechowywany, gotowy do ponownych ćwiczeń.",
