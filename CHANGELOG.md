@@ -21,8 +21,8 @@
 - **Tuner stabilization & range-bounded detection** (`chords/tuner.py`, `chords/engine.py`,
   `ui/core_bridge.py`, `ui/model.py`, `ui/tuner_page.py`): added `TunerStabilizer` (string-switch
   hysteresis, harmonic-jump guard, brief unvoiced dropout hold for decaying high strings, and
-  median/EMA pitch smoothing with immediate fast-turn tracking) and wired active preset / locked
-  string frequency bounds (`tuner_detection_range`) into live tuning.
+  median/EMA pitch smoothing with immediate fast-turn tracking) and wired the active preset's
+  frequency bounds (`tuner_detection_range`) into live tuning.
 
 ## 1.4.12 (2026-12-04)
 

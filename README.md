@@ -385,8 +385,11 @@ executable binaries.
     shows the mode), in a new empty temporary folder, its own process group, a minimal environment (only its
     own key variables), `prlimit --fsize` 256 MiB, at most 240 s and a 512 KiB answer. Every helper gets
     the question on stdin (agy as one stream-json user message), never as a command-line argument, so other
-    accounts on this PC cannot see it in the process list. A question holds the song's title and
-    artist and, for tips and checks, its chords, never files, paths or audio. The answer is data: it is
+    accounts on this PC cannot see it in the process list. A song look-up holds the typed title and
+    artist; tips and the chord check hold the song's chords, key and tempo (tips also the capo, the check
+    also the chord timing); a coach question holds the question and, listed in its notice before the
+    click, the open song's title, artist, instruments, key, capo, tempo and chords that are present.
+    Never files, paths or audio. The answer is data: it is
     parsed and checked, never run. Whether an agent is signed in is judged by its sign-in file existing or
     its key variable being set; their contents are never read. `mise which <agent>` runs only when a mise
     shim for that agent exists.

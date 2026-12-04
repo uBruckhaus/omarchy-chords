@@ -143,6 +143,10 @@ class SongContextTest(unittest.TestCase):
             m.ask_guitar_coach("q", shown_helper="claude", shown_context=None)
             await self.drain()
             self.assertEqual(self.sent_fields(self.ai.coach[2]), [])
+            # a caller that passes no list sends nothing from the song
+            m.ask_guitar_coach("q", shown_helper="claude")
+            await self.drain()
+            self.assertEqual(self.sent_fields(self.ai.coach[3]), [])
         asyncio.run(go())
 
     def test_song_lookup_page_adds_no_song_context(self):

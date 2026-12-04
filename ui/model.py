@@ -2721,14 +2721,13 @@ class ChordsModel(ChangeNotifier):
 
     def ask_guitar_coach(self, question: str, category: str = "chords", instrument: str | None = None,
                          language: str | None = None, *, shown_helper=_USE_MODEL_SHOWN,
-                         shown_context=_USE_MODEL_SHOWN):
+                         shown_context=()):
         """Ask the multi-instrument coach. ``shown_helper`` and ``shown_context`` (the song fields the
         send notice listed) are bound synchronously before dispatch; the song's details are taken now,
-        at the click, and only the fields in ``shown_context`` are sent."""
+        at the click, and only the fields in ``shown_context`` are sent (none unless a caller passes
+        the fields its notice showed)."""
         shown = self.ai_helper_shown if shown_helper is _USE_MODEL_SHOWN else shown_helper
-        ctx = self._coach_context()
-        allowed = self._context_fields(ctx) if shown_context is _USE_MODEL_SHOWN else shown_context
-        ctx = self._limit_context(ctx, allowed)
+        ctx = self._limit_context(self._coach_context(), shown_context)
         return spawn(self._ask_guitar_coach(question, category, instrument, language, shown, ctx))
 
     async def _ask_guitar_coach(self, question: str, category: str, instrument: str | None,
