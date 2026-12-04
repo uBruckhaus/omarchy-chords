@@ -1,6 +1,4 @@
 # Vendored from ~/Projects/omarchy-plugin-ai (vendor.py): do not edit here.
-# Chords 1.4.8 (review #16363): _ask_server() sends once, without the 503 resend loop, and never
-# starts ollama.service (_prepare_local(start=False)).
 """plugin_ai: let an installed AI agent (Claude Code, Codex, pi, Hermes, Copilot …) or a local LLM
 (llama-server, Ollama, LM Studio) do small jobs for a plugin, and keep one log of those jobs and
 their tokens for all of Uwe Bruckhaus's plugins.
@@ -19,13 +17,19 @@ What a plugin can do with it:
     (it asks before each step itself); record_task() notes that it was started;
 - API 2, Ask AI with every helper on this PC (the Maprisma helper catalog and local models):
   - helpers(): every installed agent (claude, codex, agy, cursor-agent, copilot, grok, hermes, omp,
-    openclaw, pi) and every local model (pi's local providers, llama-server :8080, Ollama :11434,
-    LM Studio :1234), each with ready/note, kind ("agent"/"local") and tokens ("plan"/"free");
-  - choose_helper(preferred) / is_local(helper_id);
-  - ask(helper_id, prompt, schema=, plugin=, task=): one answer without tools (web=True: web search
-    for the agents that can), cancellable; local models over loopback HTTP only, after checking that
-    the listening socket belongs to this user or a system service; release_local() unloads the
-    local models an ask loaded itself;
+    openclaw, pi) and every model of a loopback server (llama-server :8080, Ollama :11434, LM Studio
+    :1234), each with ready/note, kind ("agent"/"local"/"ollama"), tokens ("plan"/"free") and local;
+  - is_local(helper_id): only llama-server and LM Studio models count as local. Ollama does not (it
+    can forward a question to a cloud model under the same name), AI agents never do (pi and Hermes
+    included, whatever model they are set up with);
+  - choose_helper(preferred): the preferred helper when it is ready, else None (never another one);
+    helper_tier() / automatic_order() / automatic_helper(): one optional "local first" order
+    (llama-server and LM Studio, then Ollama, AI agents last) for plugins without their own;
+  - ask(helper_id, prompt, schema=, plugin=, task=, require_local=): one answer without tools
+    (web=True: web search for the agents that can), cancellable; a local server gets exactly one
+    request (no retry, no second weaker request) over loopback HTTP only, after checking that the
+    listening socket belongs to this user or a system service; Ollama is never started for an ask;
+    release_local() unloads the local models an ask loaded itself;
 - runs() / totals() / per_day(): what was done, its results and tokens (Smart Check in AI Agents
   Map shows all plugins' runs).
 
@@ -53,7 +57,6 @@ import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
 
 API = 2
 MAX_RUNS = 500
@@ -400,10 +403,13 @@ def tokens_of(run: dict) -> int | None:
 
 
 def _when(run: dict) -> dt.datetime | None:
+    """The run's time as a naive local time (one with an offset is converted: comparing it with
+    a naive "now" would raise)."""
     try:
-        return dt.datetime.fromisoformat(str(run.get("when")))
+        when = dt.datetime.fromisoformat(str(run.get("when")))
     except ValueError:
         return None
+    return when.astimezone().replace(tzinfo=None) if when.tzinfo is not None else when
 
 
 def totals(all_runs: list[dict], days: int = 30, now: dt.datetime | None = None, **match) -> Totals:
@@ -447,8 +453,7 @@ def per_day(all_runs: list[dict], days: int = 14, now: dt.datetime | None = None
 #
 # A port of Maprisma's helper catalog (maprisma_core_kit helpers_shipped.g.dart / helpers_catalog.dart)
 # and of Maprisma Chords' ask_ai.dart: one-shot asks without tools, sign-in recognised per helper,
-# pi's and Hermes' local models, direct local servers, the port owner check and the unloading of
-# models an ask loaded itself.
+# direct local servers, the port owner check and the unloading of models an ask loaded itself.
 
 ARGV_PROMPT_MAX = 128 * 1024 - 1     # Linux MAX_ARG_STRLEN: the longest prompt one argument carries
 MAX_PROMPT = 1024 * 1024             # the longest prompt ask() sends at all (stdin or HTTP)
@@ -463,6 +468,13 @@ LOCAL_NAMES = {"llama": "llama-server", "ollama": "Ollama", "lmstudio": "LM Stud
 LOCAL_TITLES = {"llama": "Local LLM", "ollama": "Ollama", "lmstudio": "LM Studio"}
 LOCAL_UNITS = {"llama": "llama-server.service", "ollama": "ollama.service"}    # systemd --user
 LOCAL_COMMANDS = {"llama": "llama-server", "ollama": "ollama", "lmstudio": "lms"}
+# The only servers whose models count as local (is_local()): every model they run runs on this PC.
+# Ollama is not one of them: /api/chat takes a bare model name with no local-only switch, and Ollama
+# forwards its cloud models ("…-cloud", or one made FROM one) to ollama.com, so no check before the
+# send can promise where the send goes.
+LOCAL_SERVER_KINDS = ("llama", "lmstudio")
+# Ollama's note in helpers() ({app}: helpers(app=…), else "this plugin"): never "nothing leaves this PC".
+OLLAMA_NOTE = "Ollama can forward a question to a cloud model, so {app} does not promise that it stays on this PC."
 PROC_NET = ("/proc/net/tcp", "/proc/net/tcp6")
 UNIT_DIRS = ("/etc/systemd/user", "/usr/lib/systemd/user")   # besides ~/.config/systemd/user
 SYSTEM_UID_MAX = 999
@@ -474,6 +486,7 @@ _NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$")
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,160}$")
 _NOT_CHAT = re.compile(r"tts|whisper|embed|rerank|tokenizer|mmproj|clip|vae|diffusion|flux|sdxl|"
                        r"stable-?diffusion|speech|asr|vision-encoder", re.IGNORECASE)
+_REMOTE_TAG = re.compile(r"[:-]cloud$", re.IGNORECASE)   # Ollama's cloud models ("gpt-oss:120b-cloud")
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _THINK = re.compile(r"^\s*<think>.*?</think>\s*", re.DOTALL)
 
@@ -581,15 +594,16 @@ HELPERS = {
 @dataclass(frozen=True)
 class Helper:
     """One helper Ask AI can use on this PC (helpers())."""
-    id: str                  # "claude", "pi", "pi:<provider>/<model>", "llama:<model>", "ollama:<model>" …
+    id: str                  # "claude", "pi", "llama:<model>", "lmstudio:<model>", "ollama:<model>" …
     name: str
-    kind: str                # "agent" | "local"
-    tokens: str              # "plan": the agent's tokens or plan limits; "free": a model on this PC
+    kind: str                # "agent" | "local" (llama-server, LM Studio) | "ollama"
+    tokens: str              # "plan": tokens or plan limits somewhere; "free": a model on this PC (local only)
     ready: bool              # can answer now (signed in, or a local model that is there)
     note: str = ""           # what it may do, or why it is not ready
     web: bool = False        # ask(web=True) gives it web search/fetch
     login: str = ""          # how to sign in (agents)
     verified: bool = True    # its one-shot mode was tried with Ask AI
+    local: bool = False      # is_local(id): a llama-server / LM Studio model (never an agent, never Ollama)
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -597,7 +611,7 @@ class Helper:
 
 @dataclass(frozen=True)
 class LocalModel:
-    provider: str            # pi's/Hermes' provider name, or the server kind ("llama", "ollama", "lmstudio")
+    provider: str            # the server kind ("llama", "ollama", "lmstudio")
     model: str
     host: str
     port: int
@@ -668,66 +682,32 @@ def _read_own(path, max_bytes: int = 1024 * 1024) -> bytes | None:
         os.close(fd)
 
 
-def _local_url(value) -> tuple[str, int] | None:
+def pi_model(home=None) -> str | None:
+    """pi's default model name (for the helper's label only) from ~/.pi/agent/settings.json.
+    pi is an agent: whatever endpoint it uses, it never counts as local (is_local())."""
+    data = _read_own(os.path.join(str(home or Path.home()), ".pi/agent/settings.json"))
     try:
-        url = urlsplit(str(value or ""))
-        port = url.port
-    except ValueError:
-        return None
-    host = (url.hostname or "").lower()
-    if host not in ("127.0.0.1", "localhost", "::1") or url.scheme not in ("http", "https"):
-        return None
-    return ("::1" if host == "::1" else "127.0.0.1"), port or (443 if url.scheme == "https" else 80)
+        raw = json.loads(data.decode("utf-8", "replace")) if data is not None else None
+    except (ValueError, RecursionError):
+        raw = None
+    model = raw.get("defaultModel") if isinstance(raw, dict) else None
+    return model if isinstance(model, str) and _NAME.match(model) else None
 
 
-def pi_models(home=None) -> tuple[list[LocalModel], str | None, str | None]:
-    """(pi's models on loopback servers from ~/.pi/agent/models.json, its default provider, model)."""
-    home = str(home or Path.home())
-
-    def read(name):
-        data = _read_own(os.path.join(home, ".pi/agent", name))
-        try:
-            value = json.loads(data.decode("utf-8", "replace")) if data is not None else None
-        except (ValueError, RecursionError):
-            return None
-        return value if isinstance(value, dict) else None
-
-    local = []
-    providers = (read("models.json") or {}).get("providers")
-    for provider, conf in (providers.items() if isinstance(providers, dict) else ()):
-        provider = str(provider)
-        if not isinstance(conf, dict) or not _NAME.match(provider):
-            continue
-        where = _local_url(conf.get("baseUrl"))
-        if where is None:
-            continue
-        seen = set()
-        models = conf.get("models")
-        for m in models if isinstance(models, list) else ():
-            model = str((m.get("id") or "") if isinstance(m, dict) else m)
-            if not _NAME.match(model) or _NOT_CHAT.search(model) or model in seen:
-                continue
-            seen.add(model)
-            local.append(LocalModel(provider, model, where[0], where[1]))
-    settings = read("settings.json") or {}
-    provider, model = settings.get("defaultProvider"), settings.get("defaultModel")
-    return (local[:MAX_LOCAL_MODELS], provider if isinstance(provider, str) and _NAME.match(provider) else None,
-            model if isinstance(model, str) and _NAME.match(model) else None)
-
-
-def hermes_model(home=None) -> tuple[str | None, LocalModel | None]:
-    """(Hermes' default model, that model when its provider is a loopback server) from
-    ~/.hermes/config.yaml (model.default, model.provider, providers.<name>.api)."""
+def hermes_model(home=None) -> str | None:
+    """Hermes' default model name (model.default, for the helper's label only) from
+    ~/.hermes/config.yaml. Hermes is an agent: it never counts as local (is_local())."""
     data = _read_own(os.path.join(str(home or Path.home()), ".hermes/config.yaml"))
     if data is None:
-        return None, None
-    model = provider = None
-    apis, path = {}, []
+        return None
+    model = None
+    path = []
     for raw in data.decode("utf-8", "replace").split("\n"):
         line = raw.replace("\t", "        ")
-        if line.lstrip().startswith("#"):
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
             continue
-        match = re.match(r"^(\s*)([A-Za-z0-9_.-]+):\s*(.*?)\s*$", line)
+        match = re.match(r"""^(\s*)["']?([A-Za-z0-9_.-]+)["']?:\s*(.*?)\s*$""", line)
         if not match:
             continue
         indent, key, value = len(match[1]), match[2], match[3]
@@ -739,18 +719,10 @@ def hermes_model(home=None) -> tuple[str | None, LocalModel | None]:
         while path and path[-1][0] >= indent:
             path.pop()
         parents = [k for _, k in path]
-        if parents == ["model"]:
-            if key == "default":
-                model = value
-            elif key == "provider":
-                provider = value
-        elif len(parents) == 2 and parents[0] == "providers" and key == "api":
-            apis[parents[1]] = value
+        if parents == ["model"] and key == "default":
+            model = value
         path.append((indent, key))
-    if not model or not _NAME.match(model):
-        return None, None
-    where = _local_url(apis.get(provider)) if provider and _NAME.match(provider) else None
-    return model, (LocalModel(provider, model, where[0], where[1]) if where else None)
+    return model if model and _NAME.match(model) else None
 
 
 def _signed_in(facts: HelperFacts, home: str, env: dict) -> bool:
@@ -910,10 +882,17 @@ def local_http(method: str, port: int, path: str, body=None, *, timeout: float =
     return int(status[1]), value
 
 
-def _server_models(kind: str, port: int) -> list[str]:
-    """The chat models a running local server offers (its model list)."""
-    code, data = local_http("GET", port, "/api/tags" if kind == "ollama" else "/v1/models")
-    if code >= 300 or not isinstance(data, dict):
+def _ok(code: int) -> bool:
+    """A 2xx status (local_http() takes any 3-digit one; 1xx and 3xx are no answer)."""
+    return 200 <= code < 300
+
+
+def _server_models(kind: str, port: int, cancel=None) -> list[str]:
+    """The chat models a running local server offers (its model list). Ollama's cloud models
+    (remote_host/remote_model, a "cloud" tag) are left out: a best-effort filter only, never the
+    reason Ollama would count as local (it does not, is_local())."""
+    code, data = local_http("GET", port, "/api/tags" if kind == "ollama" else "/v1/models", cancel=cancel)
+    if not _ok(code) or not isinstance(data, dict):
         return []
     items = data.get("models") if kind == "ollama" else data.get("data")
     out = []
@@ -922,6 +901,8 @@ def _server_models(kind: str, port: int) -> list[str]:
             continue
         name = str(item.get("name") or item.get("model") or "") if kind == "ollama" else str(item.get("id") or "")
         name = name.strip()
+        if kind == "ollama" and (item.get("remote_host") or item.get("remote_model") or _REMOTE_TAG.search(name)):
+            continue
         if _NAME.match(name) and not _NOT_CHAT.search(name) and name not in out:
             out.append(name)
     return out[:MAX_LOCAL_MODELS]
@@ -948,68 +929,38 @@ def _unit_file(unit: str, home: str, env: dict) -> bool:
 
 # --- every helper on this PC ---------------------------------------------------------------------
 
-def helpers(*, home=None, env=None, probe_local=True) -> list[Helper]:
-    """Every installed helper in a stable order: the agents in the catalog's order, then the local
-    models (pi's local providers, llama-server, Ollama, LM Studio). probe_local: also ask the local
+def helpers(*, home=None, env=None, probe_local=True, app: str = "") -> list[Helper]:
+    """Every installed helper in a stable order: the agents in the catalog's order, then the models
+    of the loopback servers (llama-server, Ollama, LM Studio). probe_local: also ask the local
     servers on loopback which models they have (short timeouts; nothing else is contacted).
-    A server that is installed but not running is listed as "<kind>:" with ready=False."""
+    A server that is installed but not running is listed as "<kind>:" with ready=False.
+    Only llama-server and LM Studio models are kind "local", tokens "free", local=True. Ollama's are
+    kind "ollama", tokens "plan", local=False, with OLLAMA_NOTE (app: the plugin's name in it).
+    pi and Hermes are agents like any other (their default model only names them)."""
     home, env = _home_env(home, env)
     found = {c: find_command(c, home=home, env=env) for c in {f.argv[0] for f in HELPERS.values()}}
-    pi = pi_models(home) if found.get("pi") else ([], None, None)
-    hermes = hermes_model(home) if found.get("hermes") else (None, None)
-    pi_local, pi_provider, pi_model = pi
-    pi_default = next((m for m in pi_local if m.provider == pi_provider and m.model == pi_model), None)
-    states = {}
-
-    def server(port: int) -> tuple[bool, str]:
-        """(ready, note) for a local model on `port` (an ask can start llama-server/Ollama)."""
-        if port not in states:
-            kind = _kind_of_port(port)
-            trusted = port_is_trusted(port) if probe_local else True
-            name = LOCAL_NAMES.get(kind, f"The server on port {port}")
-            unit = LOCAL_UNITS.get(kind) if kind else None
-            if trusted is True:
-                states[port] = (True, "")
-            elif trusted is False:
-                states[port] = (False, f"Port {port} belongs to another user's program: not used.")
-            elif unit and _unit_file(unit, home, env):
-                states[port] = (True, f" Starts {unit} when asked.")
-            else:
-                states[port] = (False, f"{name} is not running.")
-        return states[port]
+    labels = {"pi": pi_model(home) if found.get("pi") else None,
+              "hermes": hermes_model(home) if found.get("hermes") else None}
 
     out = []
     for hid, facts in HELPERS.items():
         if not found.get(facts.argv[0]):
             continue
-        name, local = facts.name, None
-        if hid == "pi" and pi_model:
-            name, local = f"pi · {pi_model}", pi_default
-        elif hid == "hermes" and hermes[0]:
-            name, local = f"Hermes · {hermes[0]}", hermes[1]
+        name = f"{facts.name} · {labels[hid]}" if labels.get(hid) else facts.name
         signed = _signed_in(facts, home, env)
-        ready, note = signed or local is not None, facts.note
-        if local is not None:
-            up, extra = server(local.port)
-            ready = up                  # it asks its local default model (--offline for pi)
-            note = f"{note} Its model runs on this PC.{extra if up else ' ' + extra}".strip()
-        elif not signed:
+        ready, note = signed, facts.note
+        if not signed:
             note = f"Not signed in: run `{facts.login}` in a terminal." if facts.login else "Not signed in."
         if not facts.verified and ready:
             note = f"{note} Not tried with Ask AI yet."
-        out.append(Helper(hid, name, "agent", "free" if local is not None else "plan", ready, note.strip(),
-                          bool(facts.web), facts.login, facts.verified))
-    seen = set()
-    for m in pi_local:
-        seen.add((m.port, m.model))
-        if m is pi_default:
-            continue
-        up, extra = server(m.port)
-        note = (f"Local model ({m.provider}) through pi.{extra}" if up else extra).strip()
-        out.append(Helper(f"pi:{m.provider}/{m.model}", f"pi · {m.model}", "local", "free", up, note))
+        out.append(Helper(hid, name, "agent", "plan", ready, note.strip(), bool(facts.web), facts.login,
+                          facts.verified))
     if probe_local:
+        seen = set()
         for kind, port in LOCAL_PORTS.items():
             trusted, name = port_is_trusted(port), LOCAL_NAMES[kind]
+            local = kind in LOCAL_SERVER_KINDS
+            entry_kind, tokens = ("local", "free") if local else ("ollama", "plan")
             if trusted is True:
                 try:
                     models = _server_models(kind, port)
@@ -1020,27 +971,45 @@ def helpers(*, home=None, env=None, probe_local=True) -> list[Helper]:
                     if (port, model) in seen:
                         continue
                     seen.add((port, model))
-                    out.append(Helper(f"{kind}:{model}", f"{LOCAL_TITLES[kind]} · {model}", "local", "free", True,
-                                      f"Local model ({name}, {where}): no tokens, nothing leaves this PC."))
+                    note = (f"Local model ({name}, {where}): no tokens, nothing leaves this PC." if local
+                            else OLLAMA_NOTE.format(app=app or "this plugin"))
+                    out.append(Helper(f"{kind}:{model}", f"{LOCAL_TITLES[kind]} · {model}", entry_kind, tokens, True,
+                                      note, local=local))
                 if not models:
-                    out.append(Helper(f"{kind}:", name, "local", "free", False, f"{name} is running without a chat model."))
+                    out.append(Helper(f"{kind}:", name, entry_kind, tokens, False,
+                                      f"{name} is running without a chat model.", local=local))
             elif trusted is False:
-                out.append(Helper(f"{kind}:", name, "local", "free", False,
-                                  f"Port {port} belongs to another user's program: not used."))
+                out.append(Helper(f"{kind}:", name, entry_kind, tokens, False,
+                                  f"Port {port} belongs to another user's program: not used.", local=local))
             elif _local_installed(kind, home, env):
-                out.append(Helper(f"{kind}:", name, "local", "free", False, f"{name} is installed but not running."))
+                out.append(Helper(f"{kind}:", name, entry_kind, tokens, False, f"{name} is installed but not running.",
+                                  local=local))
     return out
 
 
+def _helper_field(item, name: str, default=None):
+    return item.get(name, default) if isinstance(item, dict) else getattr(item, name, default)
+
+
+def helper_ready(item) -> bool:
+    """Whether a Helper (or a helpers() dict: "ready", else "signed_in") can answer now."""
+    if isinstance(item, dict):
+        return item.get("ready", item.get("signed_in")) is True
+    return getattr(item, "ready", False) is True
+
+
 def choose_helper(preferred: str = "", *, home=None, env=None, probe_local=True, found=None) -> str | None:
-    """The preferred helper when it is ready, else the first ready agent, else the first ready local
-    model (found: a helpers() list already made)."""
+    """The preferred helper when it is ready, None when it is not (never another helper instead);
+    with no preference the first ready agent, else the first ready local model, in helpers()' order
+    (found: a helpers() list already made). A plugin that wants local models first uses
+    automatic_helper() instead; one with its own order keeps it."""
     found = helpers(home=home, env=env, probe_local=probe_local) if found is None else found
-    ready = [h for h in found if h.ready]
-    if preferred and any(h.id == preferred for h in ready):
-        return preferred
-    agent = next((h.id for h in ready if h.kind == "agent"), None)
-    return agent or (ready[0].id if ready else None)
+    ready = [h for h in found if helper_ready(h)]
+    preferred = (preferred or "").strip()
+    if preferred:
+        return preferred if any(_helper_field(h, "id") == preferred for h in ready) else None
+    agent = next((_helper_field(h, "id") for h in ready if helper_tier(_helper_field(h, "id")) == 2), None)
+    return agent or (_helper_field(ready[0], "id") if ready else None)
 
 
 def _local_id(helper_id: str) -> tuple[str | None, str]:
@@ -1049,16 +1018,31 @@ def _local_id(helper_id: str) -> tuple[str | None, str]:
 
 
 def is_local(helper_id: str, *, home=None) -> bool:
-    """Whether the helper's model runs on this PC (no tokens): a local server's model, one of pi's
-    local models, or pi/Hermes when their default model is local."""
-    if _local_id(helper_id)[0] or (helper_id.startswith("pi:") and len(helper_id) > 3):
-        return True
-    if helper_id == "pi":
-        local, provider, model = pi_models(home)
-        return any(m.provider == provider and m.model == model for m in local)
-    if helper_id == "hermes":
-        return hermes_model(home)[1] is not None
-    return False
+    """Whether the helper is a llama-server or LM Studio model that ask() itself talks to over
+    loopback HTTP: the only helpers whose question stays on this PC. Ollama is not (it can forward
+    a question to a cloud model, and its chat request names the model only); agents (pi, Hermes …)
+    never are, whatever model they are set up with. home: unused (API 2 signature)."""
+    return isinstance(helper_id, str) and _local_id(helper_id)[0] in LOCAL_SERVER_KINDS
+
+
+def helper_tier(helper_id) -> int:
+    """The tier of the optional "local first" order, by the id alone: 0 llama-server / LM Studio,
+    1 Ollama, 2 an AI agent (anything else)."""
+    kind = _local_id(helper_id)[0] if isinstance(helper_id, str) else None
+    return 0 if kind in LOCAL_SERVER_KINDS else 1 if kind == "ollama" else 2
+
+
+def automatic_order(items) -> list:
+    """Helpers (Helper objects or dicts with a str "id") in the "local first" order: llama-server and
+    LM Studio, then Ollama, AI agents last; stable within a tier. Nothing in this module uses it on
+    its own: helpers() and choose_helper() keep their order, a plugin opts in."""
+    return sorted((h for h in items or () if isinstance(_helper_field(h, "id"), str)),
+                  key=lambda h: helper_tier(_helper_field(h, "id")))
+
+
+def automatic_helper(items):
+    """The first ready helper in automatic_order(items), None when none is ready (no other fallback)."""
+    return next((h for h in automatic_order(items) if helper_ready(h)), None)
 
 
 # --- local models an ask loaded itself -----------------------------------------------------------
@@ -1072,7 +1056,7 @@ def _loaded(kind: str, port: int, model: str) -> bool | None:
     try:
         if kind == "llama":
             code, data = local_http("GET", port, "/models")
-            entries = data.get("data") if isinstance(data, dict) and code < 300 else None
+            entries = data.get("data") if isinstance(data, dict) and _ok(code) else None
             if not isinstance(entries, list) or not any(isinstance(e, dict) and "status" in e for e in entries):
                 return None
             entry = next((e for e in entries if isinstance(e, dict) and e.get("id") == model), None)
@@ -1081,7 +1065,7 @@ def _loaded(kind: str, port: int, model: str) -> bool | None:
             return value in ("loaded", "loading", "sleeping") if isinstance(value, str) else None
         if kind == "ollama":
             code, data = local_http("GET", port, "/api/ps")
-            if code >= 300 or not isinstance(data, dict) or not isinstance(data.get("models"), list):
+            if not _ok(code) or not isinstance(data, dict) or not isinstance(data.get("models"), list):
                 return None
             names = {str(e.get("name") or e.get("model") or "") for e in data["models"] if isinstance(e, dict)}
             return model in names or f"{model}:latest" in names
@@ -1165,7 +1149,7 @@ def release_local(keep: str | None = None) -> list[str]:
                                      timeout=10)
         except AskError:
             continue
-        if code < 300:
+        if _ok(code):
             with _OWNED_LOCK:
                 _OWNED.pop(key, None)
             done.append(key)
@@ -1291,8 +1275,8 @@ def _replace(parts: list, old: tuple, new: tuple) -> list:
     return parts
 
 
-def ask_argv(helper_id: str, program: str, prompt: str, *, web: bool = False, schema_file: str | None = None,
-             extra=()) -> tuple[list[str], bytes | None]:
+def ask_argv(helper_id: str, program: str, prompt: str, *, web: bool = False,
+             schema_file: str | None = None) -> tuple[list[str], bytes | None]:
     """(argv, stdin) for one ask by a catalog helper: no shell; NULs dropped; a prompt in argv that
     starts with "-" gets a space so it is never an option; ARGV_PROMPT_MAX guarded."""
     facts = HELPERS[helper_id]
@@ -1303,7 +1287,6 @@ def ask_argv(helper_id: str, program: str, prompt: str, *, web: bool = False, sc
     if schema_file and facts.schema:
         schema = [schema_file if a == "{schema}" else a for a in facts.schema]
         parts = parts[:-1] + schema + parts[-1:] if parts and parts[-1] == "-" else parts + schema
-    parts += list(extra)
     clean = prompt.replace("\x00", "")
     if facts.stdin:
         return [program] + [a for a in parts if a != "{prompt}"], clean.encode()
@@ -1313,46 +1296,30 @@ def ask_argv(helper_id: str, program: str, prompt: str, *, web: bool = False, sc
     return [program] + [lone if a == "{prompt}" else a.replace("{prompt}", clean) for a in parts], None
 
 
+# ask(require_local=True) to anything that is not is_local(): an agent or Ollama.
+LOCAL_DRIFT_ERROR = "this helper is not a local model server"
+
+
 def _ask_agent(helper_id, prompt, schema, timeout, web, stopped, home, env) -> tuple[str, Usage | None]:
-    base = "pi" if helper_id.startswith("pi:") else helper_id
-    facts = HELPERS.get(base)
+    facts = HELPERS.get(helper_id)
     if facts is None:
         raise AskError("unknown helper")
-    local, extra = None, []
-    if base == "pi":
-        models, provider, model = pi_models(home)
-        if helper_id == "pi":
-            local = next((m for m in models if m.provider == provider and m.model == model), None)
-        else:
-            local = next((m for m in models if f"pi:{m.provider}/{m.model}" == helper_id), None)
-            if local is None:
-                raise AskError("unknown helper")
-        if local is not None:
-            extra = ["--offline", "--provider", local.provider, "--model", local.model]
-    elif base == "hermes":
-        local = hermes_model(home)[1]
     program = find_command(facts.argv[0], home=home, env=env)
     if program is None:
         raise AskError("not installed")
     text = f"{prompt}\n\n{_schema_hint(schema)}" if schema is not None else prompt
-    before = _prepare_local(local, env, stopped) if local is not None else None
-    try:
-        with tempfile.TemporaryDirectory(prefix="plugin-ai-ask-", ignore_cleanup_errors=True) as work:
-            schema_file = None
-            if schema is not None and facts.schema:
-                schema_file = os.path.join(work, "schema.json")
-                with open(schema_file, "w", encoding="utf-8") as handle:
-                    json.dump(schema, handle)
-            argv, data = ask_argv(base, program, text, web=web and bool(facts.web), schema_file=schema_file,
-                                  extra=extra)
-            prlimit = shutil.which("prlimit", path=env.get("PATH") or os.defpath)
-            if prlimit:
-                argv = [prlimit, f"--fsize={AGENT_FILE_MAX}:{AGENT_FILE_MAX}", "--"] + argv
-            out, err, code = _run_helper(argv, data, env=_helper_env(facts, env, home), cwd=work, timeout=timeout,
-                                         stopped=stopped)
-    finally:
-        if local is not None:
-            _remember(local, before)
+    with tempfile.TemporaryDirectory(prefix="plugin-ai-ask-", ignore_cleanup_errors=True) as work:
+        schema_file = None
+        if schema is not None and facts.schema:
+            schema_file = os.path.join(work, "schema.json")
+            with open(schema_file, "w", encoding="utf-8") as handle:
+                json.dump(schema, handle)
+        argv, data = ask_argv(helper_id, program, text, web=web and bool(facts.web), schema_file=schema_file)
+        prlimit = shutil.which("prlimit", path=env.get("PATH") or os.defpath)
+        if prlimit:
+            argv = [prlimit, f"--fsize={AGENT_FILE_MAX}:{AGENT_FILE_MAX}", "--"] + argv
+        child_env = _helper_env(facts, env, home)
+        out, err, code = _run_helper(argv, data, env=child_env, cwd=work, timeout=timeout, stopped=stopped)
     if stopped():
         raise AskError("cancelled")
     raw = out.decode("utf-8", "replace")
@@ -1374,6 +1341,28 @@ def _ask_agent(helper_id, prompt, schema, timeout, web, stopped, home, env) -> t
     return answer, usage
 
 
+def _schema_name(schema) -> str:
+    title = schema.get("title") if isinstance(schema, dict) else None
+    name = re.sub(r"[^A-Za-z0-9_-]+", "_", title if isinstance(title, str) else "").strip("_")[:64]
+    return name or "answer"
+
+
+def _server_body(kind, model, messages, schema) -> tuple[str, dict]:
+    """(path, body) of one chat request. With a schema: temperature 0 and the server's structured
+    output (Ollama `format: <schema>`, llama.cpp / LM Studio `response_format: json_schema`, strict)."""
+    temperature = 0 if schema is not None else 0.2
+    if kind == "ollama":
+        body = {"model": model, "stream": False, "messages": messages, "options": {"temperature": temperature}}
+        if schema is not None:
+            body["format"] = schema
+        return "/api/chat", body
+    body = {"model": model, "stream": False, "temperature": temperature, "messages": messages}
+    if schema is not None:
+        body["response_format"] = {"type": "json_schema",
+                                   "json_schema": {"name": _schema_name(schema), "schema": schema, "strict": True}}
+    return "/v1/chat/completions", body
+
+
 def _ask_server(kind, model, prompt, schema, timeout, stopped, env) -> tuple[str, Usage | None]:
     if not _NAME.match(model or ""):
         raise AskError("unknown local model")
@@ -1381,22 +1370,29 @@ def _ask_server(kind, model, prompt, schema, timeout, stopped, env) -> tuple[str
     local = LocalModel(kind, model, "127.0.0.1", port)
     messages = ([{"role": "system", "content": _schema_hint(schema)}] if schema is not None else []) + [
         {"role": "user", "content": prompt}]
-    if kind == "ollama":
-        path, body = "/api/chat", {"model": model, "stream": False, "messages": messages,
-                                   "options": {"temperature": 0.2}}
-    else:
-        path, body = "/v1/chat/completions", {"model": model, "stream": False, "temperature": 0.2,
-                                              "messages": messages}
-    # A direct Ollama question never starts ollama.service: Ollama that is down is an error (Chords 1.4.8)
+    path, body = _server_body(kind, model, messages, schema)   # with a schema: structured output
+    deadline = time.monotonic() + timeout
+    # Never starts ollama.service for an ask: Ollama that is down is an error ("Ollama is not running").
     before = _prepare_local(local, env, stopped, start=kind != "ollama")
     try:
-        # Exactly one request: a failure (also 503 "still loading") is an error, never a second send.
-        code, data = local_http("POST", port, path, body, timeout=timeout, cancel=stopped)
+        if kind == "ollama" and not {model, f"{model}:latest"} & set(_server_models(kind, port, cancel=stopped)):
+            # best effort only (Ollama is never local): a model it lists as a cloud one is not asked
+            raise AskError("Ollama: not a model on this PC (cloud models are not used)")
+        if stopped():
+            raise AskError("cancelled")
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise AskError("no answer in time")
+        # Exactly one request: any failure (also 503 "still loading", or 400 for a schema the server
+        # does not take) is an error, never a second or weaker request.
+        code, data = local_http("POST", port, path, body, timeout=left, cancel=stopped)
     finally:
         _remember(local, before)
+    if stopped():
+        raise AskError("cancelled")
     if code == 503:
         raise AskError(f"{LOCAL_NAMES[kind]} is still loading the model: ask again in a moment")
-    if code >= 300 or not isinstance(data, dict):
+    if not _ok(code) or not isinstance(data, dict):
         error = data.get("error") if isinstance(data, dict) else None
         message = error.get("message") if isinstance(error, dict) else error
         raise AskError(f"{LOCAL_NAMES[kind]}: {str(message or f'HTTP {code}')[:200]}")
@@ -1424,14 +1420,17 @@ def _ask_server(kind, model, prompt, schema, timeout, stopped, env) -> tuple[str
 
 def ask(helper_id: str, prompt: str, *, schema: dict | None = None, plugin: str, task: str,
         timeout: float = TIMEOUT, web: bool = False, cancel=None, result_of=None, home=None,
-        env=None) -> str:
+        env=None, require_local: bool = False) -> str:
     """One answer as text from any helper id of helpers(): an agent through its one-shot argv
     without tools (web=True: web search/fetch for the agents that can, Helper.web), a local model
     through its server's chat completion (loopback only). schema: the answer should be one JSON
-    object matching it (said in the prompt; Codex also gets it as --output-schema). The run and its
-    tokens go into the shared log (local models: cost 0); result_of(answer) -> short text, as in
-    look_up (its error is raised as it is). cancel: a threading.Event or a callable; set, the
-    agent's process group is killed or the HTTP request closed. Raises AskError."""
+    object matching it (said in the prompt; Codex also gets it as --output-schema; local servers get it
+    as structured output at temperature 0 in their one request: a server that refuses it is an error).
+    The run and its tokens go into the shared log (local models: cost 0); result_of(answer) -> short
+    text, as in look_up (its error is raised as it is). cancel: a threading.Event or a callable; set,
+    the agent's process group is killed or the HTTP request closed. require_local: only is_local()
+    helpers (llama-server, LM Studio) may answer; an agent or Ollama raises
+    AskError(LOCAL_DRIFT_ERROR) before anything runs. Raises AskError."""
     if not isinstance(helper_id, str) or not _ID.match(helper_id):
         raise AskError("unknown helper")
     home, env = _home_env(home, env)
@@ -1446,6 +1445,8 @@ def ask(helper_id: str, prompt: str, *, schema: dict | None = None, plugin: str,
         if stopped():
             raise AskError("cancelled")
         kind, model = _local_id(helper_id)
+        if require_local and not is_local(helper_id):
+            raise AskError(LOCAL_DRIFT_ERROR)
         try:
             if kind:
                 answer, usage = _ask_server(kind, model, prompt, schema, timeout, stopped, env)

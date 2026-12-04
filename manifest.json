@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ubruckhaus.chords",
   "name": "Chords",
-  "version": "1.4.8",
+  "version": "1.4.9",
   "author": "Uwe Bruckhaus",
   "license": "MIT",
   "description": "Find the chords of any song and practise along. Drop an audio file, paste a YouTube link or record the desktop: Chords finds key, tempo, meter and chords, with guitar, piano and bass diagrams you can hear. Practice scrolls chord, beat, solo and notation lanes with count-in and A–B loop. Tuner for guitar, violin, bass and ukulele plus Chromatic mode, a Rhythm trainer with 14 grooves and 10 kits, capo, transpose, PDF export, and Ask AI on your own agent or local LLM.",

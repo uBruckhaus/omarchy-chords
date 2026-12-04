@@ -23,9 +23,15 @@ from chords.ai import ask_ai
 from chords.ai.ask_ai import AskError, AskRunner
 
 
+# 1.4.9 (plugin_ai 1ec3e68): an Ollama ask reads /api/tags once before its one /api/chat (a model it lists
+# as a cloud one is not asked), so the fake queue answers that first.
+TAGS = (200, {"models": [{"name": "qwen3"}]})
+
+
 class OneRequestTest(unittest.TestCase):
     def send(self, kind, replies):
         calls = []
+        replies = ([TAGS] if kind == "ollama" else []) + list(replies)
 
         def http(method, port, path, body=None, **_kw):
             calls.append((method, port, path, body))
@@ -44,18 +50,19 @@ class OneRequestTest(unittest.TestCase):
                                              (200, {"message": {"content": "G"}})])
             self.assertIsInstance(answer, plugin_ai.AskError, kind)
             self.assertIn("still loading", str(answer))
-            self.assertEqual(len(calls), 1, kind)
+            self.assertEqual([c for c in calls if c[0] == "POST"], calls[-1:], kind)   # one chat request
+            self.assertEqual(len(calls), 2 if kind == "ollama" else 1, kind)
 
     def test_other_failures_are_not_resent(self):
         for code in (400, 404, 500, 502):
             answer, calls = self.send("ollama", [(code, {"error": "x"}), (200, {"message": {"content": "G"}})])
             self.assertIsInstance(answer, plugin_ai.AskError, code)
-            self.assertEqual(len(calls), 1, code)
+            self.assertEqual([c[2] for c in calls], ["/api/tags", "/api/chat"], code)
 
     def test_a_good_answer_is_one_request(self):
         answer, calls = self.send("ollama", [(200, {"message": {"content": "G major"}})])
         self.assertEqual(answer[0], "G major")
-        self.assertEqual([c[2] for c in calls], ["/api/chat"])
+        self.assertEqual([c[2] for c in calls], ["/api/tags", "/api/chat"])
 
     def test_a_direct_ollama_question_never_starts_ollama(self):
         started = []

@@ -347,7 +347,8 @@ class ChordsAiTest(TempState):
         self.assertTrue(can_search_web("codex"))
         self.assertFalse(can_search_web("hermes"))
         self.assertFalse(can_search_web("ollama:qwen3"))
-        self.assertEqual(ask_ai.helper_for("pi:llama/x").name, "pi")
+        self.assertEqual(ask_ai.helper_for("pi").name, "pi")
+        self.assertIsNone(ask_ai.helper_for("pi:llama/x"))       # 1.4.9: pi:… ids are gone
         self.assertIsNone(ask_ai.helper_for("llama:x"))
 
     def test_run_in_background(self):

@@ -172,7 +172,6 @@ HELPER_NOTES = (
     "No tools or extensions.",
     "Every tool denied.",
     "No tools, MCP servers, extensions or project files.",
-    "Its model runs on this PC.",
     "Ollama runs this model in the cloud: Chords does not use it.",
     "Ollama's model list could not be checked: Chords does not use its models now.",
     "Ollama can forward a question to a cloud model: Chords does not count it as local.",
@@ -182,11 +181,9 @@ HELPER_NOTES = (
 HELPER_NOTE_TEMPLATES = (
     "Not signed in: run `{0}` in a terminal.",
     "Port {0} belongs to another user's program: not used.",
-    "Starts {0} when asked.",
     "{0} is installed but not running.",
     "{0} is running without a chat model.",
     "{0} is not running.",
-    "Local model ({0}) through pi.",
     "Local model ({0}, {1}): no tokens, nothing leaves this PC.",
 )
 

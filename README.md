@@ -173,8 +173,10 @@ Everything comes with Omarchy; nothing is installed by the plugin.
   - **Ollama is not counted as local** (since 1.4.8): its daemon can forward a question to a cloud model,
     and Chords can not tie a question to a model it checked on this PC. Ollama models are listed last,
     without "(Local)", and the hints say "Ollama can forward a question to a cloud model". Models
-    Ollama itself reports as cloud ones (for example `gpt-oss:120b-cloud`) are skipped as well (Settings › AI
-    lists them as not ready), but that is a best-effort filter, not a promise.
+    Ollama itself reports as cloud ones (for example `gpt-oss:120b-cloud`) are skipped as well (left out of
+    the list or listed as not ready), but that is a best-effort filter, not a promise.
+  - A question to a local LLM asks for the answer's JSON shape directly (structured output at temperature
+    0). A server or model that can not do that gives an error; Chords does not ask again without it.
   - It gives chords and the song's structure only, never lyrics.
   - Nothing changes until you press Apply.
 - **Speed:** analysis is pure Python. A 4-minute song takes about 35 s on a desktop Ryzen; 60 s of audio
@@ -323,11 +325,17 @@ executable binaries.
   not hold for the send itself. Every `ollama:` entry is therefore kind "ollama", not local and last in
   Automatic's order, with the note "Ollama can forward a question to a cloud model: Chords does not count it
   as local."; the Ask AI page and the Library hint never say "runs on this PC" for it (the window decides that by the helper id: only
-  `llama:` / `lmstudio:`). Each question is sent once: a failed request (also HTTP 503 while a model loads)
-  is an error, never a second request (`plugin_ai.py` → `_ask_server()`).
+  `llama:` / `lmstudio:`). Each question is sent once: a failed request (also HTTP 503 while a model loads,
+  or HTTP 400 when the server refuses the answer's JSON schema) is an error, never a second request
+  (`plugin_ai.py` → `_ask_server()`). With a schema the one request carries structured output at temperature
+  0 (Ollama `format: <schema>`, llama-server / LM Studio `response_format: json_schema`, `_server_body()`).
+  An Ollama question first reads `GET /api/tags` once and stops without sending when the model is not
+  listed or is listed as a cloud one.
 - **Ollama cloud models** (`chords/ai/ask_ai.py` → `helper_states()`, `ollama_model_is_local()`,
   `AskRunner.run()`), a best-effort filter on top, not a promise: a model Ollama reports as a cloud one is
-  listed with `ready=False` and the note "Ollama runs this model in the cloud: Chords does not use it.".
+  left out of the model list (`plugin_ai.py` → `_server_models()`: `remote_host` / `remote_model`, a
+  `-cloud` / `:cloud` tag) or listed with `ready=False` and the note "Ollama runs this model in the cloud:
+  Chords does not use it.".
   When Chords' own `/api/tags` read fails or gives no model list, every Ollama model is listed as not ready
   ("Ollama's model list could not be checked: Chords does not use its models now.") until the next check. Right before every question to an `ollama:<model>`, Chords asks `POST /api/show` for exactly that
   model and sends only when the answer is HTTP 200 with its `details` and no `remote_*` field and the name
@@ -336,11 +344,11 @@ executable binaries.
   models: they are refused. Ollama could still change a model between this check and the send, which is
   why no Ollama model is shown as local.
 - **Service management** (`plugin_ai.py` → `_start_server()`): when a question needs a local model server
-  that is not running, `systemctl --user start --no-block llama-server.service` (port 8080) or
-  `ollama.service` (port 11434), only when that user unit exists. Nothing else is started, and a unit is
-  never stopped. Which questions can start one: a direct `llama:<model>` question (`llama-server.service`),
-  and pi, `pi:<provider>/<model>` or Hermes set to a loopback model on port 8080 or 11434 (`_ask_agent()` →
-  `_prepare_local()`). A direct `ollama:<model>` question never starts `ollama.service`
+  that is not running, `systemctl --user start --no-block llama-server.service` (port 8080), only when that
+  user unit exists. Nothing else is started (never `ollama.service`), and a unit is never stopped. Only a
+  direct `llama:<model>` question can start it; agents (pi and Hermes included, whatever model they are set
+  up with) never start a server and are never local. A direct `ollama:<model>` question never starts
+  `ollama.service`
   (`_ask_server()` → `_prepare_local(start=False)`): when Ollama is down the question stops with "Ollama is
   not running", and its `/api/show` check needs Ollama running anyway.
 - **Subprocesses** (argv lists, never a shell):

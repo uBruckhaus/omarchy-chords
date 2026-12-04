@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.4.9 (2026-12-04)
+
+`plugin_ai.py` re-vendored from the shared library (omarchy-plugin-ai 1ec3e68) with its `vendor.py`, unchanged
+(the library absorbed Chords 1.4.8's local changes: one request per question, no `ollama.service` start).
+`plugin_costs.py` comes along (vendored too, not used by Chords). Chords keeps its own Automatic order (agents
+first), `is_local_helper_id()`, `OLLAMA_NOTE` and `helper_runs_here()`.
+
+- **Structured output for schema questions** (`plugin_ai.py` → `_server_body()`, `_ask_server()`): a local
+  server gets the answer's JSON schema in its one request at temperature 0 (Ollama `format`, llama-server /
+  LM Studio `response_format: json_schema`). A server that refuses the schema (HTTP 400) is an error, never a
+  second request without it.
+- **An Ollama question reads `GET /api/tags` once before its one `/api/chat`** and stops without sending when
+  the model is not listed or is listed as a cloud one; Ollama's cloud models are left out of the helper list
+  (`_server_models()`). Best effort only: Ollama still never counts as local.
+- **No more `pi:<provider>/<model>` entries** (agents are never local; `pi_models()` / `_local_url()` are gone
+  from the library): a stored `pi:…` choice in Settings › AI is not ready, so Ask AI stops with "… is not
+  available" (`HelperUnavailable`) and never switches to another helper. Agents never start a model server.
+- `chords/ai/ask_ai.py`: the pi/Hermes note rewrite in `helper_states()` and the `pi:` branch in `helper_for()`
+  are gone (dead with the new library). The three plugin_ai note sentences that no longer exist ("Its model
+  runs on this PC.", "Local model ({0}) through pi.", "Starts {0} when asked.") left `ui/labels.py` and the
+  translation catalogs.
+- `tests/core/test_plugin_ai_sync.py` checks that both vendored files equal the library's 1ec3e68;
+  `tests/core/test_v149_plugin_ai.py` covers structured output, a refused schema, a listed cloud model and a
+  stored `pi:…` choice. README updated (no local pi models; only `llama-server.service` is ever started).
+
 ## 1.4.8 (2026-12-04)
 
 Marketplace review (#16363, 2026-12-04), Medium: the Ask AI page promised that a question to Ollama stays

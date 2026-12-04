@@ -4,7 +4,7 @@ What Maprisma Chords does itself and this port leaves to ``plugin_ai``:
 
 - Helper discovery (``helper_states``): ``plugin_ai.helpers()`` finds every installed agent of the
   Maprisma helper catalog (Claude Code, Codex, Antigravity, Cursor, Copilot, Grok, Hermes, Oh My Pi,
-  OpenClaw, pi; pi's local providers ``pi:<provider>/<model>`` too, but as agents) and the model
+  OpenClaw, pi; pi and Hermes are agents whatever model they are set up with) and the model
   servers: llama-server ``:8080`` (``llama:<model>``), Ollama ``:11434`` (``ollama:<model>``) and LM
   Studio ``:1234`` (``lmstudio:<model>``), loopback only and only when the listening socket belongs to
   this user or a system service. Only llama-server and LM Studio count as "local"
@@ -21,8 +21,11 @@ What Maprisma Chords does itself and this port leaves to ``plugin_ai``:
   ``--tools ""``, Codex read-only without shell/web, pi ``--no-tools`` …), gives the helper a minimal
   environment with only its own key, bounds output and time, talks to local servers over loopback
   HTTP, and records the run and its tokens in the shared plugin AI log. ``web=True`` gives Claude Code
-  and Codex web search/fetch only. A local server that is down is started through its systemd user
-  unit; models an Ask loaded itself are unloaded by ``AskRunner.release`` (and when Chords quits).
+  and Codex web search/fetch only. A local server gets exactly one chat request (a schema ask: structured
+  output at temperature 0; a server that refuses the schema is an error, never a second request; an
+  Ollama ask first reads /api/tags once and skips a model it lists as a cloud one). llama-server that is
+  down is started through its systemd user unit, Ollama never is; models an Ask loaded itself are
+  unloaded by ``AskRunner.release`` (and when Chords quits).
 - Dropped from the Dart runner: the bubblewrap jail around Codex (``plugin_ai`` runs it with
   ``--ignore-user-config --ignore-rules`` and its tools switched off instead) and the shared
   ``~/.config/maprisma-ai/settings.json`` helper choice.
@@ -111,12 +114,11 @@ class Helper:
 
 
 def helper_for(helper_id: str) -> Helper | None:
-    """The catalog facts of an agent id (``pi:<provider>/<model>`` → pi), None for local models."""
-    base = "pi" if helper_id.startswith("pi:") else helper_id
-    facts = plugin_ai.HELPERS.get(base)
+    """The catalog facts of an agent id, None for local models (and any other id)."""
+    facts = plugin_ai.HELPERS.get(helper_id)
     if facts is None:
         return None
-    return Helper(helper_id, facts.name, facts.login, facts.note, bool(facts.web) and base == helper_id)
+    return Helper(helper_id, facts.name, facts.login, facts.note, bool(facts.web))
 
 
 def can_search_web(helper_id: str) -> bool:
@@ -245,10 +247,10 @@ def helper_states(home: str | None = None, env: dict | None = None, probe_local:
     """Every helper ``plugin_ai`` finds on this PC, as dicts: id, name, kind ("agent"/"local"/"ollama"),
     tokens ("plan"/"free"), ready, note, web, login, verified, plus the Dart ``helperStates`` keys
     installed, signed_in (= ready) and local (no tokens). In ``automatic_order``: agents, then
-    llama-server / LM Studio, then Ollama. Local is ``is_local_helper_id`` only: an agent (also
-    ``pi:<provider>/<model>``) is kind "agent", an Ollama entry kind "ollama", both with tokens "plan"
-    and local False, so the id the window showed also says whether it was shown as local. An Ollama
-    model gets ``OLLAMA_NOTE`` instead of plugin_ai's "nothing leaves this PC"; one that runs in the
+    llama-server / LM Studio, then Ollama. Local is ``is_local_helper_id`` only: an agent (pi and
+    Hermes too) is kind "agent", an Ollama entry kind "ollama", both with tokens "plan" and local
+    False, so the id the window showed also says whether it was shown as local. An Ollama model gets
+    Chords' own ``OLLAMA_NOTE``; one that runs in the
     cloud (by its name or Ollama's /api/tags) is kind "cloud", never ready, with ``OLLAMA_CLOUD_NOTE``;
     when /api/tags can not be read, every Ollama model is kind "unchecked", not ready
     (``OLLAMA_UNCHECKED_NOTE``)."""
@@ -261,9 +263,6 @@ def helper_states(home: str | None = None, env: dict | None = None, probe_local:
         local = is_local_helper_id(h.id)
         if not local:
             state.update(kind="ollama" if is_ollama_id(h.id) else "agent", tokens="plan")
-            # plugin_ai still words pi/Hermes local models as "on this PC"; for Chords they are agents
-            note = str(state.get("note") or "").replace("Its model runs on this PC.", "")
-            state["note"] = " ".join(re.sub(r"^Local model \(([^)]*)\) through pi\.", r"pi profile (\1).", note).split())
         state.update(installed=True, signed_in=h.ready, local=local)
         model = h.id[len("ollama:"):] if h.id.startswith("ollama:") else None
         if model and (ollama_cloud_name(model) or (cloud is not None and model in cloud)):
@@ -361,7 +360,7 @@ class AskRunner:
             result_of: Callable[[str], object] | None = None) -> str:
         """The helper's answer text (raises AskError; an error of ``result_of`` is raised as it is).
         One send at most: any failure is an error, never a second or weaker request (``plugin_ai.ask``
-        sends a local server's request once, also on 503). An ``ollama:<model>`` is only asked when Ollama
+        sends a local server's chat request once, also on 503 or a refused schema). An ``ollama:<model>`` is only asked when Ollama
         shows that exact model to run on this PC (``ollama_model_is_local``, right before sending); else
         ``HelperNotLocal`` and nothing is sent. That check is best effort, not a "stays local" promise:
         Ollama models are never labelled local (``OLLAMA_NOTE``)."""

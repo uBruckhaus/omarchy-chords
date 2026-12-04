@@ -150,7 +150,10 @@ class OfferDeadlineTest(unittest.TestCase):
 
 class AgentNotesTest(unittest.TestCase):
     def test_agent_notes_never_say_on_this_pc(self):
+        """1.4.9: plugin_ai (1ec3e68) no longer words pi/Hermes as local and has no pi:<provider>/<model>
+        ids, so Chords passes agent notes on as they are (its own rewrite is gone)."""
         from unittest import mock
+        import plugin_ai
         from chords.ai import ask_ai
 
         class H:
@@ -160,15 +163,16 @@ class AgentNotesTest(unittest.TestCase):
             def as_dict(self):
                 return {"id": self.id, "note": self._note}
 
-        found = [H("pi", "Signed in. Its model runs on this PC. Up."),
-                 H("pi:ollama/q", "Local model (ollama) through pi. Up."),
-                 H("ollama:q", "Its model runs on this PC.")]
+        for facts in plugin_ai.HELPERS.values():
+            self.assertNotIn("this PC", facts.note)
+        found = [H("pi", "No tools, MCP servers, extensions or project files."),
+                 H("ollama:q", "Ollama can forward a question to a cloud model, so this plugin does not promise "
+                               "that it stays on this PC.")]
         with mock.patch.object(ask_ai.plugin_ai, "helpers", return_value=found), \
                 mock.patch.object(ask_ai, "ollama_cloud_models", lambda: set()):   # 1.4.7: Ollama's list read
             notes = {s["id"]: s["note"] for s in ask_ai.helper_states()}
-        self.assertEqual(notes["pi"], "Signed in. Up.")
-        self.assertEqual(notes["pi:ollama/q"], "pi profile (ollama). Up.")
-        self.assertEqual(notes["ollama:q"], ask_ai.OLLAMA_NOTE)       # 1.4.8: never "on this PC"
+        self.assertEqual(notes["pi"], "No tools, MCP servers, extensions or project files.")
+        self.assertEqual(notes["ollama:q"], ask_ai.OLLAMA_NOTE)       # 1.4.8: Chords' own note
 
 
 if __name__ == "__main__":
