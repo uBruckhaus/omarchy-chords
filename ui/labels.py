@@ -166,7 +166,7 @@ HELPER_NOTES = (
     "Read-only sandbox without shell, web, MCP or your Codex settings.",
     "Plan mode in its sandbox.",
     "Ask mode in its sandbox.",
-    "Shell, file writes, web and memory denied.",
+    "Shell, file reads and writes, web, memory and its GitHub MCP server denied.",
     "Read-only sandbox.",
     "In-memory task list only: no files, terminal, web or MCP.",
     "No tools or extensions.",

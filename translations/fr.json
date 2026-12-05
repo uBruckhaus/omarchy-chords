@@ -608,7 +608,7 @@
   "Settings": "Réglages",
   "Settings…": "Réglages…",
   "Sheet": "Grille",
-  "Shell, file writes, web and memory denied.": "Shell, écriture de fichiers, web et mémoire refusés.",
+  "Shell, file reads and writes, web, memory and its GitHub MCP server denied.": "Shell, lecture et écriture de fichiers, web, mémoire et son serveur MCP GitHub refusés.",
   "Shift+L": "Maj+L",
   "Shift+drag": "Maj+glisser",
   "Show": "Afficher",

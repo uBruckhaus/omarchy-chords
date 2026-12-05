@@ -360,7 +360,8 @@ executable binaries.
   click, and dispatch fails closed (`HelperChanged`, `HelperUnavailable`) and sends nothing without fresh
   confirmation. CLI helpers always receive prompts via stdin, never in process argv (`plugin_ai.py`
   `9dfab9c`, since `1494f0a`; agy as one stream-json user message; Copilot also runs with
-  `--deny-tool=read --disable-builtin-mcps`). Each question is sent once: a failed request (also HTTP 503 while a model loads,
+  `--deny-tool=read --disable-builtin-mcps`, its note "Shell, file reads and writes, web, memory and its GitHub
+  MCP server denied." translated since 1.4.17). Each question is sent once: a failed request (also HTTP 503 while a model loads,
   or HTTP 400 when the server refuses the answer's JSON schema) is an error, never a second request
   (`plugin_ai.py` → `_ask_server()`). With a schema the one request carries structured output at temperature
   0 (Ollama `format: <schema>`, llama-server / LM Studio `response_format: json_schema`, `_server_body()`).

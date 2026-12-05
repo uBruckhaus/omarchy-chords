@@ -608,7 +608,7 @@
   "Settings": "Ustawienia",
   "Settings…": "Ustawienia…",
   "Sheet": "Arkusz",
-  "Shell, file writes, web and memory denied.": "Powłoka, zapis plików, sieć i pamięć zablokowane.",
+  "Shell, file reads and writes, web, memory and its GitHub MCP server denied.": "Powłoka, odczyt i zapis plików, sieć, pamięć i jego serwer MCP GitHub zablokowane.",
   "Shift+L": "Shift+L",
   "Shift+drag": "Shift+przeciągnij",
   "Show": "Pokaż",

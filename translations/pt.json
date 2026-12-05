@@ -608,7 +608,7 @@
   "Settings": "Definições",
   "Settings…": "Definições…",
   "Sheet": "Folha",
-  "Shell, file writes, web and memory denied.": "Shell, escrita de ficheiros, web e memória negados.",
+  "Shell, file reads and writes, web, memory and its GitHub MCP server denied.": "Shell, leitura e escrita de ficheiros, web, memória e o seu servidor MCP do GitHub negados.",
   "Shift+L": "Shift+L",
   "Shift+drag": "Shift+arrastar",
   "Show": "Mostrar",

@@ -608,7 +608,7 @@
   "Settings": "Instellingen",
   "Settings…": "Instellingen…",
   "Sheet": "Blad",
-  "Shell, file writes, web and memory denied.": "Shell, bestanden schrijven, web en geheugen geweigerd.",
+  "Shell, file reads and writes, web, memory and its GitHub MCP server denied.": "Shell, bestanden lezen en schrijven, web, geheugen en zijn GitHub-MCP-server geweigerd.",
   "Shift+L": "Shift+L",
   "Shift+drag": "Shift+slepen",
   "Show": "Tonen",
