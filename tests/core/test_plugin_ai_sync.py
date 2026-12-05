@@ -1,4 +1,8 @@
-"""The vendored plugin_ai.py is the shared library's e262814 (API 3 maintenance branch api3-maint: 1494f0a + one endpoint per model server), unchanged (plugin_costs.py is not shipped: Chords never imports it).
+"""The vendored plugin_ai.py is the shared library's 9dfab9c (API 5), unchanged (plugin_costs.py is not
+shipped: Chords never imports it).
+1.4.16: API 5 (#16363 Medium 1): check_peer() binds the owner check to the socket that accepted this
+very connection, after connect() and before the first byte. Before: e262814 (API 3 maintenance
+branch api3-maint: 1494f0a + one endpoint per model server).
 1.4.12: agy reads the prompt as stream-json on stdin (its -p needs an argument).
 1.4.11: prompt-never-in-argv hardening (every CLI helper uses stdin=True, ask_argv rejects {prompt}).
 1.4.10: API 3 (no locality promise: destination(), FORWARDING_WARNING, ask(approved=) instead of
@@ -22,7 +26,7 @@ import plugin_ai
 
 ROOT = Path(__file__).resolve().parents[2]
 SHARED = Path("/mnt/Data/Projects/omarchy-plugin-ai")
-LIBRARY_COMMIT = "e262814"
+LIBRARY_COMMIT = "9dfab9c"
 HEADER = "# Vendored from ~/Projects/omarchy-plugin-ai (vendor.py): do not edit here.\n"
 
 
@@ -50,6 +54,70 @@ class VendoredCopyTest(unittest.TestCase):
                 self.assertEqual(stdin_bytes, b"SECRET_SONG_PROMPT", hid)
 
 
+class ConnectedSocketOwnerTest(unittest.TestCase):
+    """#16363 Medium 1 (API 5): the owner is read for the listener that accepted THIS connection, after
+    connect() and before sendall(); a listener of another account gets no byte of the question."""
+
+    def serve(self):
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        got = bytearray()
+
+        def run():
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            conn.settimeout(1.0)
+            try:
+                while True:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    got.extend(chunk)
+            except OSError:
+                pass
+            finally:
+                conn.close()
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        return srv, srv.getsockname()[1], got, t
+
+    def ask_through(self, owner_uid: int):
+        srv, port, got, t = self.serve()
+        seen = []
+        real = plugin_ai.accepting_owners
+
+        def owners(p, peer, files=None):
+            seen.append((p, peer))
+            found = real(p, peer, files)                       # the real /proc lookup of this connection
+            return [owner_uid for _ in found] if found else found
+        try:
+            with mock.patch.dict(plugin_ai.LOCAL_PORTS, {"test": port}), \
+                    mock.patch.object(plugin_ai, "port_is_trusted", lambda *_a, **_kw: True), \
+                    mock.patch.object(plugin_ai, "accepting_owners", owners):
+                try:
+                    return plugin_ai.local_http("GET", port, "/v1/models", timeout=1.0), got, seen
+                except plugin_ai.AskError as error:
+                    return error, got, seen
+        finally:
+            srv.close()
+            t.join(2)
+
+    def test_a_listener_of_another_account_gets_nothing(self):
+        result, got, seen = self.ask_through(os.getuid() + 1000 if os.getuid() > 0 else 4242)
+        self.assertIsInstance(result, plugin_ai.AskError)
+        self.assertTrue(seen)                                   # checked on this very connection
+        self.assertEqual(seen[0][1][0], "127.0.0.1")
+        self.assertEqual(bytes(got), b"")                       # not one byte was sent
+
+    def test_own_listener_gets_the_request(self):
+        result, got, _seen = self.ask_through(os.getuid())
+        self.assertTrue(bytes(got).startswith(b"GET /v1/models HTTP/1.1"))
+
+
 class MalformedLocalReplyTest(unittest.TestCase):
     """A bad reply from a local port is an AskError (or no JSON), never ValueError/RecursionError."""
 
@@ -65,7 +133,8 @@ class MalformedLocalReplyTest(unittest.TestCase):
         threading.Thread(target=serve, daemon=True).start()
         try:
             with mock.patch.object(plugin_ai, "port_is_trusted", lambda port, **_kw: True), \
-                    mock.patch.object(plugin_ai, "_connect", lambda port, timeout: a):
+                    mock.patch.object(plugin_ai, "_connect", lambda port, timeout: a), \
+                    mock.patch.object(plugin_ai, "check_peer", lambda *_a, **_kw: None):
                 return plugin_ai.local_http("GET", 8080, "/v1/models")
         finally:
             b.close()

@@ -334,7 +334,11 @@ executable binaries.
   not while a question runs), Chords asks `127.0.0.1` (IPv4 loopback only, never `::1`: the one endpoint the send notice names; since 1.4.15) on ports 8080 (llama-server), 11434 (Ollama) and
   1234 (LM Studio) for their model lists, and sends a question there only when you ask. A port is used only
   when every socket listening on it belongs to you or to a system service (owner from `/proc/net/tcp` and
-  `tcp6`); another account's listener makes it unused. Plain loopback HTTP without a proxy, one deadline per
+  `tcp6`); another account's listener makes it unused. Since 1.4.16 (`plugin_ai.py` `9dfab9c`, API 5) the
+  owner is also checked on the connection itself: right after `connect()` and before the first byte,
+  `check_peer()` reads the server side of exactly this connection (our 4-tuple, ESTABLISHED or SYN_RECV, in
+  `/proc/net/tcp(6)`, `accepting_owners()`), so the listener that accepted it must be yours or a system
+  service's, also when it replaced the one seen before; otherwise nothing is sent. Plain loopback HTTP without a proxy, one deadline per
   request (1.5 s for a probe) and a 1 MiB reply cap. Models are unloaded again only when one of Chords' own
   questions loaded them.
 - **No locality promise; every send names its destination** (1.4.10; `ui/labels.py` → `send_notice()`,
@@ -354,7 +358,8 @@ executable binaries.
   (`shown_helper=`, bound before `spawn(...)` in `ui/model.py`), so a discovery result between render,
   click, and dispatch fails closed (`HelperChanged`, `HelperUnavailable`) and sends nothing without fresh
   confirmation. CLI helpers always receive prompts via stdin, never in process argv (`plugin_ai.py`
-  `e262814`, since `1494f0a`; agy as one stream-json user message). Each question is sent once: a failed request (also HTTP 503 while a model loads,
+  `9dfab9c`, since `1494f0a`; agy as one stream-json user message; Copilot also runs with
+  `--deny-tool=read --disable-builtin-mcps`). Each question is sent once: a failed request (also HTTP 503 while a model loads,
   or HTTP 400 when the server refuses the answer's JSON schema) is an error, never a second request
   (`plugin_ai.py` → `_ask_server()`). With a schema the one request carries structured output at temperature
   0 (Ollama `format: <schema>`, llama-server / LM Studio `response_format: json_schema`, `_server_body()`).

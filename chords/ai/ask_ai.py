@@ -1,4 +1,4 @@
-"""Ask AI runner (port of ``ai/ask_ai.dart`` on top of the vendored ``plugin_ai.py``, API 3).
+"""Ask AI runner (port of ``ai/ask_ai.dart`` on top of the vendored ``plugin_ai.py``, API 5).
 
 What Maprisma Chords does itself and this port leaves to ``plugin_ai``:
 

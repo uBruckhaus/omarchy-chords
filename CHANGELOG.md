@@ -2,6 +2,13 @@
 
 ## 1.4.16 (2026-12-05)
 
+- **Owner check on the connection itself** (#16363 review): `plugin_ai.py` re-vendored from the shared
+  library (`9dfab9c`, API 5). Before the first byte of a model server request, `check_peer()` reads the
+  owner of the socket that accepted this very connection (its server side in `/proc/net/tcp(6)`, matched
+  by our address and port, ESTABLISHED or SYN_RECV); it must be your account or a system service, so a
+  listener that replaced the one seen at discovery is checked itself, and nothing is sent otherwise. Copilot
+  also runs with `--deny-tool=read --disable-builtin-mcps`. Tests: `tests/core/test_plugin_ai_sync.py`
+  pins `9dfab9c` and checks that another account's listener receives no byte.
 - **A tuner stop waits for the engine** (#16363 review): `ChordsModel.stop_tuner()` keeps the tuner on and
   busy (`tuner_stopping`) until the engine confirms `tuner_stop` (it answers once the microphone is
   closed). A stop that fails or gets no answer within 5 s (`EngineClient.TUNER_STOP_TIMEOUT`) ends the
