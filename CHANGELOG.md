@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.4.18 (2026-12-05)
+
+- **Closing never clears the bar icon while the engine may still run** (#16363 review on `6f6929c`): when
+  shutdown could not confirm the engine process was reaped, `do_shutdown` used to write an idle status
+  (`force_stop`) and the bar icon went plain while that process could still hold the microphone. Now
+  `EngineClient.dispose_sync()` returns None only when no engine process remains (none started, or reaped
+  after quit/TERM/KILL), else the engine's pid and start time (`/proc/<pid>/stat` field 22, read while it is
+  still our unreaped child, so the pid cannot have been reused). `ChordsModel.dispose()` keeps it
+  (`engine_left_running`), and `ChordsApp.do_shutdown()` → `write_status(force_stop=True, engine_left=…)`
+  writes `pidfile.engine_left_status()`: `"microphone": true` with the engine's pid/start time instead of
+  the window's. The status file is never deleted, and the final write is the last one
+  (`_status_final`). BarWidget.qml's existing check (the 15 s poll reads `/proc/<pid>/stat`, no new process)
+  keeps the icon green while that process lives with that start time, and plain once it is gone or the pid
+  belongs to another process; a new Chords window writes its own status over it. No new strings. Tests:
+  `tests/ui_shell/test_v1418_engine_left.py` (a fake process that ignores TERM/KILL, a reaped one, the model,
+  the status, `ui/app.py` as source, and BarWidget.qml's own `readStatus`/`readProc` run in qjs).
+
 ## 1.4.17 (2026-12-05)
 
 - **The tuner never says "off" while the microphone may be open** (#16363 review on `9937d34`): when the

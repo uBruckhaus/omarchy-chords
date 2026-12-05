@@ -165,9 +165,13 @@ class ChordsApp(Gtk.Application):
             self.theme_monitor = None
         if self.home is not None:
             self.home.dispose_pages()
+        left = None
         if self.model is not None:
             self.model.dispose()       # quits the engine
-        self.write_status(force_stop=True)
+            # an engine that did not end in time may still hold the microphone: the bar icon keeps
+            # showing it in use while that process lives, never an idle status
+            left = self.model.engine_left_running
+        self.write_status(force_stop=True, engine_left=left)
         if not self.offscreen:
             try:
                 pidfile.remove_if_own()
@@ -578,14 +582,20 @@ class ChordsApp(Gtk.Application):
         self.write_status()
         return GLib.SOURCE_REMOVE
 
-    def write_status(self, force_stop: bool = False) -> None:
+    def write_status(self, force_stop: bool = False, engine_left: tuple[int, str] | None = None) -> None:
+        """The bar icon's status. `force_stop` (the window ends) is the last write: nothing replaces it;
+        with `engine_left` it names the engine process that may still hold the microphone."""
+        if getattr(self, "_status_final", False):
+            return
+        if force_stop:
+            self._status_final = True
         if self.offscreen and not os.environ.get("CHORDS_STATUS_FILE"):
             return
         if not force_stop:
             self._watch_practice()
         m = self.model
         p = m.practice if m is not None else None
-        status = {
+        status = pidfile.engine_left_status(*engine_left) if engine_left else {
             "running": not force_stop,
             "visible": bool(self.window and self.window.get_visible()) and not force_stop,
             "playing": bool((p and p.playing) or (m and getattr(m, "rhythm_playing", False))) and not force_stop,

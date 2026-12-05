@@ -401,6 +401,7 @@ class EngineClient:
         self._next_id = 1
         self._disposed = False
         self._quitting = False
+        self._left_running: tuple[int, str] | None = None   # dispose_sync: not confirmed gone
         self._write_lock = threading.Lock()
         self._writer: queue.SimpleQueue | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -1023,10 +1024,13 @@ class EngineClient:
     async def dispose(self):
         self.dispose_sync()
 
-    def dispose_sync(self) -> None:
-        """The window ends: quit the engine (stdin closed, then TERM, then KILL)."""
+    def dispose_sync(self) -> tuple[int, str] | None:
+        """The window ends: quit the engine (stdin closed, then TERM, then KILL). Returns None when no
+        engine process remains (none was started, or it was reaped); else the (pid, start time from
+        /proc/<pid>/stat field 22) of the engine that did not end in time: it may still hold the
+        microphone, and the bar icon keeps showing it until that process is gone (ui/app.py)."""
         if self._disposed:
-            return
+            return self._left_running
         self._disposed = True
         self._fail_all_pending(EngineError("disposed", "EngineClient disposed"))
         proc, self._proc = self._proc, None
@@ -1034,7 +1038,7 @@ class EngineClient:
         if writer is not None:
             writer.put(None)
         if proc is None:
-            return
+            return None
         # under the write lock, so the writer thread is never inside a write; non-blocking, so a
         # full pipe (a stuck engine) cannot hold the window: TERM and KILL follow anyway
         locked = self._write_lock.acquire(timeout=0.5)
@@ -1053,6 +1057,7 @@ class EngineClient:
         finally:
             if locked:
                 self._write_lock.release()
+        reaped = False
         for sig_wait in ((None, 0.25), ("term", 0.25), ("kill", 1.0)):
             if sig_wait[0] == "term":
                 proc.terminate()
@@ -1060,6 +1065,7 @@ class EngineClient:
                 proc.kill()
             try:
                 proc.wait(timeout=sig_wait[1])
+                reaped = True
                 break
             except subprocess.TimeoutExpired:
                 continue
@@ -1069,6 +1075,25 @@ class EngineClient:
                 proc.stdin.close()
             except (OSError, ValueError):
                 pass
+        if reaped or proc.poll() is not None:
+            return None
+        # our child, not reaped: its pid cannot have been reused yet, so this is its start time; no
+        # /proc entry means the reader thread reaped it meanwhile (gone)
+        start = _process_starttime(proc.pid)
+        if not start:
+            return None
+        self._left_running = (proc.pid, start)
+        return self._left_running
+
+
+def _process_starttime(pid: int) -> str:
+    """Field 22 of /proc/<pid>/stat (the start time in clock ticks since boot), "" when unreadable."""
+    try:
+        with open(f"/proc/{pid}/stat", "r", encoding="ascii", errors="replace") as f:
+            text = f.read(4096)
+        return text[text.rfind(")") + 2:].split()[19]
+    except (OSError, IndexError):
+        return ""
 
 
 class SyncEngine:

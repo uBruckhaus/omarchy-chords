@@ -612,6 +612,8 @@ class ChordsModel(ChangeNotifier):
         self.on_import_finished = None
 
         self._engine = None
+        # dispose(): the (pid, start time) of an engine process not confirmed gone, for the bar icon
+        self.engine_left_running: tuple[int, str] | None = None
         self._engine_events = None
         self._loaded: str | None = None
 
@@ -4175,7 +4177,8 @@ class ChordsModel(ChangeNotifier):
         if self._engine is not None:
             dispose = getattr(self._engine, "dispose_sync", None)
             if dispose is not None:
-                dispose()
+                left = dispose()
+                self.engine_left_running = left if isinstance(left, tuple) else None
             else:
                 try:
                     spawn(self._engine.dispose())

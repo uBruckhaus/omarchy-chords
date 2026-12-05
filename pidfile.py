@@ -146,3 +146,13 @@ def status_file():
     if runtime_dir and os.path.isabs(runtime_dir) and is_private_dir(runtime_dir):
         return Path(runtime_dir) / "chords-status.json"
     return None
+
+
+def engine_left_status(pid, starttime):
+    """The bar status the window leaves when it ends but its engine process was not confirmed gone
+    (``EngineClient.dispose_sync``): that process may still hold the microphone, so the icon shows it
+    in use. ``pid``/``starttime`` name the engine instead of the window: BarWidget.qml keeps the icon
+    green only while /proc/<pid>/stat exists with that start time (field 22), and plain once the engine
+    is gone or the pid belongs to another process; a new window writes its own status over it."""
+    return {"running": True, "visible": False, "playing": False, "busy": False, "listening": False,
+            "microphone": True, "title": "", "pid": int(pid), "starttime": str(starttime)}

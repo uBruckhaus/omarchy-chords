@@ -12,7 +12,9 @@ import "I18n.js" as I18n
 // plays (and while Listen records) and the accent while an import finds the chords; all of it
 // comes from chords-status.json, which the window rewrites in the private runtime directory when
 // that changes. The status names the window's process: once that process is gone (a crash, a
-// kill) the icon is plain again, whatever the file still says.
+// kill) the icon is plain again, whatever the file still says. A window that ended while its engine
+// did not (pidfile.engine_left_status) names the engine's process instead, with the microphone on:
+// the icon stays green while that process lives and is plain once it is gone.
 BarWidget {
   id: root
 
