@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.4.16 (2026-12-05)
+
+- **A tuner stop waits for the engine** (#16363 review): `ChordsModel.stop_tuner()` keeps the tuner on and
+  busy (`tuner_stopping`) until the engine confirms `tuner_stop` (it answers once the microphone is
+  closed). A stop that fails or gets no answer within 5 s (`EngineClient.TUNER_STOP_TIMEOUT`) ends the
+  engine process (`EngineClient.kill_process`, SIGKILL; the microphone closes with it) before the state
+  clears, with the notice "The audio engine stopped." The stop after a failed start is confirmed the same
+  way (the start stays busy until then). A second stop waits for the first one.
+- **Bounded DNS lookups for rhythm downloads** (#16363 review): at most 2 lookups at once for the whole
+  window, across all dialogs and downloads (`MAX_RHYTHM_DNS_LOOKUPS`); a timed-out lookup keeps its place
+  until its thread has ended; with no free place the download fails at once without a lookup.
+- **Coalesced engine lines and rhythm updates** (#16363 review): the engine reader hands lines to the
+  window through one drain callback at a time, in order; a rhythm tick that follows a tick still waiting
+  replaces it (latest wins). Live rhythm edits (tempo, swing, volume, mutes …) keep one `rhythm_update`
+  in flight and one pending set of parts, sent from the latest values.
+
 ## 1.4.15 (2026-12-05)
 
 - **One endpoint per model server** (#16741 review of the shared library, same code here): `plugin_ai.py`

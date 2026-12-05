@@ -7,8 +7,8 @@ Dart file exports maprisma_chords_core. On top of it:
 - `naming_of`, `line_has_lyrics`, `song_has_lyrics` (as in core_bridge.dart);
 - `EngineClient`: the engine subprocess (`/usr/bin/python3 -I <plugin>/engine/main.py`) speaking the
   JSON-lines protocol of maprisma-chords/engine/README.md. Requests carry ids; a reader thread
-  hands every line to the GLib/asyncio main loop (`loop.call_soon_threadsafe`, a GLib idle source
-  under `gi.events`); replies resolve asyncio futures; events go to `events` listeners. A crashed
+  hands the lines to the GLib/asyncio main loop (`loop.call_soon_threadsafe`, a GLib idle source
+  under `gi.events`) through one drain callback at a time, rhythm ticks coalesced; replies resolve asyncio futures; events go to `events` listeners. A crashed
   engine fails what was waiting and sends `EngineExitedEvent`; the next request starts a new one.
 - `SyncEngine`: the same engine seen from a worker thread (blocking calls), for core functions
   that take an engine (`SongLibrary.reanalyse`).
@@ -296,6 +296,47 @@ def _from_json(cls_name: str, data: dict, what: str):
         raise EngineError("protocol", f"Invalid {what} reply: {e}") from e
 
 
+def _is_rhythm_tick_line(raw: bytes) -> bool:
+    """True for an engine line that is a `rhythm_tick` event (parsed only when the word is in it)."""
+    if b"rhythm_tick" not in raw:
+        return False
+    try:
+        decoded = json.loads(raw)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(decoded, dict) and decoded.get("event") == "rhythm_tick"
+
+
+class _Inbox:
+    """The lines one engine process sent, from its reader thread to the loop. `put` says whether a
+    drain callback must be posted (only when none is waiting); a tick put right after a tick that is
+    still waiting replaces it, so 30-60 Hz rhythm ticks never queue up behind a busy loop."""
+
+    LINE, TICK, OVERSIZED = "line", "tick", "oversized"
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._items: list = []
+        self._posted = False
+
+    def put(self, kind: str, text: str) -> bool:
+        with self._lock:
+            if kind == self.TICK and self._items and self._items[-1][0] == self.TICK:
+                self._items[-1] = (kind, text)
+            else:
+                self._items.append((kind, text))
+            if self._posted:
+                return False
+            self._posted = True
+            return True
+
+    def take(self) -> list:
+        with self._lock:
+            items, self._items = self._items, []
+            self._posted = False
+            return items
+
+
 class EventStream:
     """Dart's broadcast Stream: `listen(fn)` returns a function that stops listening."""
 
@@ -427,6 +468,25 @@ class EngineClient:
                 if rid is not None:
                     self._post(loop, self._write_failed, rid, e)
 
+    def _deliver(self, loop, proc, inbox: "_Inbox", kind: str, text: str) -> bool:
+        """Hands one line to the loop through `inbox`: at most one drain callback of this process
+        waits on the loop at any time (a busy loop never piles up callbacks), lines keep their
+        order, and a rhythm_tick that follows another tick still waiting replaces it (latest value
+        wins). False when the loop is gone."""
+        if not inbox.put(kind, text):
+            return True                    # a drain is already on its way: it takes this line too
+        return self._post(loop, self._drain, proc, inbox)
+
+    def _drain(self, proc, inbox: "_Inbox") -> None:
+        for kind, text in inbox.take():
+            try:
+                if kind == _Inbox.OVERSIZED:
+                    self._on_oversized(proc)
+                else:
+                    self._on_line(proc, text)
+            except Exception as e:  # noqa: BLE001 - one bad line must not drop the ones after it
+                print(f"chords: engine line failed: {e!r}", file=sys.stderr)
+
     def _write_failed(self, rid: int, e) -> None:
         fut = self._pending.get(rid)
         if fut is not None and not fut.done():
@@ -443,6 +503,7 @@ class EngineClient:
         out = proc.stdout
         limit = self.max_line_chars
         alive = True                       # False once the loop is gone: lines are only drained
+        inbox = _Inbox()                   # this process's lines on their way to the loop
         try:
             while True:
                 line = out.readline(limit + 1)
@@ -455,11 +516,12 @@ class EngineClient:
                         if not rest or rest.endswith(b"\n"):
                             break
                     if alive:
-                        alive = self._post(loop, self._on_oversized, proc)
+                        alive = self._deliver(loop, proc, inbox, _Inbox.OVERSIZED, "")
                     continue
                 text = line.decode("utf-8", "replace").strip()
                 if text and alive:
-                    alive = self._post(loop, self._on_line, proc, text)
+                    kind = _Inbox.TICK if _is_rhythm_tick_line(line) else _Inbox.LINE
+                    alive = self._deliver(loop, proc, inbox, kind, text)
         except (OSError, ValueError):
             pass
         try:
@@ -843,8 +905,12 @@ class EngineClient:
     async def tuner_start(self, *, a4_hz: float = 440.0, min_hz: float | None = None, max_hz: float | None = None):
         await self._request("tuner_start", tuner_start_params(a4_hz, min_hz=min_hz, max_hz=max_hz))
 
+    #: seconds the engine has to confirm a `tuner_stop` (it answers once the microphone is closed);
+    #: past it the caller ends the engine process (`kill_process`) instead of waiting longer
+    TUNER_STOP_TIMEOUT = 5.0
+
     async def tuner_stop(self):
-        await self._request("tuner_stop")
+        await self._request("tuner_stop", None, self.TUNER_STOP_TIMEOUT)
 
     async def play_tone(self, *, hz: float, instrument: str = "guitar", duration: float = 2.2):
         await self._request("play_tone", play_tone_params(hz, instrument, duration))
@@ -933,6 +999,25 @@ class EngineClient:
             # it did not end: a later crash must be reported again
             if self._proc is proc:
                 self._quitting = False
+
+    def kill_process(self, wait: float = 2.0) -> bool:
+        """Ends the running engine process at once (SIGKILL, then waits up to `wait` seconds for it)
+        without disposing the client: whatever it held open (the microphone, the sound output) closes
+        with it; `_on_exit` then fails its pending requests and sends `EngineExitedEvent`, and the next
+        request starts a new engine. For a stop the engine did not confirm. True when no engine
+        process runs any more."""
+        proc = self._proc
+        if proc is None:
+            return True
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=max(0.0, wait))
+            return True
+        except subprocess.TimeoutExpired:
+            return False
 
     async def dispose(self):
         self.dispose_sync()

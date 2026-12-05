@@ -297,7 +297,9 @@ executable binaries.
   link-local, multicast, reserved, documentation (incl. `3fff::/20`), NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`),
   6to4 (incl. the `192.88.99.0/24` relay), Teredo and the IETF protocol block `2001::/23` are refused (an IPv4-mapped address is judged by its IPv4 part; an answer that is no address
   refuses the host). The connection then goes to that checked address (no DNS rebinding), the same for each
-  redirect (at most 3). One 15 s deadline covers DNS, connect, TLS handshake, request, status line, headers
+  redirect (at most 3). DNS lookups run on a thread each and are bounded for the whole window (every dialog
+  and download together): at most 2 at once (`MAX_RHYTHM_DNS_LOOKUPS`), a lookup that timed out keeps its
+  place until its thread has really ended, and a download that finds no free place fails at once. One 15 s deadline covers DNS, connect, TLS handshake, request, status line, headers
   and body: before every read the socket's timeout is set to the time left, and at the deadline a watchdog
   shuts the connection down whatever call is blocking (also inside a TLS handshake or a TLS record), so a
   server sending one byte at a time still ends at 15 s. Port 0 and a repeated Transfer-Encoding or
@@ -313,6 +315,10 @@ executable binaries.
   `tuner_start`; opening the page alone does not). `tuner_stop` goes out when you press it again, leave the
   page, hide or close the window (`stop_tuner_session()` sends it first, before the reference tone stops),
   and also after a start that failed or timed out on the window's side (the engine's stop is idempotent).
+  The engine answers `tuner_stop` only once the microphone is closed; until then the tuner stays on and
+  busy in the window (`tuner_stopping`). A stop that fails or is not answered within 5 s ends the engine
+  process (SIGKILL, `EngineClient.kill_process`), which closes the microphone, before the window shows the
+  tuner as off.
   The samples are only used for YIN pitch detection in memory (about every 45 ms a note, frequency and
   cents go to the window); nothing is recorded, saved or sent.
 - **Sound output** (engine process, `engine/tone.py`, `engine/rhythm.py`): reference tones and the rhythm

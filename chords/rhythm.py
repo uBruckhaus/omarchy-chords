@@ -17,6 +17,7 @@ import secrets
 import shutil
 import socket
 import ssl
+import threading
 import time
 import zlib
 from dataclasses import dataclass
@@ -2883,10 +2884,21 @@ def _check_url_text(url) -> str:
     return text
 
 
+#: ``getaddrinfo`` cannot be cancelled: a lookup past its deadline keeps its thread until the system
+#: resolver gives up. At most this many lookups run at once in the whole process — every Rhythm
+#: dialog, download and redirect hop together — and a timed-out one keeps its place until its thread
+#: has really ended; a lookup that finds no free place fails at once with RhythmError("busy").
+MAX_RHYTHM_DNS_LOOKUPS = 2
+_DNS_SLOTS = threading.BoundedSemaphore(MAX_RHYTHM_DNS_LOOKUPS)
+
+
 def _resolve_host(host: str, port: int, timeout: float) -> list:
-    """``getaddrinfo`` bounded by ``timeout`` (it has no timeout of its own): runs on a daemon thread;
-    a lookup still running at the deadline is abandoned with a RhythmError("timeout")."""
-    import threading
+    """``getaddrinfo`` bounded by ``timeout`` (it has no timeout of its own): runs on a daemon thread
+    holding one of the process-wide ``MAX_RHYTHM_DNS_LOOKUPS`` places until it ends; a lookup still
+    running at the deadline is abandoned with a RhythmError("timeout") (its place stays taken until
+    the thread ends), and with no free place RhythmError("busy") is raised without a lookup."""
+    if not _DNS_SLOTS.acquire(blocking=False):
+        raise RhythmError("busy", "Too many DNS lookups are still running; try again in a moment")
     box: dict = {}
 
     def run():
@@ -2894,8 +2906,14 @@ def _resolve_host(host: str, port: int, timeout: float) -> list:
             box["infos"] = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except BaseException as err:  # noqa: BLE001 - handed to the caller
             box["error"] = err
+        finally:
+            _DNS_SLOTS.release()           # only now: the lookup has really ended
     t = threading.Thread(target=run, name="rhythm-dns", daemon=True)
-    t.start()
+    try:
+        t.start()
+    except BaseException:
+        _DNS_SLOTS.release()               # no thread: the place was never used
+        raise
     t.join(max(0.0, timeout))
     if t.is_alive():
         raise RhythmError("timeout", f'DNS lookup timed out for "{host}"')

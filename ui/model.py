@@ -531,6 +531,8 @@ class ChordsModel(ChangeNotifier):
         self.tuner_a4_hz = raw_a4 if isinstance(raw_a4, int) and not isinstance(raw_a4, bool) and 430 <= raw_a4 <= 450 else 440
         self.tuner_listening = False
         self.tuner_busy = False
+        #: a `tuner_stop` waits for the engine's confirmation (the tuner still shows as on and busy)
+        self.tuner_stopping = False
         self.tuner_event = None
         self._tuner_stabilizer = core.TunerStabilizer()
         self.tuner_error: str | None = None
@@ -1220,7 +1222,7 @@ class ChordsModel(ChangeNotifier):
             if self.job is not None and self.job.listening:
                 self.stop_listening()
         elif kind == "TunerEvent":
-            if self.tuner_listening:
+            if self.tuner_listening and not self.tuner_stopping:
                 self.tuner_event = e
                 if self.tuner_suppress_mic:
                     self._tuner_stabilizer.reset()
@@ -3171,9 +3173,10 @@ class ChordsModel(ChangeNotifier):
             self._tuner_stabilizer.reset()
         except EngineError as e:
             # a start that failed or timed out on our side may still open the microphone in the
-            # engine a moment later: tell the engine to stop (idempotent there) — but a stale start
-            # never stops a newer session that is starting or listening
-            self._stop_after_failed_start(seq)
+            # engine a moment later: tell the engine to stop (idempotent there) and wait for its
+            # confirmation while this start still counts as busy — but a stale start never stops a
+            # newer session that is starting or listening
+            await self._stop_after_failed_start(seq)
             if self._disposed or seq != self._tuner_session_seq:
                 return
             self.tuner_listening = False
@@ -3184,7 +3187,7 @@ class ChordsModel(ChangeNotifier):
             else:
                 self.tuner_error = e.message or tr("Could not start the microphone tuner.")
         except Exception:  # noqa: BLE001
-            self._stop_after_failed_start(seq)
+            await self._stop_after_failed_start(seq)
             if self._disposed or seq != self._tuner_session_seq:
                 return
             self.tuner_listening = False
@@ -3195,53 +3198,111 @@ class ChordsModel(ChangeNotifier):
             if not self._disposed:
                 self.notify_listeners()
 
-    def _stop_after_failed_start(self, seq: int) -> None:
-        if seq == self._tuner_session_seq or not (self.tuner_listening or self.tuner_busy):
+    async def _stop_after_failed_start(self, seq: int) -> None:
+        """The stop after a start that failed: awaited for the current session (its `tuner_busy`
+        stays on until the engine confirmed or was ended); a stale start only sends one when no newer
+        session is starting, listening or stopping (that one has its own stop on the way)."""
+        if seq == self._tuner_session_seq:
+            task = self._send_tuner_stop()
+            if task is not None:
+                try:
+                    await asyncio.shield(task)
+                except Exception:  # noqa: BLE001 - _confirm_tuner_stop reports nothing itself
+                    pass
+        elif not (self.tuner_listening or self.tuner_busy):
             self._send_tuner_stop()
 
-    def _send_tuner_stop(self) -> None:
-        """Fire-and-forget `tuner_stop` (when a start was sent since the last stop and the engine
-        runs)."""
+    def _send_tuner_stop(self):
+        """`tuner_stop` on a task of its own (when a start was sent since the last stop and the
+        engine runs), confirmed by `_confirm_tuner_stop`; the task, or None when there was nothing
+        to stop."""
         if not self._tuner_mic_maybe_open:
-            return
+            return None
         self._tuner_mic_maybe_open = False
         eng = self._live_engine()
         if eng is None:
-            return
+            return None
+        return spawn(self._confirm_tuner_stop(eng))
 
-        async def _do_stop():
+    async def _confirm_tuner_stop(self, eng) -> None:
+        """`tuner_stop` until the engine confirms the microphone is closed (it answers only then).
+        A stop that fails or is not answered in time (`EngineClient.TUNER_STOP_TIMEOUT`) never
+        leaves the microphone open: the engine process is ended (the microphone closes with it)."""
+        try:
+            await eng.tuner_stop()
+        except asyncio.CancelledError:
+            self._end_engine_for_tuner(eng)
+            raise
+        except Exception:  # noqa: BLE001 - not confirmed: the engine goes, the microphone with it
+            self._end_engine_for_tuner(eng)
+
+    def _end_engine_for_tuner(self, eng) -> None:
+        """Ends `eng`'s process at once (`EngineClient.kill_process`); a stand-in without it, or a
+        process that would not end, is disposed and dropped (the next request starts a new engine)
+        and the window is told the engine is gone."""
+        killed = False
+        kill = getattr(eng, "kill_process", None)
+        if callable(kill):
             try:
-                await eng.tuner_stop()
-            except Exception:  # noqa: BLE001
-                pass
-        spawn(_do_stop())
+                killed = kill() is not False
+            except Exception as e:  # noqa: BLE001 - disposing follows
+                print(f"chords: ending the engine for the tuner: {e!r}", file=sys.stderr)
+        if not killed:
+            dispose = getattr(eng, "dispose_sync", None)
+            if callable(dispose):
+                try:
+                    dispose()
+                except Exception as e:  # noqa: BLE001
+                    print(f"chords: disposing the engine for the tuner: {e!r}", file=sys.stderr)
+            if self._engine is eng:
+                if self._engine_events is not None:
+                    self._engine_events()
+                    self._engine_events = None
+                self._engine = None
+                if not self._disposed:
+                    self._engine_event(core.EngineExitedEvent(-9))
+        if not self._disposed:
+            self.notice(tr("The audio engine stopped."))
 
     async def stop_tuner(self) -> None:
+        """Stops the microphone tuner. The tuner stays on (`tuner_listening`) and busy
+        (`tuner_stopping`) until the engine confirmed the stop — or, when it does not, until the
+        engine process was ended: the window never says "off" while the microphone may be open. A
+        second stop while one is on its way waits for that one."""
         was_active = self.tuner_listening or self.tuner_busy or self._tuner_mic_maybe_open
         self._tuner_session_seq += 1
         if not was_active:
             return
-        self._tuner_mic_maybe_open = False
-        self.tuner_listening = False
-        self.tuner_busy = False
-        self.tuner_event = None
-        self._tuner_stabilizer.reset()
-        if not self._disposed:
-            self.notify_listeners()
-        eng = self._live_engine()
-        if eng is not None:
-
-            async def _do_stop():
-                try:
-                    await eng.tuner_stop()
-                except Exception:  # noqa: BLE001
-                    pass
-
-            task = asyncio.ensure_future(_do_stop())
+        task = self._tuner_stop_task
+        if task is None or task.done():
+            self._tuner_mic_maybe_open = False
+            self.tuner_stopping = True
+            self.tuner_busy = True
+            self.tuner_event = None
+            self._tuner_stabilizer.reset()
+            if not self._disposed:
+                self.notify_listeners()
+            task = spawn(self._run_tuner_stop(self._live_engine()))
             self._tuner_stop_task = task
-            await task
-            if self._tuner_stop_task is task:
+        try:
+            await asyncio.shield(task)
+        except Exception:  # noqa: BLE001 - _run_tuner_stop clears the state itself
+            pass
+
+    async def _run_tuner_stop(self, eng) -> None:
+        try:
+            if eng is not None:
+                await self._confirm_tuner_stop(eng)
+        finally:
+            if self._tuner_stop_task is asyncio.current_task():
                 self._tuner_stop_task = None
+            self.tuner_stopping = False
+            self.tuner_listening = False
+            self.tuner_busy = False
+            self.tuner_event = None
+            self._tuner_stabilizer.reset()
+            if not self._disposed:
+                self.notify_listeners()
 
     async def toggle_tuner(self) -> None:
         if self.tuner_listening:
@@ -3363,6 +3424,10 @@ class ChordsModel(ChangeNotifier):
         self._last_deleted_rhythm_id: str | None = None
         self._rhythm_seq = 0
         self._rhythm_listeners: list = []
+        #: coalesced live updates (`_push_rhythm_update`): the parts still to send, and whether the
+        #: one runner that sends them is at work
+        self._rhythm_push_pending: set = set()
+        self._rhythm_push_running = False
 
     # listeners of the sequencer position only (the Rhythm stage), so ticks never redraw the window
     @property
@@ -3602,6 +3667,29 @@ class ChordsModel(ChangeNotifier):
         await self.stop_rhythm()
 
     async def _push_rhythm_update(self, *, full: bool = False, bpm: bool = False, swing: bool = False,
+                                  steps: bool = False, mutes: bool = False, chord: bool = False,
+                                  ramp: bool = False, volume: bool = False, kit: bool = False) -> None:
+        """Coalesced `rhythm_update`: the asked parts join one pending set, and a single runner sends
+        them one request at a time, each built from the state at send time (latest values win). A
+        slider dragged while the engine is slow leaves at most one request in flight and one pending
+        set — never a pile of requests. A call while the runner is busy returns at once (the runner
+        sends its parts next)."""
+        for name, on in (("full", full), ("bpm", bpm), ("swing", swing), ("steps", steps),
+                         ("mutes", mutes), ("chord", chord), ("ramp", ramp), ("volume", volume),
+                         ("kit", kit)):
+            if on:
+                self._rhythm_push_pending.add(name)
+        if self._rhythm_push_running:
+            return
+        self._rhythm_push_running = True
+        try:
+            while self._rhythm_push_pending and not self._disposed:
+                parts, self._rhythm_push_pending = self._rhythm_push_pending, set()
+                await self._send_rhythm_update(**{name: True for name in parts})
+        finally:
+            self._rhythm_push_running = False
+
+    async def _send_rhythm_update(self, *, full: bool = False, bpm: bool = False, swing: bool = False,
                                   steps: bool = False, mutes: bool = False, chord: bool = False,
                                   ramp: bool = False, volume: bool = False, kit: bool = False) -> None:
         if not self.rhythm_playing or self._disposed or self.active_rhythm is None:
