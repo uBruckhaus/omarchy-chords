@@ -324,8 +324,8 @@ executable binaries.
   new start goes out until a stop is confirmed or the process has really exited, and closing the window
   (close button, Ctrl+W, Esc, the bar icon) quits Chords for real, which ends the engine (quit, TERM, KILL). If
   even that is not confirmed (`EngineClient.dispose_sync` does not reap it within 1 s of the KILL), the window
-  leaves the bar icon green with "the microphone is on", naming the engine's pid and start time, until that
-  process is gone or a new Chords window starts. Every stop joins the one stop in flight; the engine answers a second `tuner_stop` only once
+  leaves the bar icon green with "the microphone is on" (`left_engine` in the status: the engine's pid and
+  start time) until that process is gone; a new Chords window carries it over while it runs. Every stop joins the one stop in flight; the engine answers a second `tuner_stop` only once
   the microphone is closed; a tuner setting changed while a stop is pending is stored and never restarts it.
   The samples are only used for YIN pitch detection in memory (about every 45 ms a note, frequency and
   cents go to the window); nothing is recorded, saved or sent.

@@ -271,7 +271,7 @@ class AppWiringTests(unittest.TestCase):
         bar = (root / "BarWidget.qml").read_text(encoding="utf-8")
         self.assertIn("root.microphone = on && data.microphone === true", bar)
         self.assertIn('root.microphone ? root.t("microphone")', bar)
-        self.assertRegex(bar, r"active: root\.live && \(.*root\.microphone")
+        self.assertRegex(bar, r"active: .*root\.live && \(.*root\.microphone")
         js = (root / "I18n.js").read_text(encoding="utf-8")
         for code in ("en", "de", "fr", "es", "it", "pt", "nl", "pl"):
             table = re.search(r"\n  %s: \{(.*?)\" \}" % code, js, re.S)

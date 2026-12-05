@@ -12,9 +12,10 @@ import "I18n.js" as I18n
 // plays (and while Listen records) and the accent while an import finds the chords; all of it
 // comes from chords-status.json, which the window rewrites in the private runtime directory when
 // that changes. The status names the window's process: once that process is gone (a crash, a
-// kill) the icon is plain again, whatever the file still says. A window that ended while its engine
-// did not (pidfile.engine_left_status) names the engine's process instead, with the microphone on:
-// the icon stays green while that process lives and is plain once it is gone.
+// kill) the icon is plain again, whatever the file still says. An engine process a window could not
+// confirm gone when it ended (`left_engine`, pidfile.left_engine_entry; every later window carries it
+// over) may still hold the microphone: the icon stays green while /proc has that process with that
+// start time, and is plain once it is gone.
 BarWidget {
   id: root
 
@@ -40,6 +41,10 @@ BarWidget {
   property string statusPid: ""
   property string statusStart: ""
   property bool processAlive: true
+  // `left_engine`: an engine process not confirmed gone, and whether /proc still has it
+  property string leftPid: ""
+  property string leftStart: ""
+  property bool leftAlive: false
   property string green: "#66c98b"
 
   implicitWidth: button.implicitWidth
@@ -65,6 +70,15 @@ BarWidget {
       root.statusPid = pid
       root.statusStart = start
       if (root.statusPid !== "") procFile.reload()
+      // read whatever `running` says: it outlives the window that left it
+      const left = data.left_engine
+      const lpid = left && left.microphone === true && Number.isInteger(left.pid) && left.pid > 0 ? String(left.pid) : ""
+      const lstart = lpid !== "" && typeof left.starttime === "string" && /^[0-9]{1,20}$/.test(left.starttime)
+                     ? left.starttime : ""
+      if (lstart === "" || lpid !== root.leftPid || lstart !== root.leftStart) root.leftAlive = false
+      root.leftPid = lstart !== "" ? lpid : ""
+      root.leftStart = lstart
+      if (root.leftPid !== "") leftProcFile.reload()
     } catch (e) {
       root.playing = false
       root.listening = false
@@ -73,6 +87,9 @@ BarWidget {
       root.title = ""
       root.statusPid = ""
       root.statusStart = ""
+      root.leftPid = ""
+      root.leftStart = ""
+      root.leftAlive = false
     }
   }
 
@@ -83,6 +100,13 @@ BarWidget {
     if (t === "" || root.statusStart === "") { root.processAlive = true; return }
     const fields = t.slice(t.lastIndexOf(")") + 2).split(" ")
     root.processAlive = fields.length > 19 ? fields[19] === root.statusStart : true
+  }
+
+  // /proc/<pid>/stat of the left engine: green only while it is there with the same start time
+  function readLeftProc(text) {
+    const t = text || ""
+    const fields = t.slice(t.lastIndexOf(")") + 2).split(" ")
+    root.leftAlive = root.leftStart !== "" && fields.length > 19 && fields[19] === root.leftStart
   }
 
   FileView {
@@ -101,6 +125,14 @@ BarWidget {
     printErrors: false
     onLoaded: root.readProc(text())
     onLoadFailed: root.processAlive = false
+  }
+
+  FileView {
+    id: leftProcFile
+    path: root.leftPid !== "" ? "/proc/" + root.leftPid + "/stat" : ""
+    printErrors: false
+    onLoaded: root.readLeftProc(text())
+    onLoadFailed: root.leftAlive = false
   }
 
   readonly property bool live: root.statusPid === "" || root.processAlive
@@ -143,6 +175,7 @@ BarWidget {
       statusFile.reload()
       settingsFile.reload()
       if (root.statusPid !== "") procFile.reload()
+      if (root.leftPid !== "") leftProcFile.reload()
     }
   }
 
@@ -154,9 +187,10 @@ BarWidget {
     text: "\u{F0771}"
     // green while it plays, records or the tuner's microphone is open, the accent while an import
     // finds the chords
-    active: root.live && (root.playing || root.listening || root.microphone || root.busy)
-    activeColor: root.playing || root.listening || root.microphone ? root.green : Commons.Color.accent
-    tooltipText: !root.live ? root.t("tip")
+    active: root.leftAlive || root.live && (root.playing || root.listening || root.microphone || root.busy)
+    activeColor: root.leftAlive || root.playing || root.listening || root.microphone ? root.green : Commons.Color.accent
+    tooltipText: root.leftAlive ? root.t("microphone")
+                 : !root.live ? root.t("tip")
                  : root.microphone ? root.t("microphone")
                  : root.listening ? root.t("listening")
                  : root.playing ? root.t("playing", [root.title])

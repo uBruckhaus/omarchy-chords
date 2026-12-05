@@ -4,6 +4,7 @@ The record is only ``pid:starttime``. Whoever reads it must still check the
 process against the plugin's own interpreter and script, never against paths
 taken from the record itself.
 """
+import json
 import os
 import secrets
 import stat
@@ -148,11 +149,47 @@ def status_file():
     return None
 
 
-def engine_left_status(pid, starttime):
-    """The bar status the window leaves when it ends but its engine process was not confirmed gone
-    (``EngineClient.dispose_sync``): that process may still hold the microphone, so the icon shows it
-    in use. ``pid``/``starttime`` name the engine instead of the window: BarWidget.qml keeps the icon
-    green only while /proc/<pid>/stat exists with that start time (field 22), and plain once the engine
-    is gone or the pid belongs to another process; a new window writes its own status over it."""
-    return {"running": True, "visible": False, "playing": False, "busy": False, "listening": False,
-            "microphone": True, "title": "", "pid": int(pid), "starttime": str(starttime)}
+
+def left_engine_entry(pid, starttime):
+    """The status's ``left_engine``: an engine process a window could not confirm gone when it ended
+    (``EngineClient.dispose_sync``). It may still hold the microphone, so BarWidget.qml keeps the icon
+    green while /proc/<pid>/stat exists with that start time (field 22), and every later window carries
+    it into its own status while that holds (``carried_left_engine``, ``alive_left_engine``)."""
+    return {"microphone": True, "pid": int(pid), "starttime": str(starttime)}
+
+
+def alive_left_engine(entry):
+    """``entry`` while its process still runs with its start time; None when it is gone, its pid now
+    belongs to another process, or the entry is malformed. One bounded read of /proc/<pid>/stat."""
+    if not isinstance(entry, dict):
+        return None
+    pid, start = entry.get("pid"), entry.get("starttime")
+    if type(pid) is not int or pid <= 0 or not isinstance(start, str) or not start.isdigit() or len(start) > 20:
+        return None
+    if process_starttime(pid) != start:
+        return None
+    return left_engine_entry(pid, start)
+
+
+def carried_left_engine(path):
+    """The ``left_engine`` of the status file a window left at ``path``, while it is alive; read once by
+    a new window before its first status replaces the file (a bounded read, no links followed)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        data = os.read(fd, 65537)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(data) > 65536:
+        return None
+    try:
+        status = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return alive_left_engine(status.get("left_engine")) if isinstance(status, dict) else None

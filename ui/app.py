@@ -583,19 +583,30 @@ class ChordsApp(Gtk.Application):
         return GLib.SOURCE_REMOVE
 
     def write_status(self, force_stop: bool = False, engine_left: tuple[int, str] | None = None) -> None:
-        """The bar icon's status. `force_stop` (the window ends) is the last write: nothing replaces it;
-        with `engine_left` it names the engine process that may still hold the microphone."""
+        """The bar icon's status. `force_stop` (the window ends) is the last write: nothing replaces it.
+        `left_engine` names an engine process not confirmed gone, which may still hold the microphone:
+        this window's (`engine_left`, at the end), else one a previous window left, carried over while
+        it runs with its start time; the bar icon stays green while that process lives."""
         if getattr(self, "_status_final", False):
             return
         if force_stop:
             self._status_final = True
         if self.offscreen and not os.environ.get("CHORDS_STATUS_FILE"):
             return
+        path = os.environ.get("CHORDS_STATUS_FILE") or pidfile.status_file()
+        if not getattr(self, "_left_checked", False):
+            # before the first write replaces it: what the last window left
+            self._left_checked = True
+            self._left_engine = pidfile.carried_left_engine(path) if path else None
+        if engine_left:
+            left = pidfile.left_engine_entry(*engine_left)
+        else:
+            left = self._left_engine = pidfile.alive_left_engine(getattr(self, "_left_engine", None))
         if not force_stop:
             self._watch_practice()
         m = self.model
         p = m.practice if m is not None else None
-        status = pidfile.engine_left_status(*engine_left) if engine_left else {
+        status = {
             "running": not force_stop,
             "visible": bool(self.window and self.window.get_visible()) and not force_stop,
             "playing": bool((p and p.playing) or (m and getattr(m, "rhythm_playing", False))) and not force_stop,
@@ -610,11 +621,11 @@ class ChordsApp(Gtk.Application):
             # the bar icon checks /proc/<pid>/stat: a window that crashed never stays green
             "pid": os.getpid(),
             "starttime": pidfile.process_starttime(os.getpid()),
+            "left_engine": left,
         }
         if status == self._status:
             return
         self._status = status
-        path = os.environ.get("CHORDS_STATUS_FILE") or pidfile.status_file()
         if not path:
             return
         try:
