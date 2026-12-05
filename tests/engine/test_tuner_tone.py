@@ -819,7 +819,9 @@ class EngineTunerToneTest(unittest.TestCase):
         h.send({"id": 4, "cmd": "tuner_stop"})
         h.send({"id": 5, "cmd": "tuner_stop"})
         self.assertEqual(h.reply(4, 10.0), {"id": 4, "ok": True, "stopped": True})
-        self.assertEqual(h.reply(5), {"id": 5, "ok": True, "stopped": False})
+        # 1.4.16: a stop sent while the first is pending is answered with it, once the microphone is
+        # closed (never an early "false")
+        self.assertEqual(h.reply(5), {"id": 5, "ok": True, "stopped": True})
         # No tuner event after the stop reply.
         time.sleep(0.15)
         idx = [i for i, v in enumerate(h.lines) if v.get("id") == 4][0]

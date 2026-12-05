@@ -148,6 +148,39 @@ class TunerStopTests(unittest.TestCase):
             m.dispose()
         _run(go())
 
+    def test_leaving_during_the_stop_after_a_failed_start_joins_it(self):
+        """agy r1 (b): a stop_tuner while the failed start's own stop waits must join it, never send a
+        second tuner_stop (the engine would answer that one before the microphone is closed)."""
+        from chords.engine import EngineError
+
+        async def go():
+            gate = asyncio.Event()
+
+            class Eng(FakeEngine):
+                async def tuner_stop(self):
+                    self._check("tuner_stop")
+                    await gate.wait()
+            eng = Eng()
+            eng.fail["tuner_start"] = EngineError("timeout", "slow")
+            m = self.model(eng)
+            start = asyncio.ensure_future(m.start_tuner())
+            await _spin()
+            self.assertEqual([c for c, _p in eng.calls].count("tuner_stop"), 1)
+            leave = asyncio.ensure_future(m.stop_tuner_session())
+            await _spin()
+            self.assertEqual([c for c, _p in eng.calls].count("tuner_stop"), 1)   # joined, no second one
+            self.assertTrue(m.tuner_busy)                  # not off before the engine confirmed
+            self.assertFalse(leave.done())
+            gate.set()
+            await asyncio.wait_for(leave, 2)
+            await asyncio.wait_for(start, 2)
+            await _spin()
+            self.assertFalse(m.tuner_busy)
+            self.assertFalse(m.tuner_stopping)
+            self.assertFalse(m.tuner_listening)
+            m.dispose()
+        _run(go())
+
     def test_a_failed_stop_after_a_failed_start_ends_the_engine(self):
         from chords.engine import EngineError
 
@@ -165,6 +198,88 @@ class TunerStopTests(unittest.TestCase):
             cmds = [c for c, _p in eng.calls]
             self.assertIn("kill", cmds[cmds.index("tuner_stop"):])
             self.assertFalse(m.tuner_busy)
+            m.dispose()
+        _run(go())
+
+
+class TunerSettersDuringStopTests(unittest.TestCase):
+    """agy (Maprisma port): a tuner setter during a pending stop must never restart (reopen) the
+    microphone the user just stopped; it only stores the value."""
+
+    def setUp(self):
+        self.home = TempHome().__enter__()
+        from chords import i18n
+        i18n.configure_language("en")
+
+    def tearDown(self):
+        self.home.__exit__(None, None, None)
+
+    def gated(self):
+        gate = asyncio.Event()
+
+        class Eng(FakeEngine):
+            async def tuner_stop(self):
+                self._check("tuner_stop")
+                await gate.wait()
+        eng = Eng()
+        from ui.model import ChordsModel
+        m = ChordsModel(make_services(eng))
+        m.on_open_page = lambda _p: None
+        return m, eng, gate
+
+    def test_setters_during_a_pending_stop_store_and_never_restart(self):
+        async def go():
+            from ui import core_bridge as core
+            m, eng, gate = self.gated()
+            await m.start_tuner()
+            stop = asyncio.ensure_future(m.stop_tuner())
+            await _spin()
+            self.assertTrue(m.tuner_stopping)
+            m.set_tuner_a4_hz(442)
+            m.set_tuner_chromatic(True)
+            m.set_tuner_locked_string(0)                   # leaves chromatic: also a restart path
+            bass = core.TunerInstrument.parse("bass")
+            m.set_tuner_instrument(bass)
+            other = [p for p in core.presets_for(bass) if p.id != m.tuner_preset.id] \
+                if hasattr(core, "presets_for") else []
+            if other:
+                m.set_tuner_preset(other[0])
+            await _spin()
+            gate.set()
+            await asyncio.wait_for(stop, 2)
+            await _spin(60)
+            self.assertEqual([c for c, _p in eng.calls].count("tuner_start"), 1)   # never reopened
+            self.assertFalse(m.tuner_listening)
+            self.assertFalse(m.tuner_busy)
+            self.assertEqual(m.tuner_a4_hz, 442)              # the values are kept
+            self.assertEqual(m.tuner_instrument, bass)
+            m.dispose()
+        _run(go())
+
+    def test_a_restart_scheduled_before_the_users_stop_does_not_reopen(self):
+        async def go():
+            m, eng, gate = self.gated()
+            gate.set()
+            await m.start_tuner()
+            m.set_tuner_a4_hz(445)                         # schedules a restart (listening)
+            await m.stop_tuner()                           # the user stops before it ran
+            await _spin(60)
+            self.assertEqual([c for c, _p in eng.calls].count("tuner_start"), 1)
+            self.assertFalse(m.tuner_listening)
+            m.dispose()
+        _run(go())
+
+    def test_a_setter_while_listening_still_restarts_with_the_new_value(self):
+        async def go():
+            m, eng, gate = self.gated()
+            gate.set()
+            await m.start_tuner()
+            m.set_tuner_a4_hz(445)
+            await _spin(60)
+            starts = [p for c, p in eng.calls if c == "tuner_start"]
+            self.assertEqual(len(starts), 2)
+            self.assertEqual(starts[-1]["a4_hz"], 445.0)
+            self.assertTrue(m.tuner_listening)
             m.dispose()
         _run(go())
 

@@ -14,7 +14,11 @@
   closed). A stop that fails or gets no answer within 5 s (`EngineClient.TUNER_STOP_TIMEOUT`) ends the
   engine process (`EngineClient.kill_process`, SIGKILL; the microphone closes with it) before the state
   clears, with the notice "The audio engine stopped." The stop after a failed start is confirmed the same
-  way (the start stays busy until then). A second stop waits for the first one.
+  way (the start stays busy until then). Every stop joins the one `tuner_stop` in flight
+  (`_begin_tuner_stop`), also the stop after a failed start, and the engine answers a `tuner_stop` sent
+  while another is pending only once the microphone is closed. A tuner setting changed while a stop is
+  pending (instrument, preset, A4, locked string, chromatic) is only stored and never restarts the
+  microphone; a restart scheduled before a stop is dropped by it.
 - **Bounded DNS lookups for rhythm downloads** (#16363 review): at most 2 lookups at once for the whole
   window, across all dialogs and downloads (`MAX_RHYTHM_DNS_LOOKUPS`); a timed-out lookup keeps its place
   until its thread has ended; with no free place the download fails at once without a lookup.

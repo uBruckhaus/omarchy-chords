@@ -3025,8 +3025,20 @@ class ChordsModel(ChangeNotifier):
             self._tuner_mic_tail = False
             self._tuner_tail_handle = None
 
-    async def _restart_tuner(self) -> None:
-        expected = self._tuner_session_seq + 1
+    def _schedule_tuner_restart(self) -> None:
+        """A tuner setting changed: restart the listening tuner with it. Never while a stop is pending
+        (`tuner_stopping`: the user stopped it; the new value is only stored and used by the next
+        start), and a restart scheduled before a stop of the user's never reopens the microphone."""
+        if self.tuner_listening and not self.tuner_stopping and not self._disposed:
+            spawn(self._restart_tuner(self._tuner_session_seq))
+
+    async def _restart_tuner(self, seq: int | None = None) -> None:
+        if seq is None:
+            seq = self._tuner_session_seq
+        # a stop, start or other restart since it was scheduled wins; never during a pending stop
+        if self._disposed or self.tuner_stopping or seq != self._tuner_session_seq or not self.tuner_listening:
+            return
+        expected = seq + 1
         await self.stop_tuner()
         if self._disposed or self._tuner_session_seq != expected:
             return
@@ -3045,8 +3057,7 @@ class ChordsModel(ChangeNotifier):
         self._save_setting("tuner_instrument", parsed.id)
         self._save_setting("tuner_preset", self.tuner_preset.id)
         self.notify_listeners()
-        if self.tuner_listening:
-            spawn(self._restart_tuner())
+        self._schedule_tuner_restart()
 
     def set_tuner_preset(self, preset) -> None:
         if self.tuner_preset.id == preset.id:
@@ -3061,8 +3072,7 @@ class ChordsModel(ChangeNotifier):
         self._save_setting("tuner_instrument", preset.instrument.id)
         self._save_setting("tuner_preset", preset.id)
         self.notify_listeners()
-        if self.tuner_listening:
-            spawn(self._restart_tuner())
+        self._schedule_tuner_restart()
 
     def add_tuner_listener(self, cb) -> None:
         if cb not in self._tuner_listeners:
@@ -3089,8 +3099,7 @@ class ChordsModel(ChangeNotifier):
         self._tuner_stabilizer.reset()
         self._save_setting("tuner_a4_hz", clamped)
         self.notify_listeners()
-        if self.tuner_listening:
-            spawn(self._restart_tuner())
+        self._schedule_tuner_restart()
 
     def set_tuner_locked_string(self, index: int | None) -> None:
         nxt = index if (index is not None and 0 <= index < len(self.tuner_preset.strings)) else None
@@ -3103,8 +3112,8 @@ class ChordsModel(ChangeNotifier):
         if changed:
             self._tuner_stabilizer.reset()
             self.notify_listeners()
-            if was_chromatic and not self.tuner_chromatic and self.tuner_listening:
-                spawn(self._restart_tuner())
+            if was_chromatic and not self.tuner_chromatic:
+                self._schedule_tuner_restart()
 
     def set_tuner_chromatic(self, enabled: bool) -> None:
         val = bool(enabled)
@@ -3116,8 +3125,7 @@ class ChordsModel(ChangeNotifier):
         if changed:
             self._tuner_stabilizer.reset()
             self.notify_listeners()
-            if self.tuner_listening:
-                spawn(self._restart_tuner())
+            self._schedule_tuner_restart()
 
     def set_tuner_repeat_tone(self, repeat: bool) -> None:
         if self.tuner_repeat_tone == repeat:
@@ -3213,16 +3221,30 @@ class ChordsModel(ChangeNotifier):
             self._send_tuner_stop()
 
     def _send_tuner_stop(self):
-        """`tuner_stop` on a task of its own (when a start was sent since the last stop and the
-        engine runs), confirmed by `_confirm_tuner_stop`; the task, or None when there was nothing
-        to stop."""
+        """`tuner_stop` (when a start was sent since the last stop and the engine runs) through the one
+        confirmed stop (`_begin_tuner_stop`); its task, or None when there was nothing to stop."""
         if not self._tuner_mic_maybe_open:
             return None
         self._tuner_mic_maybe_open = False
-        eng = self._live_engine()
+        return self._begin_tuner_stop(self._live_engine())
+
+    def _begin_tuner_stop(self, eng):
+        """The one `tuner_stop` in flight (`_tuner_stop_task`, `_confirm_tuner_stop`): a stop already on
+        its way is joined, never a second request (an engine whose stop is pending would answer a
+        second one before the microphone is closed). None when there is no engine to stop."""
+        task = self._tuner_stop_task
+        if task is not None and not task.done():
+            return task
         if eng is None:
             return None
-        return spawn(self._confirm_tuner_stop(eng))
+        task = spawn(self._confirm_tuner_stop(eng))
+        self._tuner_stop_task = task
+
+        def _forget(t):
+            if self._tuner_stop_task is t:
+                self._tuner_stop_task = None
+        task.add_done_callback(_forget)
+        return task
 
     async def _confirm_tuner_stop(self, eng) -> None:
         """`tuner_stop` until the engine confirms the microphone is closed (it answers only then).
@@ -3267,14 +3289,13 @@ class ChordsModel(ChangeNotifier):
     async def stop_tuner(self) -> None:
         """Stops the microphone tuner. The tuner stays on (`tuner_listening`) and busy
         (`tuner_stopping`) until the engine confirmed the stop — or, when it does not, until the
-        engine process was ended: the window never says "off" while the microphone may be open. A
-        second stop while one is on its way waits for that one."""
+        engine process was ended: the window never says "off" while the microphone may be open. Every
+        stop joins the one `tuner_stop` in flight (also the one after a failed start)."""
         was_active = self.tuner_listening or self.tuner_busy or self._tuner_mic_maybe_open
         self._tuner_session_seq += 1
         if not was_active:
             return
-        task = self._tuner_stop_task
-        if task is None or task.done():
+        if not self.tuner_stopping:
             self._tuner_mic_maybe_open = False
             self.tuner_stopping = True
             self.tuner_busy = True
@@ -3282,27 +3303,28 @@ class ChordsModel(ChangeNotifier):
             self._tuner_stabilizer.reset()
             if not self._disposed:
                 self.notify_listeners()
-            task = spawn(self._run_tuner_stop(self._live_engine()))
-            self._tuner_stop_task = task
+        task = self._begin_tuner_stop(self._live_engine())
+        if task is None:
+            self._tuner_stop_done()
+            return
+        # the state clears when the confirmed stop ends, also when this caller is cancelled meanwhile
+        task.add_done_callback(lambda _t: self._tuner_stop_done())
         try:
             await asyncio.shield(task)
-        except Exception:  # noqa: BLE001 - _run_tuner_stop clears the state itself
+        except Exception:  # noqa: BLE001 - _confirm_tuner_stop ended the engine when it failed
             pass
 
-    async def _run_tuner_stop(self, eng) -> None:
-        try:
-            if eng is not None:
-                await self._confirm_tuner_stop(eng)
-        finally:
-            if self._tuner_stop_task is asyncio.current_task():
-                self._tuner_stop_task = None
-            self.tuner_stopping = False
-            self.tuner_listening = False
-            self.tuner_busy = False
-            self.tuner_event = None
-            self._tuner_stabilizer.reset()
-            if not self._disposed:
-                self.notify_listeners()
+    def _tuner_stop_done(self) -> None:
+        """The confirmed stop ended (or there was no engine): the tuner is off now. Once per stop."""
+        if not self.tuner_stopping:
+            return
+        self.tuner_stopping = False
+        self.tuner_listening = False
+        self.tuner_busy = False
+        self.tuner_event = None
+        self._tuner_stabilizer.reset()
+        if not self._disposed:
+            self.notify_listeners()
 
     async def toggle_tuner(self) -> None:
         if self.tuner_listening:

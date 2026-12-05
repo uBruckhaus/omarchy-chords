@@ -318,7 +318,8 @@ executable binaries.
   The engine answers `tuner_stop` only once the microphone is closed; until then the tuner stays on and
   busy in the window (`tuner_stopping`). A stop that fails or is not answered within 5 s ends the engine
   process (SIGKILL, `EngineClient.kill_process`), which closes the microphone, before the window shows the
-  tuner as off.
+  tuner as off. Every stop joins the one stop in flight; the engine answers a second `tuner_stop` only once
+  the microphone is closed; a tuner setting changed while a stop is pending is stored and never restarts it.
   The samples are only used for YIN pitch detection in memory (about every 45 ms a note, frequency and
   cents go to the window); nothing is recorded, saved or sent.
 - **Sound output** (engine process, `engine/tone.py`, `engine/rhythm.py`): reference tones and the rhythm

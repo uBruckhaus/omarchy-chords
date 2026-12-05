@@ -1143,10 +1143,13 @@ class Engine:
 
     def tuner_stop(self, rid) -> None:
         """``tuner_stop`` (idempotent): ``{"stopped": true}`` once the
-        microphone is closed, ``false`` when no tuner was running."""
+        microphone is closed, ``false`` when no tuner was running. A stop
+        while another one is still pending (the session holds the slot until
+        its microphone is closed) is answered with that one, by
+        :meth:`_end_tuner`, never early."""
         with self._tuner_lock:
             sess = self._tuner
-            if sess is not None and not sess.stopping:
+            if sess is not None:
                 sess.stopping = True
                 sess.ctl.put(("stop", rid))
                 return
