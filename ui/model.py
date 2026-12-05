@@ -505,7 +505,7 @@ class ChordsModel(ChangeNotifier):
     CURRENT_MELODY_VERSION = 11
     DEFAULT_STRUM = "D DU UDU"
     #: the tuner's error while a stop is not confirmed and the engine process not confirmed gone
-    TUNER_STOP_UNCONFIRMED = "Could not stop the microphone: the engine did not exit. Close Chords to release it."
+    TUNER_STOP_UNCONFIRMED = "Could not stop the microphone: the engine did not exit. Close Chords to end it."
     # Dart names (ui-sheet reads these spellings too)
     timeline_zooms = TIMELINE_ZOOMS
     live_window_seconds = LIVE_WINDOW_SECONDS
@@ -3168,11 +3168,11 @@ class ChordsModel(ChangeNotifier):
                     await self._tuner_stop_task
                 except Exception:  # noqa: BLE001
                     pass
-            if self._disposed or seq != self._tuner_session_seq:
+            if self._disposed or seq != self._tuner_session_seq or self._tuner_mic_stuck:
                 return
             if self.practice is not None:
                 await self.practice.pause()
-            if self._disposed or seq != self._tuner_session_seq:
+            if self._disposed or seq != self._tuner_session_seq or self._tuner_mic_stuck:
                 return
             self._tuner_mic_maybe_open = True
             min_hz, max_hz = core.tuner_detection_range(
@@ -3295,6 +3295,19 @@ class ChordsModel(ChangeNotifier):
         self._tuner_stabilizer.reset()
         self.tuner_error = tr(self.TUNER_STOP_UNCONFIRMED)
         self.notify_listeners()
+        # a toast on every page, a desktop notification while the window is hidden
+        self.notice(tr(self.TUNER_STOP_UNCONFIRMED))
+
+    @property
+    def tuner_mic_stuck(self) -> bool:
+        """A tuner stop was not confirmed and the engine not confirmed gone (`_end_engine_for_tuner`):
+        closing the window then quits the app (ui/app.py `hide_window`), which ends the engine."""
+        return self._tuner_mic_stuck
+
+    @property
+    def microphone_active(self) -> bool:
+        """The tuner listens, or its microphone may still be open: the bar icon shows it in use."""
+        return self.tuner_listening or self._tuner_mic_stuck
 
     def _tuner_mic_confirmed_closed(self) -> None:
         """A confirmed stop, the engine's own `TunerStoppedEvent`, or a reaped engine process: the
@@ -3356,7 +3369,8 @@ class ChordsModel(ChangeNotifier):
             await self.start_tuner()
 
     async def play_tuner_string(self, index: int, *, duration: float = 2.2) -> None:
-        if self._disposed or not (0 <= index < len(self.tuner_preset.strings)):
+        # not while a tuner stop is unconfirmed: that engine does not answer, and its error stays
+        if self._disposed or self._tuner_mic_stuck or not (0 <= index < len(self.tuner_preset.strings)):
             return
         s = self.tuner_preset.strings[index]
         hz = s.hz(a4_hz=float(self.tuner_a4_hz))

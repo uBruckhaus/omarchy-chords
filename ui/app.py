@@ -233,6 +233,11 @@ class ChordsApp(Gtk.Application):
             self.home.on_window_shown()
 
     def hide_window(self):
+        if self.model is not None and self.model.tuner_mic_stuck:
+            # a tuner stop was not confirmed and the engine did not exit: closing quits for real,
+            # do_shutdown -> model.dispose() -> dispose_sync ends the engine (TERM, then KILL)
+            self.quit_app()
+            return
         self._away = True
         self.save_size()
         self.home.reset_for_close()
@@ -586,6 +591,8 @@ class ChordsApp(Gtk.Application):
             "playing": bool((p and p.playing) or (m and getattr(m, "rhythm_playing", False))) and not force_stop,
             "busy": bool(m and m.busy) and not force_stop,
             "listening": bool(m and m.job and m.job.listening) and not force_stop,
+            # the tuner's microphone is open, or may still be (a stop the engine did not confirm)
+            "microphone": bool(m and m.microphone_active) and not force_stop,
             # shown in the bar icon's tooltip, a shell text item whose format the plugin cannot set:
             # no markup (a title from a file name, tag or YouTube could carry `<img src=…>`), no control
             # characters, capped

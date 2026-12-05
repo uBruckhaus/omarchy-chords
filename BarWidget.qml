@@ -31,6 +31,7 @@ BarWidget {
 
   property bool playing: false
   property bool listening: false
+  property bool microphone: false
   property bool busy: false
   property string title: ""
   // the window's process from the status file, and whether /proc still has it
@@ -48,6 +49,7 @@ BarWidget {
       const on = data.running === true
       root.playing = on && data.playing === true
       root.listening = on && data.listening === true
+      root.microphone = on && data.microphone === true
       root.busy = on && data.busy === true
       // the tooltip is shell text (rich text possible): no markup characters, no control characters
       root.title = typeof data.title === "string"
@@ -64,6 +66,7 @@ BarWidget {
     } catch (e) {
       root.playing = false
       root.listening = false
+      root.microphone = false
       root.busy = false
       root.title = ""
       root.statusPid = ""
@@ -147,10 +150,12 @@ BarWidget {
     bar: root.bar
     // U+F0771: md-guitar-acoustic.
     text: "\u{F0771}"
-    // green while it plays or records, the accent while an import finds the chords
-    active: root.live && (root.playing || root.listening || root.busy)
-    activeColor: root.playing || root.listening ? root.green : Commons.Color.accent
+    // green while it plays, records or the tuner's microphone is open, the accent while an import
+    // finds the chords
+    active: root.live && (root.playing || root.listening || root.microphone || root.busy)
+    activeColor: root.playing || root.listening || root.microphone ? root.green : Commons.Color.accent
     tooltipText: !root.live ? root.t("tip")
+                 : root.microphone ? root.t("microphone")
                  : root.listening ? root.t("listening")
                  : root.playing ? root.t("playing", [root.title])
                  : root.busy ? root.t("busy")

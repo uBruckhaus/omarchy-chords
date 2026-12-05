@@ -22,28 +22,28 @@ function resolve(setting, systemCode) {
 var STRINGS = {
   en: { tip: "Chords: open or close · right click: practise the last song · middle click: settings",
         playing: "Chords: playing {0}", listening: "Chords: listening to the desktop’s sound",
-        busy: "Chords: finding the chords…" },
+        busy: "Chords: finding the chords…", microphone: "Chords: the microphone is on" },
   de: { tip: "Chords: öffnen oder schließen · Rechtsklick: den letzten Song üben · Mittelklick: Einstellungen",
         playing: "Chords: spielt {0}", listening: "Chords: hört den Ton des Desktops",
-        busy: "Chords: sucht die Akkorde…" },
+        busy: "Chords: sucht die Akkorde…", microphone: "Chords: das Mikrofon ist an" },
   fr: { tip: "Chords : ouvrir ou fermer · clic droit : travailler le dernier morceau · clic du milieu : réglages",
         playing: "Chords : lecture de {0}", listening: "Chords : écoute le son du bureau",
-        busy: "Chords : recherche des accords…" },
+        busy: "Chords : recherche des accords…", microphone: "Chords : le microphone est activé" },
   es: { tip: "Chords: abrir o cerrar · clic derecho: practicar la última canción · clic central: ajustes",
         playing: "Chords: reproduciendo {0}", listening: "Chords: escuchando el sonido del escritorio",
-        busy: "Chords: buscando los acordes…" },
+        busy: "Chords: buscando los acordes…", microphone: "Chords: el micrófono está activado" },
   it: { tip: "Chords: apri o chiudi · clic destro: esercitati sull’ultimo brano · clic centrale: impostazioni",
         playing: "Chords: in riproduzione {0}", listening: "Chords: ascolta l’audio del desktop",
-        busy: "Chords: cerca gli accordi…" },
+        busy: "Chords: cerca gli accordi…", microphone: "Chords: il microfono è attivo" },
   pt: { tip: "Chords: abrir ou fechar · clique direito: praticar a última música · clique do meio: definições",
         playing: "Chords: a tocar {0}", listening: "Chords: a ouvir o som do ambiente de trabalho",
-        busy: "Chords: a procurar os acordes…" },
+        busy: "Chords: a procurar os acordes…", microphone: "Chords: o microfone está ligado" },
   nl: { tip: "Chords: openen of sluiten · rechtsklik: het laatste nummer oefenen · middelklik: instellingen",
         playing: "Chords: speelt {0}", listening: "Chords: luistert naar het geluid van de desktop",
-        busy: "Chords: zoekt de akkoorden…" },
+        busy: "Chords: zoekt de akkoorden…", microphone: "Chords: de microfoon staat aan" },
   pl: { tip: "Chords: otwórz lub zamknij · prawy klik: ćwicz ostatni utwór · środkowy klik: ustawienia",
         playing: "Chords: odtwarza {0}", listening: "Chords: słucha dźwięku pulpitu",
-        busy: "Chords: szuka akordów…" }
+        busy: "Chords: szuka akordów…", microphone: "Chords: mikrofon jest włączony" }
 }
 
 function tr(lang, key, args) {

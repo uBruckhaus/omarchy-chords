@@ -221,7 +221,7 @@ class StatusTitleTest(unittest.TestCase):
             try:
                 song = types.SimpleNamespace(title='Song <img src="http://example.invalid/t.png"> & Co\r\n\x1b[31m'
                                                    + "x" * 400)
-                model = types.SimpleNamespace(practice=None, busy=False, job=None, current=song)
+                model = types.SimpleNamespace(practice=None, busy=False, job=None, current=song, microphone_active=False)
                 fake = types.SimpleNamespace(offscreen=False, model=model, window=None, _status=None,
                                              _watch_practice=lambda: None)
                 ChordsApp.write_status(fake)

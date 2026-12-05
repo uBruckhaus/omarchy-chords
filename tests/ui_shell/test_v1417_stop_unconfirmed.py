@@ -11,7 +11,7 @@ import unittest
 
 from tests.ui_shell.helpers import FakeEngine, TempHome, make_services
 
-STUCK = "Could not stop the microphone: the engine did not exit. Close Chords to release it."
+STUCK = "Could not stop the microphone: the engine did not exit. Close Chords to end it."
 
 
 def _run(coro):
@@ -82,6 +82,9 @@ class UnconfirmedStopTests(unittest.TestCase):
         self.assertIs(m._engine, eng)                      # the engine is not dropped
         self.assertNotIn("dispose", [c for c, _p in eng.calls])
         self.assertFalse(any("audio engine stopped" in n.text for n in self.notices))
+        self.assertTrue(m.tuner_mic_stuck)
+        # a toast on every page (and a desktop notification while the window is hidden)
+        self.assertEqual([n.text for n in self.notices].count(STUCK), 1)
 
     def stop_unconfirmed(self, eng):
         async def go():
@@ -188,6 +191,42 @@ class UnconfirmedStopTests(unittest.TestCase):
             m.dispose()
         _run(go())
 
+    def test_start_rechecks_after_waiting_for_a_stop_that_ends_unconfirmed(self):
+        """agy r1 Low: a stop in flight that ends unconfirmed while start_tuner() waits for it."""
+        async def go():
+            eng = StuckEngine()
+            m = self.model(eng)
+            gate = asyncio.Event()
+
+            async def pending_stop():
+                await gate.wait()
+                m._end_engine_for_tuner(eng)
+            m._tuner_stop_task = asyncio.ensure_future(pending_stop())
+            start = asyncio.ensure_future(m.start_tuner())
+            await _spin()
+            gate.set()
+            await asyncio.wait_for(start, 2)
+            self.assertNotIn("tuner_start", [c for c, _p in eng.calls])
+            self.assertTrue(m.tuner_listening)
+            self.assertFalse(m.tuner_busy)
+            self.assertEqual(m.tuner_error, STUCK)
+            m.dispose()
+        _run(go())
+
+    def test_a_reference_tone_while_stuck_keeps_the_error(self):
+        """agy r1 Low: a reference tone never wipes the stuck error (and is not sent to that engine)."""
+        async def go():
+            eng = StuckEngine()
+            m = self.model(eng)
+            await m.start_tuner()
+            await m.stop_tuner()
+            await m.play_tuner_string(0)
+            self.assertEqual(m.tuner_error, STUCK)
+            self.assertNotIn("play_tone", [c for c, _p in eng.calls])
+            self.assertTrue(m.tuner_listening)
+            m.dispose()
+        _run(go())
+
     def test_stuck_message_is_translated_in_every_language(self):
         import json
         from pathlib import Path
@@ -196,6 +235,75 @@ class UnconfirmedStopTests(unittest.TestCase):
             catalog = json.loads((root / f"{code}.json").read_text(encoding="utf-8"))
             self.assertIn(STUCK, catalog, code)
             self.assertNotEqual(catalog[STUCK], STUCK, code)
+
+
+class AppWiringTests(unittest.TestCase):
+    """ui/app.py (GTK, so read as source, never imported): while the stop is unconfirmed, every
+    close (window close, Ctrl+W, Esc, the bar icon) quits the app for real, so `dispose_sync` ends the
+    engine, and the bar status shows the microphone as in use."""
+
+    @staticmethod
+    def function_source(name):
+        import ast
+        from pathlib import Path
+        path = Path(__file__).resolve().parents[2] / "ui" / "app.py"
+        text = path.read_text(encoding="utf-8")
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.FunctionDef) and node.name == name:
+                return ast.get_source_segment(text, node)
+        raise AssertionError(name)
+
+    def test_hide_window_quits_while_stuck(self):
+        src = self.function_source("hide_window")
+        self.assertIn("tuner_mic_stuck", src)
+        self.assertIn("self.quit_app()", src)
+        # before the window is hidden or the pages are reset
+        self.assertLess(src.index("tuner_mic_stuck"), src.index("reset_for_close"))
+
+    def test_status_shows_the_microphone(self):
+        src = self.function_source("write_status")
+        self.assertIn('"microphone": bool(m and m.microphone_active)', src)
+
+    def test_bar_icon_shows_the_microphone_in_every_language(self):
+        import re
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[2]
+        bar = (root / "BarWidget.qml").read_text(encoding="utf-8")
+        self.assertIn("root.microphone = on && data.microphone === true", bar)
+        self.assertIn('root.microphone ? root.t("microphone")', bar)
+        self.assertRegex(bar, r"active: root\.live && \(.*root\.microphone")
+        js = (root / "I18n.js").read_text(encoding="utf-8")
+        for code in ("en", "de", "fr", "es", "it", "pt", "nl", "pl"):
+            table = re.search(r"\n  %s: \{(.*?)\" \}" % code, js, re.S)
+            self.assertIsNotNone(table, code)
+            self.assertIn("microphone: ", table.group(1), code)
+
+    def test_quit_disposes_the_engine(self):
+        self.assertIn("self.model.dispose()", self.function_source("do_shutdown"))
+
+
+class MicrophoneActiveTests(unittest.TestCase):
+    def setUp(self):
+        self.home = TempHome().__enter__()
+        from chords import i18n
+        i18n.configure_language("en")
+
+    def tearDown(self):
+        self.home.__exit__(None, None, None)
+
+    def test_microphone_active_while_listening_or_stuck(self):
+        async def go():
+            from ui.model import ChordsModel
+            eng = StuckEngine()
+            m = ChordsModel(make_services(eng))
+            m.on_open_page = lambda _p: None
+            self.assertFalse(m.microphone_active)
+            await m.start_tuner()
+            self.assertTrue(m.microphone_active)
+            await m.stop_tuner()
+            self.assertTrue(m.microphone_active)          # stuck: still in use
+            m.dispose()
+        _run(go())
 
 
 class KillProcessConfirmationTests(unittest.TestCase):

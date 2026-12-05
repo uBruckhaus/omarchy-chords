@@ -319,8 +319,10 @@ executable binaries.
   busy in the window (`tuner_stopping`). A stop that fails or is not answered within 5 s ends the engine
   process (SIGKILL, `EngineClient.kill_process`), which closes the microphone, before the window shows the
   tuner as off. Only a reaped process counts: if the kill is not confirmed within 2 s, the tuner stays on
-  with "Could not stop the microphone: the engine did not exit. Close Chords to release it." and no new
-  start goes out until a stop is confirmed or the process has really exited. Every stop joins the one stop in flight; the engine answers a second `tuner_stop` only once
+  with "Could not stop the microphone: the engine did not exit. Close Chords to end it." (also a notice,
+  and a desktop notification while the window is hidden; the bar icon shows "the microphone is on"), no
+  new start goes out until a stop is confirmed or the process has really exited, and closing the window
+  (close button, Ctrl+W, Esc, the bar icon) quits Chords for real, which ends the engine. Every stop joins the one stop in flight; the engine answers a second `tuner_stop` only once
   the microphone is closed; a tuner setting changed while a stop is pending is stored and never restarts it.
   The samples are only used for YIN pitch detection in memory (about every 45 ms a note, frequency and
   cents go to the window); nothing is recorded, saved or sent.

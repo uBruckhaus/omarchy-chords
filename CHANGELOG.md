@@ -9,7 +9,7 @@
   `EngineClient.kill_process()` returns True only for a reaped process (False if it did not end within 2 s,
   and after `dispose_sync`). Anything else (False, an error, an engine without `kill_process`) keeps the
   engine, synthesizes nothing, and keeps `tuner_listening` on with the new error "Could not stop the
-  microphone: the engine did not exit. Close Chords to release it." (`_tuner_mic_stuck`). Meanwhile
+  microphone: the engine did not exit. Close Chords to end it." (`_tuner_mic_stuck`). Meanwhile
   `start_tuner()` and tuner-setting restarts send nothing; a failed start whose stop is unconfirmed shows
   the tuner on too. It clears only on a confirmed `tuner_stop` (pressing Stop again), the engine's own
   `TunerStoppedEvent`, or the real `EngineExitedEvent` from `EngineClient._on_exit` after the reader thread
@@ -18,6 +18,14 @@
   stop times out and whose kill returns False/None, raises, or is missing).
   `translations/*.json` are regenerated from Maprisma Chords 1.7.15's catalogs (`05cab0c`), which carry the
   same text with "Maprisma Chords" (kept as the generator keeps every original key).
+- **Never silent, and closing ends it** (agy r1): the error is also a notice (a toast on every page, a
+  desktop notification while the window is hidden). `write_status()` reports `"microphone": true` while the
+  tuner listens or its stop is unconfirmed (`ChordsModel.microphone_active`), and the bar icon is green with
+  "Chords: the microphone is on" (8 languages in `I18n.js`). While unconfirmed (`tuner_mic_stuck`),
+  `ChordsApp.hide_window()`, which every close goes through (close button, Ctrl+W, Esc, the bar icon),
+  calls `quit_app()` instead: `do_shutdown` → `model.dispose()` → `EngineClient.dispose_sync` (quit, TERM,
+  KILL), so "Close Chords to end it" is true. `start_tuner()` checks again after waiting for a stop in
+  flight and for the practice pause; a reference tone is not sent while stuck and never clears the error.
 - **Copilot's helper note is translated**: the vendored `plugin_ai.py` (`9dfab9c`) describes GitHub Copilot as
   "Shell, file reads and writes, web, memory and its GitHub MCP server denied." (its argv also has
   `--deny-tool=read --disable-builtin-mcps`); Settings › AI and the Ask AI page showed that sentence in
