@@ -172,6 +172,7 @@
   "Could not save the setting.": "Não foi possível guardar a definição.",
   "Could not start rhythm playback.": "Não foi possível iniciar a reprodução do ritmo.",
   "Could not start the microphone tuner.": "Não foi possível iniciar o afinador de microfone.",
+  "Could not stop the microphone: the engine did not exit. Close Chords to release it.": "Não foi possível parar o microfone: o motor não terminou. Feche o Chords para o libertar.",
   "Could not update audio channels.": "Não foi possível atualizar os canais de áudio.",
   "Couldn’t reach YouTube. Check your connection and try again.": "Não foi possível aceder ao YouTube. Verifica a tua ligação e tenta novamente.",
   "Count one bar in before playing": "Contar um compasso antes de tocar",

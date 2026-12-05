@@ -2,6 +2,20 @@
 
 ## 1.4.17 (2026-12-05)
 
+- **The tuner never says "off" while the microphone may be open** (#16363 review on `9937d34`): when the
+  engine neither confirms `tuner_stop` nor is confirmed gone after the kill, the window used to dispose the
+  client, synthesize `EngineExitedEvent(-9)` and clear the microphone indicator. Now
+  `ChordsModel._end_engine_for_tuner()` accepts only `kill_process() is True` (the process was reaped);
+  `EngineClient.kill_process()` returns True only for a reaped process (False if it did not end within 2 s,
+  and after `dispose_sync`). Anything else (False, an error, an engine without `kill_process`) keeps the
+  engine, synthesizes nothing, and keeps `tuner_listening` on with the new error "Could not stop the
+  microphone: the engine did not exit. Close Chords to release it." (`_tuner_mic_stuck`). Meanwhile
+  `start_tuner()` and tuner-setting restarts send nothing; a failed start whose stop is unconfirmed shows
+  the tuner on too. It clears only on a confirmed `tuner_stop` (pressing Stop again), the engine's own
+  `TunerStoppedEvent`, or the real `EngineExitedEvent` from `EngineClient._on_exit` after the reader thread
+  reaped the process. The new string is in all 8 languages (`tools/plugin_strings.json` →
+  `tools/gen_translations.py`). Tests: `tests/ui_shell/test_v1417_stop_unconfirmed.py` (fake engines whose
+  stop times out and whose kill returns False/None, raises, or is missing).
 - **Copilot's helper note is translated**: the vendored `plugin_ai.py` (`9dfab9c`) describes GitHub Copilot as
   "Shell, file reads and writes, web, memory and its GitHub MCP server denied." (its argv also has
   `--deny-tool=read --disable-builtin-mcps`); Settings › AI and the Ask AI page showed that sentence in

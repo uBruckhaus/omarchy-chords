@@ -1004,11 +1004,12 @@ class EngineClient:
         """Ends the running engine process at once (SIGKILL, then waits up to `wait` seconds for it)
         without disposing the client: whatever it held open (the microphone, the sound output) closes
         with it; `_on_exit` then fails its pending requests and sends `EngineExitedEvent`, and the next
-        request starts a new engine. For a stop the engine did not confirm. True when no engine
-        process runs any more."""
+        request starts a new engine. For a stop the engine did not confirm. True only when the
+        process was reaped (its exit status is known) or no process was started; False when it did
+        not end in time, and after `dispose_sync` (which drops the process before it may have ended)."""
         proc = self._proc
         if proc is None:
-            return True
+            return not self._disposed
         try:
             proc.kill()
         except OSError:

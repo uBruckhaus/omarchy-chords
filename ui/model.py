@@ -504,6 +504,8 @@ class ChordsModel(ChangeNotifier):
     # Current melody classifier version (MELODY_CLASSIFIER_VERSION in engine/analysis/melody).
     CURRENT_MELODY_VERSION = 11
     DEFAULT_STRUM = "D DU UDU"
+    #: the tuner's error while a stop is not confirmed and the engine process not confirmed gone
+    TUNER_STOP_UNCONFIRMED = "Could not stop the microphone: the engine did not exit. Close Chords to release it."
     # Dart names (ui-sheet reads these spellings too)
     timeline_zooms = TIMELINE_ZOOMS
     live_window_seconds = LIVE_WINDOW_SECONDS
@@ -549,6 +551,10 @@ class ChordsModel(ChangeNotifier):
         #: a `tuner_start` was sent and no `tuner_stop` since: the microphone may be open in the engine
         #: (also after a start that timed out or failed on our side), so a stop must reach the engine
         self._tuner_mic_maybe_open = False
+        #: a `tuner_stop` was not confirmed and the engine process was not confirmed gone: the
+        #: microphone may still be open, so the tuner stays on (with `TUNER_STOP_UNCONFIRMED`) and no
+        #: new start goes out until a stop is confirmed, the engine closes it, or the process exits
+        self._tuner_mic_stuck = False
         self._tuner_stop_task = None
         self._tuner_listeners: list = []
         self.timeline_split = s.get("timeline_split") is True
@@ -1239,6 +1245,7 @@ class ChordsModel(ChangeNotifier):
                 self._notify_tuner()
         elif kind == "TunerStoppedEvent":
             self._tuner_mic_maybe_open = False      # the engine closed the microphone itself
+            self._tuner_mic_confirmed_closed()
             if self.tuner_listening:
                 self.tuner_listening = False
                 self.tuner_event = None
@@ -1260,9 +1267,11 @@ class ChordsModel(ChangeNotifier):
                 p.notify_listeners()
             self.notice(text)
         elif kind == "EngineExitedEvent":
-            # nothing to tell the engine: it is gone (a request would start a new one)
+            # nothing to tell the engine: it is gone (a request would start a new one); sent only by
+            # `EngineClient._on_exit` once the process was reaped, never synthesized here
             self._loaded = None
             self._tuner_mic_maybe_open = False
+            self._tuner_mic_confirmed_closed()
             if self.practice is not None:
                 self.practice.engine_position(self.practice.position.value, False)
             if self.tuner_listening or self.tuner_playing_string is not None:
@@ -3029,7 +3038,7 @@ class ChordsModel(ChangeNotifier):
         """A tuner setting changed: restart the listening tuner with it. Never while a stop is pending
         (`tuner_stopping`: the user stopped it; the new value is only stored and used by the next
         start), and a restart scheduled before a stop of the user's never reopens the microphone."""
-        if self.tuner_listening and not self.tuner_stopping and not self._disposed:
+        if self.tuner_listening and not self.tuner_stopping and not self._tuner_mic_stuck and not self._disposed:
             spawn(self._restart_tuner(self._tuner_session_seq))
 
     async def _restart_tuner(self, seq: int | None = None) -> None:
@@ -3146,7 +3155,7 @@ class ChordsModel(ChangeNotifier):
         self.notify_listeners()
 
     async def start_tuner(self) -> None:
-        if self.tuner_listening or self.tuner_busy or self._disposed:
+        if self.tuner_listening or self.tuner_busy or self._tuner_mic_stuck or self._disposed:
             return
         self._tuner_session_seq += 1
         seq = self._tuner_session_seq
@@ -3185,7 +3194,7 @@ class ChordsModel(ChangeNotifier):
             # confirmation while this start still counts as busy — but a stale start never stops a
             # newer session that is starting or listening
             await self._stop_after_failed_start(seq)
-            if self._disposed or seq != self._tuner_session_seq:
+            if self._disposed or seq != self._tuner_session_seq or self._tuner_mic_stuck:
                 return
             self.tuner_listening = False
             if e.code == "no_audio_device":
@@ -3196,7 +3205,7 @@ class ChordsModel(ChangeNotifier):
                 self.tuner_error = e.message or tr("Could not start the microphone tuner.")
         except Exception:  # noqa: BLE001
             await self._stop_after_failed_start(seq)
-            if self._disposed or seq != self._tuner_session_seq:
+            if self._disposed or seq != self._tuner_session_seq or self._tuner_mic_stuck:
                 return
             self.tuner_listening = False
             self.tuner_error = tr("Could not start the microphone tuner.")
@@ -3257,34 +3266,43 @@ class ChordsModel(ChangeNotifier):
             raise
         except Exception:  # noqa: BLE001 - not confirmed: the engine goes, the microphone with it
             self._end_engine_for_tuner(eng)
+        else:
+            self._tuner_mic_confirmed_closed()      # the engine confirmed: the microphone is closed
 
     def _end_engine_for_tuner(self, eng) -> None:
-        """Ends `eng`'s process at once (`EngineClient.kill_process`); a stand-in without it, or a
-        process that would not end, is disposed and dropped (the next request starts a new engine)
-        and the window is told the engine is gone."""
+        """Ends `eng`'s process at once (`EngineClient.kill_process`). Only a kill that returns True
+        (the process was reaped) counts: then the microphone closed with it and the state may clear
+        (`EngineClient._on_exit` sends the real `EngineExitedEvent`). Anything else (False, an error,
+        a stand-in without `kill_process`) is not a confirmation: no exit is synthesized, the engine
+        is kept, and the tuner stays on with `TUNER_STOP_UNCONFIRMED` (`_tuner_mic_stuck`), so the
+        window never says "off" while the microphone may be open, and no new start goes out."""
         killed = False
         kill = getattr(eng, "kill_process", None)
         if callable(kill):
             try:
-                killed = kill() is not False
-            except Exception as e:  # noqa: BLE001 - disposing follows
+                killed = kill() is True
+            except Exception as e:  # noqa: BLE001 - not confirmed
                 print(f"chords: ending the engine for the tuner: {e!r}", file=sys.stderr)
-        if not killed:
-            dispose = getattr(eng, "dispose_sync", None)
-            if callable(dispose):
-                try:
-                    dispose()
-                except Exception as e:  # noqa: BLE001
-                    print(f"chords: disposing the engine for the tuner: {e!r}", file=sys.stderr)
-            if self._engine is eng:
-                if self._engine_events is not None:
-                    self._engine_events()
-                    self._engine_events = None
-                self._engine = None
-                if not self._disposed:
-                    self._engine_event(core.EngineExitedEvent(-9))
-        if not self._disposed:
+        if self._disposed:
+            return
+        if killed:
+            self._tuner_mic_confirmed_closed()
             self.notice(tr("The audio engine stopped."))
+            return
+        self._tuner_mic_stuck = True
+        self.tuner_listening = True
+        self.tuner_event = None
+        self._tuner_stabilizer.reset()
+        self.tuner_error = tr(self.TUNER_STOP_UNCONFIRMED)
+        self.notify_listeners()
+
+    def _tuner_mic_confirmed_closed(self) -> None:
+        """A confirmed stop, the engine's own `TunerStoppedEvent`, or a reaped engine process: the
+        microphone is closed, an unconfirmed stop (`_tuner_mic_stuck`) and its error are over."""
+        if self._tuner_mic_stuck:
+            self._tuner_mic_stuck = False
+            if self.tuner_error == tr(self.TUNER_STOP_UNCONFIRMED):
+                self.tuner_error = None
 
     async def stop_tuner(self) -> None:
         """Stops the microphone tuner. The tuner stays on (`tuner_listening`) and busy
@@ -3319,10 +3337,15 @@ class ChordsModel(ChangeNotifier):
         if not self.tuner_stopping:
             return
         self.tuner_stopping = False
-        self.tuner_listening = False
         self.tuner_busy = False
         self.tuner_event = None
         self._tuner_stabilizer.reset()
+        if self._tuner_mic_stuck:
+            # not confirmed (`_end_engine_for_tuner`): the microphone may be open, the tuner stays on
+            self.tuner_listening = True
+            self.tuner_error = tr(self.TUNER_STOP_UNCONFIRMED)
+        else:
+            self.tuner_listening = False
         if not self._disposed:
             self.notify_listeners()
 

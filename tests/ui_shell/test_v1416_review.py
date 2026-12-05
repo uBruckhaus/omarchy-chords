@@ -107,7 +107,9 @@ class TunerStopTests(unittest.TestCase):
             m.dispose()
         _run(go())
 
-    def test_a_failed_stop_without_kill_disposes_and_drops_the_engine(self):
+    def test_a_failed_stop_without_kill_keeps_the_tuner_on(self):
+        """1.4.17 (#16363 review): nothing confirmed the engine ended, so no exit is synthesized and
+        the tuner stays on (tests/ui_shell/test_v1417_stop_unconfirmed.py has the details)."""
         from chords.engine import EngineError
 
         async def go():
@@ -116,9 +118,9 @@ class TunerStopTests(unittest.TestCase):
             m = self.model(eng)
             await m.start_tuner()
             await m.stop_tuner()
-            self.assertIn("dispose", [c for c, _p in eng.calls])
-            self.assertIsNone(m._engine)                      # the next request makes a new engine
-            self.assertFalse(m.tuner_listening)
+            self.assertNotIn("dispose", [c for c, _p in eng.calls])
+            self.assertIs(m._engine, eng)
+            self.assertTrue(m.tuner_listening)
             m.dispose()
         _run(go())
 
