@@ -303,5 +303,108 @@ class BarCheckTests(unittest.TestCase):
         self.assertEqual(qml.count("Timer {"), 1)
 
 
+class ShutdownOrderTests(unittest.TestCase):
+    """agy r1 Medium: a signal or a kill during the blocking `dispose_sync` must not leave the bar plain
+    while the engine lives: the running engine is in the status before anything blocks or resets the
+    signals, and the signals are ignored for the rest of the shutdown."""
+
+    def test_the_running_engine_is_reported_by_the_client(self):
+        from ui.core_bridge import EngineClient
+        c = EngineClient(["/nonexistent-chords-engine"])
+        self.assertIsNone(c.process_identity())
+        c._proc = _Proc(reaped=False)
+        self.assertEqual(c.process_identity(), (os.getpid(), _starttime(os.getpid())))
+        c._proc.returncode = 0                        # exited and reaped
+        self.assertIsNone(c.process_identity())
+        c._proc = _Proc(reaped=False)
+        c._proc.pid = DEAD_PID
+        self.assertIsNone(c.process_identity())
+
+    def test_the_model_passes_it_on(self):
+        from ui.model import ChordsModel
+
+        class Running(FakeEngine):
+            def process_identity(self):
+                return (4242, "123")
+        with TempHome():
+            m = ChordsModel(make_services(Running()))
+            self.assertIsNone(m.engine_process())     # no engine made yet
+            m.engine  # noqa: B018
+            self.assertEqual(m.engine_process(), (4242, "123"))
+            m.dispose()
+            m2 = ChordsModel(make_services(FakeEngine()))
+            m2.engine  # noqa: B018
+            self.assertIsNone(m2.engine_process())    # a stand-in without it
+            m2.dispose()
+
+    def test_shutdown_reports_the_engine_first_and_ignores_signals(self):
+        src = AppWiringTests.function_source("do_shutdown")
+        first = src.index("self.write_status(engine_left=self.model.engine_process())")
+        for later in ("self.save_size()", "GLib.source_remove(source)", "self.model.dispose()"):
+            self.assertLess(first, src.index(later), later)
+        ignore = src.index("signal.signal(sig, signal.SIG_IGN)")
+        self.assertLess(src.rindex("GLib.source_remove(source)"), ignore)
+        self.assertLess(ignore, src.index("self.home.dispose_pages()"))
+        self.assertLess(ignore, src.index("self.model.dispose()"))
+        for name in ("SIGUSR1", "SIGTERM", "SIGINT", "SIGHUP"):
+            self.assertIn(f"signal.{name}", src[src.rindex("GLib.source_remove(source)"):ignore])
+
+
+class LowTests(unittest.TestCase):
+    """agy r1 Lows: /proc reads are ASCII, bounded and never raise; the carried status file must be ours."""
+
+    def test_process_starttime_survives_a_non_utf8_name(self):
+        import pidfile
+        # a process may only rename itself: this test process, renamed back afterwards
+        comm = Path("/proc/self/comm")
+        name = comm.read_bytes().rstrip(b"\n")
+        expected = _starttime(os.getpid())
+        try:
+            comm.write_bytes(b"\xff\xfe x)")
+            self.assertIn(b"\xff", Path(f"/proc/{os.getpid()}/stat").read_bytes())
+            self.assertEqual(pidfile.process_starttime(os.getpid()), expected)
+        finally:
+            comm.write_bytes(name)
+
+    def test_process_starttime_never_raises(self):
+        import pidfile
+        from unittest import mock
+        for error in (ValueError("x"), UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"), MemoryError()):
+            with mock.patch("builtins.open", side_effect=error):
+                self.assertEqual(pidfile.process_starttime(os.getpid()), "")
+
+    def test_process_starttime_reads_a_bounded_ascii_text(self):
+        src = (ROOT / "pidfile.py").read_text(encoding="utf-8")
+        body = src[src.index("def process_starttime"):src.index("\ndef ", src.index("def process_starttime") + 1)]
+        self.assertIn('encoding="ascii", errors="replace"', body)
+        self.assertIn(".read(4096)", body)
+
+    def carried(self, content, **patch):
+        import pidfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "chords-status.json"
+            path.write_text(content, encoding="utf-8")
+            if not patch:
+                return pidfile.carried_left_engine(path)
+            real = os.stat(path)
+            fake = os.stat_result((real.st_mode, real.st_ino, real.st_dev, real.st_nlink, patch["uid"],
+                                   real.st_gid, real.st_size, 0, 0, 0))
+            with mock.patch("pidfile.os.fstat", return_value=fake):
+                return pidfile.carried_left_engine(path)
+
+    def test_a_status_file_of_another_user_is_ignored(self):
+        import pidfile
+        live = json.dumps({"left_engine": pidfile.left_engine_entry(os.getpid(), _starttime(os.getpid()))})
+        self.assertIsNotNone(self.carried(live))
+        self.assertIsNone(self.carried(live, uid=os.getuid() + 1))
+
+    def test_deeply_nested_json_is_ignored(self):
+        from unittest import mock
+        for error in (RecursionError(), ValueError("x")):
+            with mock.patch("pidfile.json.loads", side_effect=error):
+                self.assertIsNone(self.carried("[[1]]"))
+
+
 if __name__ == "__main__":
     unittest.main()

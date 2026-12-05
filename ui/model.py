@@ -1198,6 +1198,17 @@ class ChordsModel(ChangeNotifier):
         self._engine_events = made.events.listen(self._engine_event)
         return made
 
+    def engine_process(self) -> tuple[int, str] | None:
+        """The engine process that runs now as (pid, start time), else None (`EngineClient.process_identity`)."""
+        identity = getattr(self._engine, "process_identity", None)
+        if not callable(identity):
+            return None
+        try:
+            found = identity()
+        except Exception:  # noqa: BLE001
+            return None
+        return found if isinstance(found, tuple) else None
+
     def _live_engine(self):
         """The engine when its process runs, else None. Stops, cancels and pauses use this: the
         ``engine`` property would start a new engine process just to stop something in it."""

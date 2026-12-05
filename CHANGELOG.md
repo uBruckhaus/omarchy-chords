@@ -16,6 +16,15 @@
   status it writes carries that `left_engine` while `/proc/<pid>/stat` still has that start time
   (`pidfile.alive_left_engine`); once the process is gone or its pid belongs to another process, it is
   dropped. When this window's own engine is left at its end, that entry replaces the carried one.
+- **No gap while the window ends** (agy r1): `do_shutdown()` first writes the engine that runs now as
+  `left_engine` (`ChordsModel.engine_process()` → `EngineClient.process_identity()`), before anything blocks
+  or resets the signals; the final status drops it only once `dispose_sync` reaped the engine. Removing
+  GLib's signal sources puts SIGUSR1/TERM/INT/HUP back to their default (end the process), so they are
+  set to `SIG_IGN` right after for the rest of the shutdown: a bar click or a second TERM cannot end it
+  halfway, and a kill at any point leaves the bar green while the engine lives.
+  `pidfile.process_starttime()` reads at most 4096 bytes as ASCII (`errors="replace"`: a process name
+  may hold any bytes) and never raises; `carried_left_engine()` takes only a status file of this user
+  (`st_uid`) and ignores JSON that raises `RecursionError`.
 - **BarWidget.qml** checks `left_engine` with a second `/proc/<pid>/stat` read (`leftProcFile`,
   `readLeftProc`) on the same 15 s timer and status-file watch, no new process: the icon is green with "the
   microphone is on" while that process lives with that start time, also after the window ended, and the

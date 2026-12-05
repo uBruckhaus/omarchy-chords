@@ -1021,6 +1021,16 @@ class EngineClient:
         except subprocess.TimeoutExpired:
             return False
 
+    def process_identity(self) -> tuple[int, str] | None:
+        """The running engine process as (pid, start time from /proc/<pid>/stat field 22), or None when
+        there is none (never started, or it exited and was reaped). For the bar status written before
+        a shutdown that may block (ui/app.py `do_shutdown`)."""
+        proc = self._proc
+        if proc is None or proc.poll() is not None:
+            return None
+        start = _process_starttime(proc.pid)
+        return (proc.pid, start) if start else None
+
     async def dispose(self):
         self.dispose_sync()
 

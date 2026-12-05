@@ -148,6 +148,14 @@ class ChordsApp(Gtk.Application):
             self._signal_sources.append(add(GLib.PRIORITY_DEFAULT, int(sig), lambda cb=cb: (cb(), True)[1]))
 
     def do_shutdown(self):
+        # first, before anything blocks or the signals go back to their default: the engine that runs
+        # now is in the status (`left_engine`), so a kill at any later point leaves the bar icon green
+        # while it lives; the final write below drops it only once `dispose_sync` reaped it
+        if self.model is not None:
+            try:
+                self.write_status(engine_left=self.model.engine_process())
+            except Exception:  # noqa: BLE001
+                pass
         try:
             self.save_size()
         except Exception:  # noqa: BLE001
@@ -160,6 +168,13 @@ class ChordsApp(Gtk.Application):
         for source in self._signal_sources:
             GLib.source_remove(source)
         self._signal_sources = []
+        # removing GLib's sources put these back to their default (end the process): a bar click or a
+        # second TERM must not end the shutdown halfway, before the final status
+        for sig in (signal.SIGUSR1, signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            try:
+                signal.signal(sig, signal.SIG_IGN)
+            except (OSError, ValueError):
+                pass
         if self.theme_monitor is not None:
             self.theme_monitor.cancel()
             self.theme_monitor = None

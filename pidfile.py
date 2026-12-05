@@ -46,11 +46,13 @@ def pid_file():
 
 
 def process_starttime(pid):
+    """Field 22 of /proc/<pid>/stat (start time in clock ticks since boot), "" when it cannot be read:
+    one bounded ASCII read (a process name may hold any bytes), never an exception."""
     try:
-        with open(f"/proc/{pid}/stat", "r") as f:
-            content = f.read()
+        with open(f"/proc/{pid}/stat", "r", encoding="ascii", errors="replace") as f:
+            content = f.read(4096)
         return content[content.rfind(")") + 2:].split()[19]
-    except (OSError, IndexError):
+    except Exception:  # noqa: BLE001 - unreadable is "no such process"
         return ""
 
 
@@ -179,7 +181,8 @@ def carried_left_engine(path):
     except OSError:
         return None
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
             return None
         data = os.read(fd, 65537)
     except OSError:
@@ -190,6 +193,6 @@ def carried_left_engine(path):
         return None
     try:
         status = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (ValueError, RecursionError):        # UnicodeDecodeError and JSONDecodeError are ValueErrors
         return None
     return alive_left_engine(status.get("left_engine")) if isinstance(status, dict) else None
