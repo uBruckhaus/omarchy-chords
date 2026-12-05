@@ -16,6 +16,8 @@
   reaped the process. The new string is in all 8 languages (`tools/plugin_strings.json` →
   `tools/gen_translations.py`). Tests: `tests/ui_shell/test_v1417_stop_unconfirmed.py` (fake engines whose
   stop times out and whose kill returns False/None, raises, or is missing).
+  `translations/*.json` are regenerated from Maprisma Chords 1.7.15's catalogs (`05cab0c`), which carry the
+  same text with "Maprisma Chords" (kept as the generator keeps every original key).
 - **Copilot's helper note is translated**: the vendored `plugin_ai.py` (`9dfab9c`) describes GitHub Copilot as
   "Shell, file reads and writes, web, memory and its GitHub MCP server denied." (its argv also has
   `--deny-tool=read --disable-builtin-mcps`); Settings › AI and the Ask AI page showed that sentence in

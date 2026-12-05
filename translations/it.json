@@ -173,6 +173,7 @@
   "Could not start rhythm playback.": "Impossibile avviare la riproduzione del ritmo.",
   "Could not start the microphone tuner.": "Impossibile avviare l’accordatore con microfono.",
   "Could not stop the microphone: the engine did not exit. Close Chords to release it.": "Impossibile fermare il microfono: il motore non si è chiuso. Chiudi Chords per liberarlo.",
+  "Could not stop the microphone: the engine did not exit. Close Maprisma Chords to release it.": "Impossibile fermare il microfono: il motore non si è chiuso. Chiudi Maprisma Chords per liberarlo.",
   "Could not update audio channels.": "Impossibile aggiornare i canali audio.",
   "Couldn’t reach YouTube. Check your connection and try again.": "Impossibile raggiungere YouTube. Controlla la connessione e riprova.",
   "Count one bar in before playing": "Conta una battuta prima di suonare",
