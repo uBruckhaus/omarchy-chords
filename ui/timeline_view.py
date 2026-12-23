@@ -2349,7 +2349,7 @@ class TimelineView(Gtk.Box):
 
         def griffe_body():
             return self._lane_body("timeline-griffe", GriffeLanePainter(
-                self.clock, self.seconds, scheme, scale=scale, note_names=self.note_names,
+                self.clock, self.seconds, scheme, scale=scale, note_names=self.naming,
                 left_handed=bool(getattr(self, "_griffe_left_override", None)
                                  if getattr(self, "_griffe_left_override", None) is not None
                                  else self.left_handed),

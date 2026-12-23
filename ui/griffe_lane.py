@@ -8,9 +8,6 @@ alongside the notes line at 60 fps.
 
 from __future__ import annotations
 
-import bisect
-import math
-
 import cairo
 
 from chords.shapes import GuitarShapes
@@ -29,6 +26,7 @@ from ui.timeline_view import (
     TimelineGeometry,
     paint_play_line,
     paint_timeline_grid,
+    visible_range,
 )
 
 
@@ -62,14 +60,9 @@ class GriffeLanePainter(LanePainter):
     def min_height(scale: float = 1.0) -> float:
         return max(124.0, 11.0 * scale * 9.6)
 
-    @staticmethod
-    def _first_visible(tl: list, t: float) -> int:
-        ends = [c.end for c in tl]
-        return bisect.bisect_left(ends, t)
-
     def paint(self, cr: cairo.Context, width: float, height: float) -> None:
         p = self.clock.p
-        tl = list(getattr(p, "timeline", None) or [])
+        tl = getattr(p, "timeline", None) or ()
         g = TimelineGeometry(width, self.seconds, self.clock.t)
         bar_strip_h = max(16.0, 10.0 * self.scale + 5.0)
         scheme = self.scheme
@@ -95,11 +88,11 @@ class GriffeLanePainter(LanePainter):
         rail_h = 5.0
         card_h = max(72.0, height - card_top - rail_h - 8.0)
         base_card_w = max(64.0, min(92.0, card_h * 0.72))
-        first = self._first_visible(tl, g.from_ - 2.0)
+        first, end_idx = visible_range(tl, g.from_ - 2.0, g.to + 1.0)
 
         # Next-chord anticipation progress (0..1 during final beat before transition).
         next_prep = 0.0
-        beats = list(getattr(p, "beats", None) or [])
+        beats = getattr(p, "beats", None) or ()
         if not self.clock.reduced and 0 <= current < len(tl) - 1:
             next_start = tl[current + 1].start
             beat_dur = max(0.25, abs(beats[1] - beats[0])) if len(beats) >= 2 else 0.6
@@ -107,7 +100,7 @@ class GriffeLanePainter(LanePainter):
             if 0.0 < rem <= beat_dur:
                 next_prep = max(0.0, min(1.0, 1.0 - rem / beat_dur))
 
-        for i in range(first, len(tl)):
+        for i in range(first, end_idx):
             c = tl[i]
             if c.start > g.to + 1.0:
                 break

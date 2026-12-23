@@ -42,7 +42,7 @@ once the plugin folder is gone). Your songs, settings and exports stay where the
   window, choose one with **Open audio file…** (**Ctrl+O**), paste one with **Ctrl+V**, or use "Open with
   Chords" on an audio file in the file manager. **Listen** records what your desktop plays and stops by
   itself after 10 seconds of silence. You can also paste a chord sheet (**Paste chords…**: ChordPro, or
-  chords above the words) or **Ask AI** for a song by title and artist.
+  chords above the words), **Ask AI** for a song by title and artist, or click **Load starter song** in an empty Library to try an acoustic 4-chord progression right away.
 - **Sheet:** key and tempo, guitar, piano and bass diagrams, and the chords bar by bar or above the words.
   - **Easy** picks a capo so that only open chords are left.
   - **Capo** and **Transpose** change the shapes or the key; **Reduce chords** and **Main chords only**
@@ -56,7 +56,7 @@ once the plugin folder is gone). Your songs, settings and exports stay where the
   - **Export PDF** (A4 or Letter) saves the sheet together with a ChordPro file; **Export notes PDF…**
     writes the notation and tab of one instrument (the lead line, a guitar part).
 - **Practice:**
-  - The recording plays under scrolling lanes for chords, solos per instrument, notation, bass and drums,
+  - The recording plays under scrolling lanes for chords, **Guitar Griffe** (beat-synchronized guitar fingering cards alongside Notation, with sticky active grip, sustain rail, anticipation bar, Open/Barre voicing switcher, Capo badge & nut tint, and left-handed mirror toggle), solos per instrument, notation, bass and drums,
     or as one **Big chord** view.
   - The current chord shows as a big diagram, and the next one shows the beats left until the change.
   - Beat dots and the strumming pattern show under the chord.
