@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.0 (2026-12-23)
+
+- **Synchronized Guitar Griffe Timeline Lane** (`ui/griffe_lane.py`, `ui/timeline_view.py`, `ui/chord_diagram.py`, `chords/shapes.py`, `chords/settings.py`, `ui/model.py`): adds a beat-locked Guitar Griffe fingering lane directly alongside Notation with sticky active grip card, sustain rail, anti-collision sizing, next-chord anticipation countdown bar, Open/Barre voicing switcher, Capo badge & nut tint, graduated string gauges, and quick Left-handed mirror toggle (persisted via `timeline_griffe`).
+- **1-click Starter Song onboarding** (`ui/library_page.py`): empty Library now offers a **Load starter song** button (`Campfire Acoustic`, G–D–Em–C, 96 BPM) alongside **Choose a file**, translated in all 8 languages.
+
 ## 1.4.18 (2026-12-05)
 
 - **Closing never clears the bar icon while the engine may still run** (#16363 review on `6f6929c`): when

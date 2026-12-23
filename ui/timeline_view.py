@@ -1547,6 +1547,7 @@ class GuitarChordDock(Gtk.Box):
         if not multi or any(i not in ("bass", "drums") for i in active):
             f.append(pill(tr("Solo"), m.show_solo_lane, lambda: call(m.toggle_lane, "solo"), name="dock-lane-solo"))
         f.append(pill(tr("Notation"), m.show_notation_lane, lambda: call(m.toggle_lane, "notation"), name="dock-lane-notation"))
+        f.append(pill(tr("Guitar Griffe"), bool(getattr(m, "show_griffe_lane", True)), lambda: call(m.toggle_lane, "griffe"), name="dock-lane-griffe"))
         if p.bass_tab and (not multi or "bass" in active):
             f.append(pill(tr("Bass"), m.show_bass_lane, lambda: call(m.toggle_lane, "bass"), name="dock-lane-bass"))
         if p.drums and (not multi or "drums" in active):
@@ -2343,6 +2344,42 @@ class TimelineView(Gtk.Box):
                         min_h=NotationLanePainter.min_height(scale), max_h=190.0 if multi else None,
                         toggle=lambda: call(m.toggle_lane, "notation"), body=notation_body,
                         trailing=(lambda cw=None: self._notation_filter(cw)) if header_filter else None))
+        capo = getattr(getattr(m, "sheet", None), "capo", 0) or 0
+        from ui.griffe_lane import GriffeLanePainter
+
+        def griffe_body():
+            return self._lane_body("timeline-griffe", GriffeLanePainter(
+                self.clock, self.seconds, scheme, scale=scale, note_names=self.note_names,
+                left_handed=bool(getattr(self, "_griffe_left_override", None)
+                                 if getattr(self, "_griffe_left_override", None) is not None
+                                 else self.left_handed),
+                prefer_open=bool(getattr(m, "griffe_prefer_open", True)),
+                capo=capo,
+            ), None)
+
+        def griffe_trailing(_cw=None):
+            box = Gtk.Box(spacing=4)
+            v_btn = pill(tr("Open") if getattr(m, "griffe_prefer_open", True) else tr("Barre"),
+                         False, lambda: call(m.toggle_griffe_prefer_open), name="griffe-voicing-toggle")
+            cur_left = bool(getattr(self, "_griffe_left_override", None)
+                            if getattr(self, "_griffe_left_override", None) is not None
+                            else self.left_handed)
+
+            def toggle_left():
+                self._griffe_left_override = not cur_left
+                self.rebuild()
+
+            l_btn = pill("L", cur_left, toggle_left, tooltip=tr("Left-handed"), name="griffe-lefty-toggle")
+            box.append(v_btn)
+            box.append(l_btn)
+            return box
+
+        out.append(dict(id="griffe", icon="view-grid-symbolic", title=tr("Guitar Griffe"),
+                        badge=f"Capo {capo}" if capo > 0 else None,
+                        open=bool(getattr(m, "show_griffe_lane", True)),
+                        min_h=GriffeLanePainter.min_height(scale), max_h=195.0 if multi else None,
+                        toggle=lambda: call(m.toggle_lane, "griffe"), body=griffe_body,
+                        trailing=griffe_trailing))
         from ui.band_lanes import BassLanePainter, DrumsLanePainter
         if p.bass_tab and (not multi or "bass" in active):
             cnt = p.instrument_counts.get("bass", 0)

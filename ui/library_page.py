@@ -663,12 +663,34 @@ class LibraryPage:
                                tr("Drop an audio file above, paste a YouTube link or a chord sheet, or ask the AI."),
                                "chords-dim chords-small", xalign=0.5, wrap=True, justify_center=True))
             if not filtering:
+                actions = Gtk.Box(spacing=AppSpace.sm)
+                actions.set_halign(Gtk.Align.CENTER)
+                actions.set_margin_top(AppSpace.sm)
+                starter = button(
+                    tr("Load starter song"), "media-playback-start-symbolic", kind="filled",
+                    on_click=lambda: m.import_text(
+                        "{title: Campfire Acoustic}\n"
+                        "{artist: Starter Song}\n"
+                        "{tempo: 96}\n"
+                        "{key: G}\n"
+                        "{start_of_verse: Verse 1}\n"
+                        "[G]Four easy chords to [D]warm up your hands,\n"
+                        "[Em]Smooth transitions and [C]steady rhythm bands.\n"
+                        "{end_of_verse}\n"
+                        "{start_of_chorus: Chorus}\n"
+                        "[G]Strum along with the [D]Guitar Griffe line,\n"
+                        "[Em]Capo or transpose [C]anytime.\n"
+                        "{end_of_chorus}\n"
+                    ),
+                    sensitive=not m.busy,
+                )
+                starter.set_name("empty-starter-song")
                 choose = button(tr("Choose a file"), "document-open-symbolic", kind="outlined",
                                 tooltip=tr("Choose an audio file or chord sheet to import (Ctrl+O)"),
                                 on_click=self.home.choose_audio_file, sensitive=not m.busy)
-                choose.set_halign(Gtk.Align.CENTER)
-                choose.set_margin_top(AppSpace.sm)
-                empty.append(choose)
+                actions.append(starter)
+                actions.append(choose)
+                empty.append(actions)
             self.list.append(empty)
             return
         self._naming = naming_of(m.settings.get("note_names"))

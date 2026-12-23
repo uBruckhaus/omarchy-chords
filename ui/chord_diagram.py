@@ -698,7 +698,7 @@ class ChordDiagramPainter:
     """Paints a guitar shape into a cairo context of ``width`` × ``height``."""
 
     def __init__(self, shape, colors: ChordDiagramColors, root: int | None = None, left_handed: bool = False,
-                 pop: float = 1.0, show_fingers: bool = True, font_family: str | None = None):
+                 pop: float = 1.0, show_fingers: bool = True, font_family: str | None = None, capo: int = 0):
         self.shape = shape
         self.colors = colors
         self.root = root
@@ -706,6 +706,7 @@ class ChordDiagramPainter:
         self.pop = pop
         self.show_fingers = show_fingers
         self.font_family = font_family
+        self.capo = capo
 
     @staticmethod
     def dot_scale(i: int, n: int, t: float) -> float:
@@ -748,14 +749,19 @@ class ChordDiagramPainter:
         stroke = max(1.0, width / 90)
         for s in range(6):
             x = lay.string_x(s)
-            self._line(cr, x, lay.top, x, lay.top + lay.grid_height, colors.grid, stroke)
+            gauge = 1.3 - (s / 5.0) * 0.45
+            self._line(cr, x, lay.top, x, lay.top + lay.grid_height, colors.grid, stroke * gauge)
         for i, y in enumerate(lay.fret_lines):
             nut = i == 0 and shape.base_fret == 1
-            self._line(cr, lay.left - stroke / 2, y, lay.left + lay.grid_width + stroke / 2, y, colors.grid,
+            nut_col = colors.root if (nut and self.capo > 0) else colors.grid
+            self._line(cr, lay.left - stroke / 2, y, lay.left + lay.grid_width + stroke / 2, y, nut_col,
                        stroke * 3.5 if nut else stroke)
         if shape.base_fret > 1:
             self._text(cr, f"{shape.base_fret}fr", lay.left * .45, lay.fret_y(shape.base_fret), lay.fret_gap * .42,
                        colors.label)
+        elif self.capo > 0:
+            self._text(cr, f"C{self.capo}", lay.left * .45, lay.top + stroke, lay.fret_gap * .36,
+                       colors.root, bold=True)
         # x and o above the nut
         mark = lay.top * .32
         root_string = self.lowest_root()

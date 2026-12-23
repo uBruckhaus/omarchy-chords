@@ -523,6 +523,8 @@ class ChordsModel(ChangeNotifier):
         self.show_chords_lane = s.get("timeline_chords") is not False
         self.show_solo_lane = s.get("timeline_solo") is not False
         self.show_notation_lane = s.get("timeline_notation") is not False
+        self.show_griffe_lane = s.get("timeline_griffe") is not False
+        self.griffe_prefer_open = True
         self.show_bass_lane = s.get("timeline_bass") is not False
         self.show_drums_lane = s.get("timeline_drums") is not False
         self.show_beat_lane = s.get("timeline_beat") is not False
@@ -2337,7 +2339,20 @@ class ChordsModel(ChangeNotifier):
         self.notify_listeners()
 
     _LANES = {"chords": "show_chords_lane", "solo": "show_solo_lane", "notation": "show_notation_lane",
-              "bass": "show_bass_lane", "drums": "show_drums_lane", "beat": "show_beat_lane"}
+              "griffe": "show_griffe_lane", "bass": "show_bass_lane", "drums": "show_drums_lane",
+              "beat": "show_beat_lane"}
+
+    def set_griffe_lane(self, value: bool, *, persist: bool = True) -> None:
+        if self.show_griffe_lane == value:
+            return
+        self.show_griffe_lane = value
+        if persist:
+            self._save_setting("timeline_griffe", value)
+        self.notify_listeners()
+
+    def toggle_griffe_prefer_open(self) -> None:
+        self.griffe_prefer_open = not self.griffe_prefer_open
+        self.notify_listeners()
 
     def set_beat_lane(self, value: bool, *, persist: bool = True) -> None:
         if self.show_beat_lane == value:

@@ -247,6 +247,21 @@ class GuitarShapes:
         return None
 
     @staticmethod
+    def voicings_for(chord: Chord) -> list[tuple[str, GuitarShape]]:
+        """Distinct playable guitar voicings for `chord` (Open + Barre), deduplicated by frets."""
+        out: list[tuple[str, GuitarShape]] = []
+        seen: set[tuple[int, ...]] = set()
+        for label, prefer_open in (("Open", True), ("Barre", False)):
+            shape = GuitarShapes.shape_for(chord, prefer_open=prefer_open)
+            if shape is None:
+                continue
+            sig = tuple(shape.frets)
+            if sig not in seen:
+                seen.add(sig)
+                out.append((label, shape))
+        return out
+
+    @staticmethod
     def _movable_shape(chord: Chord) -> GuitarShape | None:
         pc = chord.root.pitch_class
         fE = (pc - 4) % 12

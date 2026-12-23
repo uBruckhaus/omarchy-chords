@@ -70,6 +70,7 @@ SETTING_DEFAULTS: dict = {
     "timeline_chords": True,
     "timeline_solo": True,
     "timeline_notation": True,
+    "timeline_griffe": True,
     "timeline_bass": True,
     "timeline_drums": True,
     "timeline_beat": True,
